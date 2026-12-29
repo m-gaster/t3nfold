@@ -17,4 +17,4 @@ The workspace started empty with no Git remote. Keep local evidence and screensh
 ## Verification
 - Live read-only socket event received. Browser integration passed with an isolated database, including process restart and draft restoration.
 - Local Gemma summarized a synthetic task and correctly retrieved its constraint. Default launch remains inference-free.
-- No remote configured. Final Git integration pending approval review. No T3 service restart or agent action.
+- No remote configured. The repository began without a main commit. The tested implementation establishes the local main baseline. No T3 service restart or agent action.
