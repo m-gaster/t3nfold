@@ -1,0 +1,27 @@
+{
+  "name": "t3nfold",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "tsc && esbuild web/main.tsx --bundle --outfile=build/app.js --define:process.env.NODE_ENV=\"production\"",
+    "start": "npm run build && node --experimental-sqlite build/src/server.js",
+    "test": "tsc && node --experimental-sqlite --test build/tests/*.test.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.1",
+    "typescript": "^5.9.3"
+  },
+  "private": true,
+  "type": "module"
+}
