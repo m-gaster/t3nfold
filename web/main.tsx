@@ -39,12 +39,19 @@ function useSnapshot(){
  const writes=useRef(0)
  const put=(s:Snapshot)=>{latest.current=s;setSnap(s)}
  useEffect(()=>{
-  let timer=0,stopped=false
+  let timer=0,stopped=false,version=''
   const poll=async()=>{
    const before=writes.current
    try{
-    const s=await serial('state',()=>api<Snapshot>('/api/state'))
-    if(before===writes.current)put(s)
+    const s=await serial('state',async()=>{
+     const r=await fetch('/api/state?since='+version)
+     if(r.status===401){await fetch('/');version='';throw Error('Session refreshed')}
+     if(!r.ok)throw Error('Unavailable')
+     const state=await r.json()
+     if(before===writes.current)version=r.headers.get('X-Relay-Version')??version
+     return state as Snapshot|null
+    })
+    if(s&&before===writes.current)put(s)
     setDown(false)
    }catch{setDown(true)}
    if(!stopped)timer=window.setTimeout(poll,4000)
@@ -241,7 +248,7 @@ function Inbox({tab,setTab,tasks,isOpen,isLater,select,discuss,bringBack,onClose
 
 function Context({task,discuss,onClose}:{task:Task,discuss:()=>void,onClose:()=>void}){
  const m=task.memory
- const prose=([['Original goal',m.original],['Current goal',m.current],['Progress',m.progress],['Suggested next step',task.action],['Tradeoff',task.tradeoff]] as const).filter(x=>x[1])
+ const prose=([['Initial context',m.original],['Current goal',m.original===m.current?'':m.current],['Agent report',m.progress],['Suggested next step',task.action],['Agent and model',[task.agent,task.model].filter(Boolean).join(' · ')],['Working directory',task.cwd],['Tradeoff',task.tradeoff]] as const).filter(x=>x[1])
  const lists=([['Waiting on you',task.pending.map(p=>p.text)],['Decisions made',m.decisions],['Constraints',m.constraints],['Risks',m.risks]] as const).filter(x=>x[1].length)
  return <Dialog title={task.title} onClose={onClose}>
   <div className="subnav"><span>{[task.repo,task.branch].filter(Boolean).join(' · ')||task.project}</span><button className="link" onClick={discuss}>Discuss</button></div>
@@ -563,7 +570,7 @@ function App(){
      <div className="actions"><button className="outline" onClick={()=>setPanel({kind:'inbox',tab:laterTasks.length?'Later':'All'})}>{laterTasks.length?'View later tasks':'View all tasks'}</button></div></Message>
    :<section className="focus" key={task.id}>
      <div className="label">{task.project}<span>·</span>{isLater(task)?'Later':stateNames[task.state]}</div>
-     <h1 aria-live="polite">{task.headline}</h1>
+     <h1 className={task.headline.length>60?'long':''} aria-live="polite">{task.headline}</h1>
      <p>{task.brief}</p>
      <div className="actions">
       <T3Link task={task} className="primary"/>
