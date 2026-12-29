@@ -2,9 +2,10 @@
   "name": "t3nfold",
   "version": "1.0.0",
   "scripts": {
-    "build": "tsc && esbuild web/main.tsx --bundle --outfile=build/app.js --define:process.env.NODE_ENV=\"production\"",
+    "build": "tsc && esbuild web/main.tsx --bundle --minify --outfile=build/app.js",
     "start": "npm run build && node --experimental-sqlite build/src/server.js",
-    "test": "tsc && node --experimental-sqlite --test build/tests/*.test.js"
+    "test": "tsc && node --experimental-sqlite --test build/tests/*.test.js",
+    "test:browser": "npm run build && node --experimental-sqlite tests/browser.mjs"
   },
   "keywords": [],
   "author": "",

@@ -130,3 +130,16 @@ test('network is off by default, loopback only, and refuses remote models', asyn
   await assert.rejects(ollama('alias').generate({system:'', user:''}), /not allowed/)
   assert.equal(urls.length, 3)
 })
+
+test('indirect choices and incomplete delivery',async()=>{
+ assert.equal(agent('Tell me if you want this committed separately or together.').state,'decision')
+ assert.notEqual(agent('I added the API. The frontend is not built yet.').state,'completed')
+ assert.match(await answer(task('Implemented the parser.'),'What changed?',chat,[]),/Implemented/)
+})
+
+test('focus keeps the choice and the context separate',()=>{
+ const t=agent('Some edits share a file, so tell me if you want separate commits or one.')
+ assert.equal(t.headline,'Do you want separate commits or one?')
+ assert.equal(t.brief,'Some edits share a file.')
+ assert.equal(agent('Ready.',{planReady:true}).state,'review')
+})

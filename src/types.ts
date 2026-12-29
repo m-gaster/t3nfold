@@ -3,7 +3,7 @@ export type Pending = {id:string,kind:'approval'|'question',text:string}
 export type Thread = {
  id:string, environmentId:string, projectId:string, project:string, title:string, url:string,
  repo:string, branch:string, cwd:string, agent:string, model:string, updated:string, revision:string,
- status:'running'|'idle'|'error'|'unknown', settled:boolean, pending:Pending[], messages:Message[]
+ status:'running'|'idle'|'error'|'unknown', planReady?:boolean,settled:boolean, pending:Pending[], messages:Message[]
 }
 export type State='working'|'decision'|'approval'|'review'|'blocked'|'error'|'completed'|'update'|'uncertain'
 export type Rules={delegate:boolean,review:boolean,always:string[],reviewer:string}

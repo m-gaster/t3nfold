@@ -5,17 +5,17 @@ export const modelName:string = configured?.name ?? ''
 
 // shortcut: cue matching is English only; use the optional model for other languages.
 const STOP = new Set('the and for but with that this from into you your our are was were can could should would must not never always only don do does use used using need needed have has will now just please instead actually let lets make sure all any new is it to of in on or as at be by we an my me so if no go than rather longer action change decision thing'.split(' '))
-const RISKY = /\b(deploy\w*|production|prod|delet\w*|drop (the )?(table|database|column|branch)|destroy\w*|wipe|force[- ]push\w*|push\w*|merg(e|ing)|publish\w*|releas(e|ing)|pay(ment|ments|ing)?|purchas\w*|spend\w*|billing|credentials?|secrets?|api keys?|passwords?|migrat\w*|overwrit\w*|irreversible|live trading|send (an? |the )?(e-?mails?|messages?))\b/i
+const RISKY = /\b(restart\w*|trades?|trading|deploy\w*|production|prod|delet\w*|drop (the )?(table|database|column|branch)|destroy\w*|wipe|force[- ]push\w*|push\w*|merg(e|ing)|publish\w*|releas(e|ing)|pay(ment|ments|ing)?|purchas\w*|spend\w*|billing|credentials?|secrets?|api keys?|passwords?|migrat\w*|overwrit\w*|irreversible|live trading|send (an? |the )?(e-?mails?|messages?))\b/i
 const ASKS = /^((and|so|or|also|before i \w+),? )?(which|should|shall|do you|would you|can you|could you|may i|can i|want me|ok(ay)? to|is it ok|how (should|would you)|what (should|would you|do you))\b/i
 const NEEDS_APPROVAL = /\b((need|needs|await(ing)?|waiting (for|on)|requires?) (your |explicit )*(approval|permission|sign-?off|go-ahead)|please (approve|authorize)|do you approve)\b/i
 const PERMISSION = /\b(may i|can i|shall i|should i|want me to|like me to|ok(ay)? to|ok if i|approve|permission|go ahead)\b/i
-const CHOOSE = /\b(please (choose|decide|confirm|pick)|let me know (which|whether|how)|your call|need your (decision|input))\b/i
+const CHOOSE = /\b(please (choose|decide|confirm|pick)|tell me (if|whether|which)|let me know (which|whether|how)|your call|need your (decision|input))\b/i
 const BLOCKED = /\b((i'm|i am|we're|we are|is|currently|still) blocked|blocked (on|by)|blocked:|can(not|'t) (proceed|continue)|unable to (proceed|continue)|waiting (on|for) (you|access|credentials)|need (your |the |an? )?(access|credentials|api key|password|login))\b/i
 const UNBLOCKED = /\b(no longer|not|isn't|un)[ -]?blocked|\bwas blocked\b/i
 const REVIEW = /\b(ready (for|to) (your )?review|please review|awaiting review|for your review|pull request (is )?(open|ready|up)|pr (is )?(open|ready|up)|(opened|created) (a |the )?(pr|pull request))\b/i
 const DONE = /\b(done|completed?|implemented|finished|fixed|shipped|merged|committed|resolved|added|updated|created|built)\b/i
 const NOT_DONE = /\b(not|isn't|aren't|haven't|hasn't|didn't|partial(ly)?|remain(s|ing)|still|todo|in progress|next|if|once|when|until|will|i'll|going to|to be)\b/i
-const UNFINISHED = /\b(next,? i|next step|i'll|i will|remain(s|ing)|not yet|todo|in progress|still (need|to|working)|haven't|not (done|complete|completed|finished|implemented|fixed))\b/i
+const UNFINISHED = /\b(next,? i|next step|i'll|i will|remain(s|ing)|not yet|not (built|merged|deployed|pushed|live)|todo|in progress|still (need|to|working)|haven't|not (done|complete|completed|finished|implemented|fixed))\b/i
 const CHECK = /\b(tests?|builds?|checks?|typecheck|lint|ci|suite)\b/i
 const PASSED = /\b(pass(ed|es|ing)?|succeed(s|ed)?|green|clean)\b/i
 const FAILED = /\b(fail(s|ed|ing|ures?)?|broken|errors?)\b/i
@@ -138,6 +138,7 @@ function read(thread:Thread, last:Message|undefined, memory:Memory):Reading {
       ? result('approval', text ? `Approve: ${text}` : 'The agent is waiting for approval', progress, 'Approve or reject this in the thread.', text)
       : result('decision', text || 'The agent asked a question', progress, 'Answer the question in the thread.', text)
   }
+  if (thread.planReady && !thread.settled) return result('review', 'Review the proposed plan', progress, 'Read the plan and respond in T3.')
   if (thread.status === 'running') return result('working', `Working on ${lower(memory.current)}`, progress, 'Nothing needed from you now.')
   if (thread.settled) return result('completed', `Settled: ${thread.title}`,
     `This thread was marked settled in T3.${thread.status === 'error' ? ' Its last run ended in an error.' : ''} ${memory.progress} ${validation(lines)}`.replace(/\s+/g, ' '), 'Nothing needed from you now.')
@@ -146,16 +147,26 @@ function read(thread:Thread, last:Message|undefined, memory:Memory):Reading {
   if (!lines.length) return result('uncertain', last?.role === 'user' ? 'No reply to your latest message' : `No readable activity: ${thread.title}`,
     last?.role === 'user' ? `The thread is idle. Latest message: “${clip(sentences(last.text).join(' '), 300)}”` : 'There is not enough evidence to tell what happened.', 'Open the thread to check it.')
 
-  const ask = question(lines)
+  const ask = question(lines) || lines.findLast(l=>/^I'm asking (which|whether|if)\b/i.test(l)) || ''
   const approval = lines.findLast(line => NEEDS_APPROVAL.test(line)) ?? (PERMISSION.test(ask) && RISKY.test(ask) ? ask : '')
   if (approval) return result('approval', approval, progress, 'Approve or reject this in the thread.', approval)
   const blocked = lines.findLast(line => BLOCKED.test(line) && !UNBLOCKED.test(line) && !/^if\b/i.test(line))
   if (blocked) return result('blocked', blocked, progress, ask ? `Answer: ${clip(ask)}` : 'Clear the blocker or change the instruction.', blocked)
-  if (ask) return result('decision', ask, progress, 'Answer the question in the thread.', ask)
+  if (ask) {
+    const split=ask.match(/^(.*?)[,;]? (?:so )?tell me (?:if|whether) you want (.+?)\.?$/i)
+    const headline=split?'Do you want '+split[2]+'?':ask.replace(/^It is your call whether (.+)\.$/i,'Should $1?').replace(/^Do you want me to /,'Should I ').replace(/^I'm asking (which|whether) /i,'$1 ')
+    const adjacent=lines[lines.indexOf(ask)+1]
+    const note=adjacent&&/^(I would|I'd |I recommend|They're |This (would|requires)|My recommendation)/i.test(adjacent)?adjacent:''
+    const context=split?split[1]+'.':progress
+    const brief=[context,note].filter(Boolean).join(' ')
+    const reading=result('decision',headline,clip(brief,290),note||'Answer the question in the thread.',ask)
+    if(headline.length>112){reading.headline=clip(thread.title,76);reading.brief=clip(ask,450)}
+    return reading
+  }
   const review = lines.find(line => REVIEW.test(line) && !NOT_DONE.test(line))
   if (review) return result('review', review, `${progress} ${validation(lines)}`, 'Review the work.', review)
   const done = lines.find(finished)
-  if (done && !lines.some(line => UNFINISHED.test(line) || failed(line)))
+  if (done && /^(?:I |We |I've |We've )?(?:implemented|finished|fixed|shipped|merged|completed|built|done)\b|\b(?:is|are) (?:complete|finished|done)\b/i.test(done) && !lines.some(line => UNFINISHED.test(line) || failed(line)))
     return result('completed', done, `${progress} ${validation(lines)}`, 'Check the result when convenient.')
   const failure = lines.findLast(failed)
   return result('update', failure ?? done ?? lines[0], failure ? validation(lines) : progress, 'Read the update. No request was found.')
@@ -171,6 +182,7 @@ function route(thread:Thread, reading:Reading, tradeoff:string, rules:Rules):Pic
   const risky = ask.match(RISKY)?.[0]
   if (risky) return {route:'Requires explicit approval', reason:`The request mentions “${risky}”, which can be hard to undo.`}
   const reviewer = rules.reviewer.trim() || 'a reviewer'
+  if (rules.review && reviewer.toLowerCase()===thread.model.toLowerCase() && (state==='review'||state==='decision')) return {route:'Requires me',reason:'The selected reviewer is the same model as the agent.'}
   if (rules.review && (state === 'review' || state === 'decision' && tradeoff))
     return {route:'Would request a second opinion', reason:`${state === 'review' ? 'The work is ready for review' : 'The question involves a trade-off'}. Relay would ask ${reviewer}. Nothing was sent.`}
   if (state === 'decision') return rules.delegate && !tradeoff
@@ -231,7 +243,7 @@ function plainAnswer(task:Task, asked:string, others:Task[]):string {
   if (/\b(tests?|tested|verified|checks?|evidence|proof)\b/i.test(asked))
     return validation(memory.evidence.filter(m => m.role === 'assistant').slice(-1).flatMap(m => sentences(m.text)))
   if (/\b(route|delegat\w*|why me|second opinion)\b/i.test(asked)) return `${task.route}. ${task.reason}`
-  if (!/\b(status|state|happening|progress|summary|summarize|next|do i need|should i do)\b/i.test(asked)) {
+  if (!/\b(status|state|happening|what happened|what changed|plain english|recommend|blocked|progress|summary|summarize|next|do i need|should i do)\b/i.test(asked)) {
     const wanted = terms(asked)
     const best = memory.evidence.flatMap(m => sentences(m.text).map(line => ({m, line, score:shared(wanted, terms(line))})))
       .sort((a, b) => b.score - a.score || (a.m.at < b.m.at ? 1 : -1))[0]
@@ -247,7 +259,7 @@ export async function answer(task:Task, asked:string, chat:Chat, others:Task[], 
     return `I only observe threads, so I did not do that. Open the thread to act: ${task.url}`
   const fallback = plainAnswer(task, asked, others)
   if (!provider) return fallback
-  const rest = others.filter(t => t.id !== task.id).slice(0, 10).map(t => `${t.title} (${t.state}): ${t.headline}`).join('\n')
+  const rest = /\b(other|others|else|across|all (my )?(threads|tasks))\b/i.test(asked) ? others.filter(t => t.id !== task.id).slice(0, 10).map(t => `${t.title} (${t.state}): ${t.headline}`).join('\n') : ''
   const history = chat.entries.slice(-4).map(e => `Q: ${clip(e.question, 300)}\nA: ${clip(e.answer, 500)}`).join('\n')
   const text = await generate(provider, {system:SYSTEM, user:`${wrap(`${facts(task)}\nOther tasks:\n${rest}\nEarlier chat:\n${history}`)}\nAnswer in at most four sentences: ${clip(asked, 1000)}`})
   if (!text) return fallback
