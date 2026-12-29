@@ -1,103 +1,257 @@
-import {readFileSync} from 'node:fs'
-import {homedir} from 'node:os'
-import {join} from 'node:path'
-import {createHash} from 'node:crypto'
-import type {Thread,Message,Pending} from './types.js'
-import type {Source} from './sync.js'
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import type { Thread, Message, Pending } from './types.js'
+import type { Source } from './sync.js'
 
-type Project={id:string,title:string,workspaceRoot:string,archivedAt?:string}
-type Request={id:string,kind:string,userOnly?:boolean}
-type Row={id:string,projectId:string,title:string,updatedAt:string,status:string,settledOverride?:string,
- archivedAt?:string,deletedAt?:string,branch?:string,worktreePath?:string,modelSelection:{model:string},providerInstanceId:string,
- latestRunId:string,itemCount:number,pendingRuntimeRequest?:Request,blockedOnThreadWait?:boolean,hasActionableProposedPlan?:boolean,
- lineage?:{relationshipToParent?:string},activityRunStatus?:string,latestRunCompletedAt?:string}
-type Projection={messages:{id:string,role:Message['role'],createdBy:string,text:string,createdAt:string}[],
- runtimeRequests:(Request&{status:string,resolvedAt?:string})[],
- turnItems:{requestId?:string,title?:string,questions?:{question:string}[]}[]}
-const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
-function pending(r:Request,projection?:Projection):Pending[]{
- if(r.kind==='dynamic_tool_call')return []
- const item=projection?.turnItems.find(i=>i.requestId===r.id)
- const approval=['command','file-read','file-change','permission','mcp-elicitation'].includes(r.kind)
- const questions=item?.questions?.map(q=>q.question).filter(Boolean)
- if(questions?.length&&!r.userOnly)return questions.map((text,i)=>({id:r.id+'/'+i,kind:'question',text}))
- return [{id:r.id,kind:approval?'approval':'question',text:r.userOnly||r.kind==='auth_refresh'?'Complete the private request in T3':item?.title||(approval?'Review the requested permission in T3':'Answer the pending question in T3')}]
+type Project = { id: string; title: string; workspaceRoot: string; archivedAt?: string }
+type Request = { id: string; kind: string; userOnly?: boolean }
+type Row = {
+  id: string
+  projectId: string
+  title: string
+  updatedAt: string
+  status: string
+  settledOverride?: string
+  archivedAt?: string
+  deletedAt?: string
+  branch?: string
+  worktreePath?: string
+  modelSelection: { model: string }
+  providerInstanceId: string
+  latestRunId: string
+  itemCount: number
+  pendingRuntimeRequest?: Request
+  blockedOnThreadWait?: boolean
+  hasActionableProposedPlan?: boolean
+  lineage?: { relationshipToParent?: string }
+  activityRunStatus?: string
+  latestRunCompletedAt?: string
 }
-export function normalize(r:Row,p:Project,environmentId:string):Thread{
- if(!environmentId||!r.id||[environmentId,r.id].some(x=>/^\.{1,2}$/.test(x)||x.includes('/'))||p.id!==r.projectId)throw Error('Invalid thread identity')
- const status=['running','starting','preparing','queued'].includes(r.status)||r.blockedOnThreadWait?'running':r.status==='failed'?'error':['idle','completed'].includes(r.status)?'idle':'unknown'
- const request=r.pendingRuntimeRequest
- const revision=hash([2,process.env.RELAY_MODEL,p.title,p.workspaceRoot,r.title,r.status,r.latestRunId,r.latestRunCompletedAt,r.itemCount,r.updatedAt,r.settledOverride,request,r.hasActionableProposedPlan,r.branch,r.worktreePath,r.modelSelection.model,r.providerInstanceId,r.blockedOnThreadWait])
- return {id:environmentId+'/'+r.id,environmentId,projectId:p.id,project:p.title,title:r.title,
- url:'https://app.t3.codes/threads/'+encodeURIComponent(environmentId)+'/'+encodeURIComponent(r.id),
- repo:p.workspaceRoot,branch:r.branch||'',cwd:r.worktreePath||p.workspaceRoot,agent:r.providerInstanceId,model:r.modelSelection.model,
- updated:r.updatedAt,revision,status,settled:r.settledOverride==='settled',planReady:!!r.hasActionableProposedPlan,
- pending:request?pending(request):[],messages:[]}
+type Projection = {
+  messages: { id: string; role: Message['role']; createdBy: string; text: string; createdAt: string }[]
+  runtimeRequests: (Request & { status: string; resolvedAt?: string })[]
+  turnItems: { requestId?: string; title?: string; questions?: { question: string }[] }[]
+}
+const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
+function pending(r: Request, projection?: Projection): Pending[] {
+  if (r.kind === 'dynamic_tool_call') return []
+  const item = projection?.turnItems.find((i) => i.requestId === r.id)
+  const approval = ['command', 'file-read', 'file-change', 'permission', 'mcp-elicitation'].includes(r.kind)
+  const questions = item?.questions?.map((q) => q.question).filter(Boolean)
+  if (questions?.length && !r.userOnly)
+    return questions.map((text, i) => ({ id: r.id + '/' + i, kind: 'question', text }))
+  return [
+    {
+      id: r.id,
+      kind: approval ? 'approval' : 'question',
+      text:
+        r.userOnly || r.kind === 'auth_refresh'
+          ? 'Complete the private request in T3'
+          : item?.title ||
+            (approval ? 'Review the requested permission in T3' : 'Answer the pending question in T3'),
+    },
+  ]
+}
+export function normalize(r: Row, p: Project, environmentId: string): Thread {
+  if (
+    !environmentId ||
+    !r.id ||
+    [environmentId, r.id].some((x) => /^\.{1,2}$/.test(x) || x.includes('/')) ||
+    p.id !== r.projectId
+  )
+    throw Error('Invalid thread identity')
+  const status =
+    ['running', 'starting', 'preparing', 'queued'].includes(r.status) || r.blockedOnThreadWait
+      ? 'running'
+      : r.status === 'failed'
+        ? 'error'
+        : ['idle', 'completed'].includes(r.status)
+          ? 'idle'
+          : 'unknown'
+  const request = r.pendingRuntimeRequest
+  const revision = hash([
+    3,
+    process.env.RELAY_MODEL,
+    p.title,
+    p.workspaceRoot,
+    r.title,
+    r.status,
+    r.latestRunId,
+    r.latestRunCompletedAt,
+    r.itemCount,
+    r.updatedAt,
+    r.settledOverride,
+    request,
+    r.hasActionableProposedPlan,
+    r.branch,
+    r.worktreePath,
+    r.modelSelection.model,
+    r.providerInstanceId,
+    r.blockedOnThreadWait,
+  ])
+  return {
+    id: environmentId + '/' + r.id,
+    environmentId,
+    projectId: p.id,
+    project: p.title,
+    title: r.title,
+    url: 'https://app.t3.codes/threads/' + encodeURIComponent(environmentId) + '/' + encodeURIComponent(r.id),
+    repo: p.workspaceRoot,
+    branch: r.branch || '',
+    cwd: r.worktreePath || p.workspaceRoot,
+    agent: r.providerInstanceId,
+    model: r.modelSelection.model,
+    updated: r.updatedAt,
+    revision,
+    status,
+    settled: r.settledOverride === 'settled',
+    planReady: !!r.hasActionableProposedPlan,
+    pending: request ? pending(request) : [],
+    messages: [],
+  }
 }
 // Keep credential-shaped values out of the evidence store and rendered text.
-export function redact(text:string){
- return text.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g,'[private key hidden]')
- .replace(/\b(?:sk-[\w-]{15,}|gh[pousr]_[\w-]{15,}|github_pat_[\w-]+|Bearer\s+\S+)/gi,'[credential hidden]')
- .replace(/((?:password|passphrase|api[ _-]?key|secret|access[ _-]?token|auth[ _-]?token|private[ _-]?key)\b[\x60*"' ]*(?:[:=]| is )\s*)[^\n]+/gi,'$1[hidden]')
+export function redact(text: string) {
+  return text
+    .replace(
+      /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g,
+      '[private key hidden]',
+    )
+    .replace(
+      /\b(?:sk-[\w-]{15,}|gh[pousr]_[\w-]{15,}|github_pat_[\w-]+|Bearer\s+\S+)/gi,
+      '[credential hidden]',
+    )
+    .replace(
+      /((?:password|passphrase|api[ _-]?key|secret|access[ _-]?token|auth[ _-]?token|private[ _-]?key)\b[\x60*"' ]*(?:[:=]| is )\s*)[^\n]+/gi,
+      '$1[hidden]',
+    )
 }
-export function hydrate(t:Thread,p:Projection):Thread{
- const messages:Message[]=p.messages.filter(m=>m.text&&m.createdBy!=='system'&&!(m.role==='user'&&m.createdBy==='agent'))
- .sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).map(m=>({id:m.id,role:m.role,at:m.createdAt,text:redact(m.text)}))
- const requests=p.runtimeRequests.filter(r=>!r.resolvedAt&&r.status==='pending').flatMap(r=>pending(r,p))
- return {...t,pending:requests.length?requests.map(q=>({...q,text:redact(q.text)})):t.pending,messages:messages.length>12?[messages[0],...messages.slice(-11)]:messages}
+export function hydrate(t: Thread, p: Projection): Thread {
+  const messages: Message[] = p.messages
+    .filter((m) => m.text && m.createdBy !== 'system' && !(m.role === 'user' && m.createdBy === 'agent'))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map((m) => ({ id: m.id, role: m.role, at: m.createdAt, text: redact(m.text) }))
+  const requests = p.runtimeRequests
+    .filter((r) => !r.resolvedAt && r.status === 'pending')
+    .flatMap((r) => pending(r, p))
+  return {
+    ...t,
+    pending: requests.length ? requests.map((q) => ({ ...q, text: redact(q.text) })) : t.pending,
+    messages: messages.length > 12 ? [messages[0], ...messages.slice(-11)] : messages,
+  }
 }
-export class T3 implements Source{
- private origin=''
- private socket?:WebSocket
- private refresh?:NodeJS.Timeout
- private sequence=0
- changed=()=>{}
- constructor(private home:string){}
- private async get(path:string){
- const token=readFileSync(join(this.home,'session'),'utf8').trim()
- const r=await fetch(this.origin+path,{method:path==='/api/auth/websocket-ticket'?'POST':'GET',
- headers:{'x-t3-orchestration-protocol':'2',authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(12000)})
- if(!r.ok)throw Error('T3 returned '+r.status)
- return r.json()
- }
- private async subscribe(){
- if(this.socket)return
- const {ticket}=await this.get('/api/auth/websocket-ticket')
- const ws=this.socket=new WebSocket(this.origin.replace('http:','ws:')+'/ws?orchestrationProtocol=2&wsTicket='+encodeURIComponent(ticket))
- ws.onopen=()=>ws.send(JSON.stringify({_tag:'Request',id:'1',tag:'orchestration.subscribeShell',payload:{afterSequence:this.sequence,requestCompletionMarker:true,httpSnapshotFallback:true},headers:[]}))
- ws.onmessage=e=>{
- try{
- const frame=JSON.parse(String(e.data))
- if(frame._tag==='Exit'){ws.close();return}
- if(frame._tag!=='Chunk')return
- ws.send(JSON.stringify({_tag:'Ack',requestId:'1'}))
- // Events invalidate the projection. Never apply partial patches or duplicate a decision.
- if(frame.values.some((x:{kind:string})=>!['cursor','synchronized'].includes(x.kind))&&!this.refresh)
- this.refresh=setTimeout(()=>{this.refresh=undefined;this.changed()},1200)
- }catch{ws.close()}
- }
- ws.onerror=()=>ws.close()
- ws.onclose=()=>{if(this.socket===ws){this.socket=undefined;setTimeout(()=>this.changed(),2000)}}
- }
- async list(){
- const runtime=JSON.parse(readFileSync(join(homedir(),'.t3/userdata/server-runtime.json'),'utf8'))
- if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(runtime.origin))throw Error('Expected local T3')
- if(this.origin!==runtime.origin){this.socket?.close();this.socket=undefined;this.origin=runtime.origin}
- const env=await this.get('/.well-known/t3/environment')
- if(env.orchestrationProtocolVersion!==2)throw Error('Unsupported T3 protocol')
- const shell=await this.get('/api/orchestration/shell?omitIdleSubagents=1') as {projects:Project[],threads:Row[],snapshotSequence:number}
- this.sequence=shell.snapshotSequence
- const projects=shell.projects.filter(p=>!p.archivedAt)
- const index=new Map(projects.map(p=>[p.id,p]))
- const threads=shell.threads.filter(t=>!t.archivedAt&&!t.deletedAt&&index.has(t.projectId)&&
- (t.lineage?.relationshipToParent!=='subagent'||t.pendingRuntimeRequest||t.status==='running'))
- .map(t=>normalize(t,index.get(t.projectId)!,env.environmentId)).sort((a,b)=>b.updated.localeCompare(a.updated))
- void this.subscribe().catch(()=>{}) // A periodic snapshot also recovers a lost stream.
- return {projects:projects.map(p=>({id:p.id,name:p.title})),threads}
- }
- async detail(t:Thread){
- const id=t.id.slice(t.environmentId.length+1)
- const {projection}=await this.get('/api/orchestration/threads/'+encodeURIComponent(id)+'/bounded?deferWork=1&pruneOffWindowMessages=1')
- return hydrate(t,projection)
- }
+export class T3 implements Source {
+  private origin = ''
+  private socket?: WebSocket
+  private refresh?: NodeJS.Timeout
+  private sequence = 0
+  changed = () => {}
+  constructor(private home: string) {}
+  private async get(path: string) {
+    const token = readFileSync(join(this.home, 'session'), 'utf8').trim()
+    const r = await fetch(this.origin + path, {
+      method: path === '/api/auth/websocket-ticket' ? 'POST' : 'GET',
+      headers: { 'x-t3-orchestration-protocol': '2', authorization: 'Bearer ' + token },
+      redirect: 'error',
+      signal: AbortSignal.timeout(12000),
+    })
+    if (!r.ok) throw Error('T3 returned ' + r.status)
+    return r.json()
+  }
+  private async subscribe() {
+    if (this.socket) return
+    const { ticket } = await this.get('/api/auth/websocket-ticket')
+    const ws = (this.socket = new WebSocket(
+      this.origin.replace('http:', 'ws:') +
+        '/ws?orchestrationProtocol=2&wsTicket=' +
+        encodeURIComponent(ticket),
+    ))
+    ws.onopen = () =>
+      ws.send(
+        JSON.stringify({
+          _tag: 'Request',
+          id: '1',
+          tag: 'orchestration.subscribeShell',
+          payload: {
+            afterSequence: this.sequence,
+            requestCompletionMarker: true,
+            httpSnapshotFallback: true,
+          },
+          headers: [],
+        }),
+      )
+    ws.onmessage = (e) => {
+      try {
+        const frame = JSON.parse(String(e.data))
+        if (frame._tag === 'Exit') {
+          ws.close()
+          return
+        }
+        if (frame._tag !== 'Chunk') return
+        ws.send(JSON.stringify({ _tag: 'Ack', requestId: '1' }))
+        // Events invalidate the projection. Never apply partial patches or duplicate a decision.
+        if (
+          frame.values.some((x: { kind: string }) => !['cursor', 'synchronized'].includes(x.kind)) &&
+          !this.refresh
+        )
+          this.refresh = setTimeout(() => {
+            this.refresh = undefined
+            this.changed()
+          }, 1200)
+      } catch {
+        ws.close()
+      }
+    }
+    ws.onerror = () => ws.close()
+    ws.onclose = () => {
+      if (this.socket === ws) {
+        this.socket = undefined
+        setTimeout(() => this.changed(), 2000)
+      }
+    }
+  }
+  async list() {
+    const runtime = JSON.parse(readFileSync(join(homedir(), '.t3/userdata/server-runtime.json'), 'utf8'))
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(runtime.origin)) throw Error('Expected local T3')
+    if (this.origin !== runtime.origin) {
+      this.socket?.close()
+      this.socket = undefined
+      this.origin = runtime.origin
+    }
+    const env = await this.get('/.well-known/t3/environment')
+    if (env.orchestrationProtocolVersion !== 2) throw Error('Unsupported T3 protocol')
+    const shell = (await this.get('/api/orchestration/shell?omitIdleSubagents=1')) as {
+      projects: Project[]
+      threads: Row[]
+      snapshotSequence: number
+    }
+    this.sequence = shell.snapshotSequence
+    const projects = shell.projects.filter((p) => !p.archivedAt)
+    const index = new Map(projects.map((p) => [p.id, p]))
+    const threads = shell.threads
+      .filter(
+        (t) =>
+          !t.archivedAt &&
+          !t.deletedAt &&
+          index.has(t.projectId) &&
+          (t.lineage?.relationshipToParent !== 'subagent' ||
+            t.pendingRuntimeRequest ||
+            t.status === 'running'),
+      )
+      .map((t) => normalize(t, index.get(t.projectId)!, env.environmentId))
+      .sort((a, b) => b.updated.localeCompare(a.updated))
+    void this.subscribe().catch(() => {}) // A periodic snapshot also recovers a lost stream.
+    return { projects: projects.map((p) => ({ id: p.id, name: p.title })), threads }
+  }
+  async detail(t: Thread) {
+    const id = t.id.slice(t.environmentId.length + 1)
+    const { projection } = await this.get(
+      '/api/orchestration/threads/' +
+        encodeURIComponent(id) +
+        '/bounded?deferWork=1&pruneOffWindowMessages=1',
+    )
+    return hydrate(t, projection)
+  }
 }

@@ -1,610 +1,1531 @@
-import {useEffect,useLayoutEffect,useRef,useState,type ComponentProps,type CSSProperties,type KeyboardEvent as Key,type ReactNode} from 'react'
-import {createRoot} from 'react-dom/client'
-import type {Chat,Preferences,Rules,Snapshot,State,Task} from '../src/types.js'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type CSSProperties,
+  type KeyboardEvent as Key,
+  type ReactNode,
+} from 'react'
+import { createRoot } from 'react-dom/client'
+import type { Chat, Preferences, Rules, Snapshot, State, Task } from '../src/types.js'
 
-const stateNames:Record<State,string>={
- approval:'Needs approval',decision:'Decision',blocked:'Blocked',error:'Error',review:'Ready for review',
- working:'Running',completed:'Completed',update:'Update',uncertain:'Unclear'
+const stateNames: Record<State, string> = {
+  approval: 'Needs approval',
+  decision: 'Decision',
+  blocked: 'Blocked',
+  error: 'Error',
+  review: 'Ready for review',
+  working: 'Running',
+  completed: 'Completed',
+  update: 'Update',
+  uncertain: 'Unclear',
 }
-const attention:State[]=['approval','decision','blocked','error','review']
-const laterHours=4
+const attention: State[] = ['approval', 'decision', 'blocked', 'error', 'review']
+const laterHours = 4
 
 // Requests
 
-async function api<T>(path:string,body?:unknown):Promise<T>{
- const json=body===undefined?undefined:JSON.stringify(body)
- const res=await fetch(path,json===undefined?{}:{
-  method:'POST',headers:{'content-type':'application/json'},body:json,
-  keepalive:json.length<20000 // lets a draft finish saving as the tab closes; browsers cap this at 64 KB
- })
- if(!res.ok)throw new Error(await res.text())
- return res.json()
+async function api<T>(path: string, body?: unknown): Promise<T> {
+  const json = body === undefined ? undefined : JSON.stringify(body)
+  const res = await fetch(
+    path,
+    json === undefined
+      ? {}
+      : {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: json,
+          keepalive: json.length < 20000, // lets a draft finish saving as the tab closes; browsers cap this at 64 KB
+        },
+  )
+  if (!res.ok) throw new Error(await res.text())
+  return res.json()
 }
 // One request at a time per key, so a late response cannot overwrite a newer change.
-const chains=new Map<string,Promise<unknown>>()
-function serial<T>(key:string,run:()=>Promise<T>):Promise<T>{
- const next=(chains.get(key)??Promise.resolve()).catch(()=>{}).then(run)
- chains.set(key,next)
- return next
+const chains = new Map<string, Promise<unknown>>()
+function serial<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const next = (chains.get(key) ?? Promise.resolve()).catch(() => {}).then(run)
+  chains.set(key, next)
+  return next
 }
-const chatApi=(id:string,body?:{draft:string}|{question:string})=>
- serial('chat:'+id,()=>body?api<Chat>('/api/chat',{id,...body}):api<Chat>('/api/chat?id='+encodeURIComponent(id)))
-
-type SavePrefs=(patch:Partial<Preferences>)=>void
-function useSnapshot(){
- const [snap,setSnap]=useState<Snapshot>()
- const [down,setDown]=useState(false)
- const [unsaved,setUnsaved]=useState(false)
- const latest=useRef<Snapshot>(undefined)
- const writes=useRef(0)
- const put=(s:Snapshot)=>{latest.current=s;setSnap(s)}
- useEffect(()=>{
-  let timer=0,stopped=false,version=''
-  const poll=async()=>{
-   const before=writes.current
-   try{
-    const s=await serial('state',async()=>{
-     const r=await fetch('/api/state?since='+version)
-     if(r.status===401){await fetch('/');version='';throw Error('Session refreshed')}
-     if(!r.ok)throw Error('Unavailable')
-     const state=await r.json()
-     if(before===writes.current)version=r.headers.get('X-Relay-Version')??version
-     return state as Snapshot|null
-    })
-    if(s&&before===writes.current)put(s)
-    setDown(false)
-   }catch{setDown(true)}
-   if(!stopped)timer=window.setTimeout(poll,4000)
-  }
-  poll()
-  return()=>{stopped=true;clearTimeout(timer)}
- },[])
- const savePrefs:SavePrefs=patch=>{
-  const s=latest.current
-  if(!s)return
-  const mine=++writes.current
-  put({...s,prefs:{...s.prefs,...patch}})
-  serial('state',()=>api<Snapshot>('/api/prefs',patch)).then(
-   r=>{setUnsaved(false);if(mine===writes.current)put(r)},
-   ()=>setUnsaved(true)
+const chatApi = (id: string, body?: { draft: string } | { question: string }) =>
+  serial('chat:' + id, () =>
+    body ? api<Chat>('/api/chat', { id, ...body }) : api<Chat>('/api/chat?id=' + encodeURIComponent(id)),
   )
- }
- const notice=down?'Relay is not responding.'+(snap?' Showing the last update.':'')
-  :unsaved?'That change was not saved. Try again.'
-  :snap&&!snap.online?'T3 is offline.'+(snap.lastSync?' Last synced '+clock(snap.lastSync)+'.':''):''
- return {snap,notice,savePrefs}
+
+type SavePrefs = (patch: Partial<Preferences>) => void
+function useSnapshot() {
+  const [snap, setSnap] = useState<Snapshot>()
+  const [down, setDown] = useState(false)
+  const [unsaved, setUnsaved] = useState(false)
+  const latest = useRef<Snapshot>(undefined)
+  const writes = useRef(0)
+  const put = (s: Snapshot) => {
+    latest.current = s
+    setSnap(s)
+  }
+  useEffect(() => {
+    let timer = 0,
+      stopped = false,
+      version = ''
+    const poll = async () => {
+      const before = writes.current
+      try {
+        const s = await serial('state', async () => {
+          const r = await fetch('/api/state?since=' + version)
+          if (r.status === 401) {
+            await fetch('/')
+            version = ''
+            throw Error('Session refreshed')
+          }
+          if (!r.ok) throw Error('Unavailable')
+          const state = await r.json()
+          if (before === writes.current) version = r.headers.get('X-Relay-Version') ?? version
+          return state as Snapshot | null
+        })
+        if (s && before === writes.current) put(s)
+        setDown(false)
+      } catch {
+        setDown(true)
+      }
+      if (!stopped) timer = window.setTimeout(poll, 4000)
+    }
+    poll()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [])
+  const savePrefs: SavePrefs = (patch) => {
+    const s = latest.current
+    if (!s) return
+    const mine = ++writes.current
+    put({ ...s, prefs: { ...s.prefs, ...patch } })
+    serial('state', () => api<Snapshot>('/api/prefs', patch)).then(
+      (r) => {
+        setUnsaved(false)
+        if (mine === writes.current) put(r)
+      },
+      () => setUnsaved(true),
+    )
+  }
+  const notice = down
+    ? 'Relay is not responding.' + (snap ? ' Showing the last update.' : '')
+    : unsaved
+      ? 'That change was not saved. Try again.'
+      : snap && !snap.online
+        ? 'T3 is offline.' + (snap.lastSync ? ' Last synced ' + clock(snap.lastSync) + '.' : '')
+        : ''
+  return { snap, notice, savePrefs }
 }
 
 // Small helpers and shared parts
 
-const clock=(iso:string)=>new Date(iso).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})
-function ago(iso:string){
- const m=Math.max(0,Math.floor((Date.now()-Date.parse(iso))/60000))
- return Number.isNaN(m)?'':m<1?'now':m<60?m+'m':m<1440?Math.floor(m/60)+'h':Math.floor(m/1440)+'d'
+const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+function ago(iso: string) {
+  const m = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000))
+  return Number.isNaN(m)
+    ? ''
+    : m < 1
+      ? 'now'
+      : m < 60
+        ? m + 'm'
+        : m < 1440
+          ? Math.floor(m / 60) + 'h'
+          : Math.floor(m / 1440) + 'd'
 }
-const toggled=(list:string[],id:string)=>list.includes(id)?list.filter(x=>x!==id):[...list,id]
+const toggled = (list: string[], id: string) =>
+  list.includes(id) ? list.filter((x) => x !== id) : [...list, id]
 
-const icons={
- search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5',
- chat:'M20 14a4 4 0 0 1-4 4H9l-5 3v-6a4 4 0 0 1-1-3V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v5Z',
- close:'M6 6l12 12M6 18 18 6',
- right:'M9 6l6 6-6 6',
- send:'M21 3 9 15M21 3l-6 18-5-7-7-5z',
- lock:'M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2M8 10V7a4 4 0 0 1 8 0v3',
- inbox:'M3 13 6 5h12l3 8v6H3z M3 13h5l2 3h4l2-3h5',
- filter:'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0m7 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
- thread:'M6 7h8a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-8a3 3 0 0 1 3-3M8 7V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2',
- play:'M7 4l13 8L7 20z',
- stop:'M6 6h12v12H6z',
- audio:'M3 9h4l5-4v14l-5-4H3z M16 9q3 3 0 6m3-9q6 6 0 12',
- quiet:'M3 9h4l5-4v14l-5-4H3z M16 10l5 5m0-5-5 5',
- wave:'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4'
+const icons = {
+  search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5',
+  chat: 'M20 14a4 4 0 0 1-4 4H9l-5 3v-6a4 4 0 0 1-1-3V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v5Z',
+  close: 'M6 6l12 12M6 18 18 6',
+  right: 'M9 6l6 6-6 6',
+  send: 'M21 3 9 15M21 3l-6 18-5-7-7-5z',
+  lock: 'M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2M8 10V7a4 4 0 0 1 8 0v3',
+  inbox: 'M3 13 6 5h12l3 8v6H3z M3 13h5l2 3h4l2-3h5',
+  filter:
+    'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0m7 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
+  thread:
+    'M6 7h8a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-8a3 3 0 0 1 3-3M8 7V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2',
+  play: 'M7 4l13 8L7 20z',
+  stop: 'M6 6h12v12H6z',
+  audio: 'M3 9h4l5-4v14l-5-4H3z M16 9q3 3 0 6m3-9q6 6 0 12',
+  quiet: 'M3 9h4l5-4v14l-5-4H3z M16 10l5 5m0-5-5 5',
+  wave: 'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
 }
-const Icon=({name,size=18}:{name:keyof typeof icons,size?:number})=>
- <svg aria-hidden="true" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d={icons[name]}/></svg>
+const Icon = ({ name, size = 18 }: { name: keyof typeof icons; size?: number }) => (
+  <svg
+    aria-hidden="true"
+    width={size}
+    height={size}
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.65"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    viewBox="0 0 24 24"
+  >
+    <path d={icons[name]} />
+  </svg>
+)
 
-const T3Link=({task,className='threadOpen',onClick}:{task:Task,className?:string,onClick?:()=>void})=>task.url
- ?<a href={task.url} target="_blank" rel="noopener noreferrer" className={className} onClick={onClick}><Icon name="thread" size={16}/>Open in T3</a>:null
+const T3Link = ({
+  task,
+  className = 'threadOpen',
+  onClick,
+}: {
+  task: Task
+  className?: string
+  onClick?: () => void
+}) =>
+  task.url ? (
+    <a href={task.url} target="_blank" rel="noopener noreferrer" className={className} onClick={onClick}>
+      <Icon name="thread" size={16} />
+      Open in T3
+    </a>
+  ) : null
 
-function Dialog({title,onClose,children,...rest}:{title?:string,onClose:()=>void,children:ReactNode}&Omit<ComponentProps<'dialog'>,'title'|'onClose'>){
- const ref=useRef<HTMLDialogElement>(null)
- useLayoutEffect(()=>{
-  const el=ref.current!
-  el.showModal()
-  el.querySelector<HTMLElement>('[data-autofocus]')?.focus()
-  return()=>el.close() // returns focus to the control that opened it
- },[])
- return <dialog ref={ref} aria-label={title} {...rest}
-  onClose={e=>{if(e.currentTarget.isConnected)onClose()}}
-  onClick={e=>{
-   if(e.target!==e.currentTarget)return
-   const r=e.currentTarget.getBoundingClientRect()
-   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)onClose()
-  }}>
-  {title&&<div className="dialoghead"><h2>{title}</h2><button className="icon" aria-label="Close" onClick={onClose}><Icon name="close" size={20}/></button></div>}
-  {children}
- </dialog>
+function Dialog({
+  title,
+  onClose,
+  children,
+  ...rest
+}: { title?: string; onClose: () => void; children: ReactNode } & Omit<
+  ComponentProps<'dialog'>,
+  'title' | 'onClose'
+>) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current!
+    el.showModal()
+    el.querySelector<HTMLElement>('[data-autofocus]')?.focus()
+    return () => el.close() // returns focus to the control that opened it
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      {...rest}
+      onClose={(e) => {
+        if (e.currentTarget.isConnected) onClose()
+      }}
+      onClick={(e) => {
+        if (e.target !== e.currentTarget) return
+        const r = e.currentTarget.getBoundingClientRect()
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) onClose()
+      }}
+    >
+      {title && (
+        <div className="dialoghead">
+          <h2>{title}</h2>
+          <button className="icon" aria-label="Close" onClick={onClose}>
+            <Icon name="close" size={20} />
+          </button>
+        </div>
+      )}
+      {children}
+    </dialog>
+  )
 }
 
-const Flip=({on,label,onClick}:{on:boolean,label:string,onClick:()=>void})=>
- <button role="switch" aria-checked={on} aria-label={label} className="flip" onClick={onClick}><span className={'switch '+(on?'on':'')}/></button>
-const Line=({title,note,children}:{title:string,note?:string,children:ReactNode})=>
- <div className="ruleLine"><div><strong>{title}</strong>{note&&<small>{note}</small>}</div>{children}</div>
-const Route=({task}:{task:Task})=>
- <details className="lastReply policyNote"><summary>{task.route}</summary><p>{task.reason}</p><p className="muted">Shadow mode. Relay has not delegated or sent anything.</p></details>
+const Flip = ({ on, label, onClick }: { on: boolean; label: string; onClick: () => void }) => (
+  <button role="switch" aria-checked={on} aria-label={label} className="flip" onClick={onClick}>
+    <span className={'switch ' + (on ? 'on' : '')} />
+  </button>
+)
+const Line = ({ title, note, children }: { title: string; note?: string; children: ReactNode }) => (
+  <div className="ruleLine">
+    <div>
+      <strong>{title}</strong>
+      {note && <small>{note}</small>}
+    </div>
+    {children}
+  </div>
+)
+const Route = ({ task }: { task: Task }) => (
+  <details className="lastReply policyNote">
+    <summary>{task.route}</summary>
+    <p>{task.reason}</p>
+    <p className="muted">Shadow mode. Relay has not delegated or sent anything.</p>
+  </details>
+)
 
 // Focus
 
-function Peek({children}:{children:ReactNode}){
- const [open,setOpen]=useState<''|'hover'|'pinned'>('')
- const wrap=useRef<HTMLDivElement>(null)
- const timer=useRef(0)
- const set=(v:typeof open)=>{clearTimeout(timer.current);setOpen(v)}
- const soon=(v:typeof open,ms:number)=>{clearTimeout(timer.current);timer.current=window.setTimeout(setOpen,ms,v)}
- useEffect(()=>{
-  const click=(e:MouseEvent)=>{if(!wrap.current?.contains(e.target as Node))set('')}
-  const key=(e:KeyboardEvent)=>{if(e.key==='Escape')set('')}
-  document.addEventListener('click',click)
-  document.addEventListener('keydown',key)
-  return()=>{clearTimeout(timer.current);document.removeEventListener('click',click);document.removeEventListener('keydown',key)}
- },[])
- useEffect(()=>{if(open==='pinned')wrap.current?.querySelector('#recap')?.scrollIntoView({block:'nearest'})},[open])
- return <div className="peek" ref={wrap}
-  onPointerEnter={e=>{if(e.pointerType==='mouse'&&open!=='pinned')soon('hover',160)}}
-  onPointerLeave={()=>{if(open!=='pinned')soon('',180)}}
-  onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))set('')}}>
-  <button className="peekbutton" aria-expanded={!!open} aria-controls="recap"
-   onFocus={e=>{if(e.currentTarget.matches(':focus-visible')&&open!=='pinned')set('hover')}}
-   onClick={()=>set(open==='pinned'?'':'pinned')}>Context <Icon name="right" size={15}/></button>
-  <div id="recap" hidden={!open}><div className="summary">{children}</div></div>
- </div>
+function Peek({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState<'' | 'hover' | 'pinned'>('')
+  const wrap = useRef<HTMLDivElement>(null)
+  const timer = useRef(0)
+  const set = (v: typeof open) => {
+    clearTimeout(timer.current)
+    setOpen(v)
+  }
+  const soon = (v: typeof open, ms: number) => {
+    clearTimeout(timer.current)
+    timer.current = window.setTimeout(setOpen, ms, v)
+  }
+  useEffect(() => {
+    const click = (e: MouseEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) set('')
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') set('')
+    }
+    document.addEventListener('click', click)
+    document.addEventListener('keydown', key)
+    return () => {
+      clearTimeout(timer.current)
+      document.removeEventListener('click', click)
+      document.removeEventListener('keydown', key)
+    }
+  }, [])
+  useEffect(() => {
+    if (open === 'pinned') wrap.current?.querySelector('#recap')?.scrollIntoView({ block: 'nearest' })
+  }, [open])
+  return (
+    <div
+      className="peek"
+      ref={wrap}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse' && open !== 'pinned') soon('hover', 160)
+      }}
+      onPointerLeave={() => {
+        if (open !== 'pinned') soon('', 180)
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) set('')
+      }}
+    >
+      <button
+        className="peekbutton"
+        aria-expanded={!!open}
+        aria-controls="recap"
+        onFocus={(e) => {
+          if (e.currentTarget.matches(':focus-visible') && open !== 'pinned') set('hover')
+        }}
+        onClick={() => set(open === 'pinned' ? '' : 'pinned')}
+      >
+        Context <Icon name="right" size={15} />
+      </button>
+      <div id="recap" hidden={!open}>
+        <div className="summary">{children}</div>
+      </div>
+    </div>
+  )
 }
 
-const Message=({head,children}:{head:string,children?:ReactNode})=>
- <section className="focus"><h1 aria-live="polite">{head}</h1>{children}</section>
+const Message = ({ head, children }: { head: string; children?: ReactNode }) => (
+  <section className="focus">
+    <h1 aria-live="polite">{head}</h1>
+    {children}
+  </section>
+)
 
 // Inbox
 
-type Tab='Inbox'|'All'|'Running'|'Later'|'Search'
-const narrowQuery=matchMedia('(max-width: 760px)')
-function useNarrow(){
- const [narrow,setNarrow]=useState(narrowQuery.matches)
- useEffect(()=>{
-  const change=()=>setNarrow(narrowQuery.matches)
-  narrowQuery.addEventListener('change',change)
-  return()=>narrowQuery.removeEventListener('change',change)
- },[])
- return narrow
+type Tab = 'Inbox' | 'All' | 'Running' | 'Later' | 'Search'
+const narrowQuery = matchMedia('(max-width: 760px)')
+function useNarrow() {
+  const [narrow, setNarrow] = useState(narrowQuery.matches)
+  useEffect(() => {
+    const change = () => setNarrow(narrowQuery.matches)
+    narrowQuery.addEventListener('change', change)
+    return () => narrowQuery.removeEventListener('change', change)
+  }, [])
+  return narrow
 }
-function Inbox({tab,setTab,tasks,isOpen,isLater,select,discuss,bringBack,onClose}:{
- tab:Tab,setTab:(t:Tab)=>void,tasks:Task[],isOpen:(t:Task)=>boolean,isLater:(t:Task)=>boolean,
- select:(t:Task)=>void,discuss:(t:Task)=>void,bringBack:(t:Task)=>void,onClose:()=>void
-}){
- const [query,setQuery]=useState('')
- const [viewed,setViewed]=useState('')
- const timer=useRef(0)
- const narrow=useNarrow()
- useEffect(()=>()=>clearTimeout(timer.current),[])
- const view=(id:string)=>{clearTimeout(timer.current);setViewed(id)}
- const visible=tasks.filter(t=>
-  tab==='Inbox'?isOpen(t):tab==='Later'?isLater(t):tab==='Running'?t.status==='running'||t.state==='working':
-  tab==='All'||[t.project,t.title,t.repo,t.branch,t.agent,t.headline,t.brief,stateNames[t.state]].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
- const shown=visible.find(t=>t.id===viewed)??(narrow?undefined:visible[0])
- const arrows=(e:Key<HTMLElement>)=>{
-  if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return
-  const rows=[...e.currentTarget.querySelectorAll<HTMLElement>('.row')]
-  if(!rows.length)return
-  e.preventDefault()
-  const down=e.key==='ArrowDown',i=rows.indexOf(document.activeElement as HTMLElement)
-  rows[i<0?(down?0:rows.length-1):(i+(down?1:-1)+rows.length)%rows.length].focus()
- }
- const read=(t:Task)=><div className="read" key={t.id}>
-  <div className="byline">{t.project} · {t.title}</div>
-  <h3>{t.headline}</h3>
-  <h4>Where things stand</h4><p>{t.brief}</p>
-  {t.action&&<><h4>Suggested next step</h4><p>{t.action}</p></>}
-  {t.tradeoff&&<><h4>Tradeoff</h4><p>{t.tradeoff}</p></>}
-  <T3Link task={t}/>
-  <Route task={t}/>
-  <div className="actions">
-   <button className="primary" onClick={()=>select(t)}>Open task</button>
-   <button className="outline" onClick={()=>discuss(t)}>Discuss</button>
-   {isLater(t)&&<button className="quiet" onClick={()=>bringBack(t)}>Bring back</button>}
-  </div>
- </div>
- return <Dialog title={tab==='Search'?'Find a task':'Inbox'} className="inboxPanel" onClose={onClose} onKeyDown={arrows}>
-  {tab==='Search'
-   ?<input id="query" data-autofocus autoFocus type="search" aria-label="Search projects or tasks" placeholder="Search projects or tasks" value={query}
-     onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&visible[0])select(visible[0])}}/>
-   :<div className="tabs">
-     {(['Inbox','All','Running','Later'] as const).map(name=><button key={name} aria-pressed={tab===name} className={tab===name?'current':''} onClick={()=>setTab(name)}>{name==='Inbox'?'Open':name}</button>)}
-     <button className="icon" aria-label="Search all tasks" onClick={()=>setTab('Search')}><Icon name="search"/></button>
-    </div>}
-  <div className={'split'+(visible.length?'':' emptyList')}>
-   <div id="results">
-    {visible.map(t=><div className="entry" key={t.id}>
-     <button className={'row'+(t===shown?' viewing':'')} aria-current={t===shown||undefined} aria-expanded={narrow?t===shown:undefined}
-      onPointerEnter={e=>{if(!narrow&&e.pointerType==='mouse'){clearTimeout(timer.current);timer.current=window.setTimeout(setViewed,140,t.id)}}}
-      onPointerLeave={()=>clearTimeout(timer.current)}
-      onFocus={()=>{if(!narrow)view(t.id)}}
-      onClick={e=>{
-       if(narrow)view(t===shown?'':t.id)
-       else if((e.nativeEvent as PointerEvent).pointerType==='touch')view(t.id)
-       else select(t)
-      }}>
-      <span className="byline">{t.project} <span>·</span> {isLater(t)?'Later':stateNames[t.state]} <span>·</span> {ago(t.since)}</span>
-      <strong>{t.headline}</strong><span className="fact">{t.title}</span>
-     </button>
-     {narrow&&<div className="mobilePreview">{t===shown&&read(t)}</div>}
-    </div>)}
-    {!visible.length&&<p className="empty">{tab==='Search'?'No matching tasks.':tab==='Inbox'?'Your inbox is clear.':'Nothing here yet.'}</p>}
-   </div>
-   <section id="preview" aria-label="Decision preview">{!narrow&&shown&&read(shown)}</section>
-  </div>
- </Dialog>
+function Inbox({
+  tab,
+  setTab,
+  tasks,
+  isOpen,
+  isLater,
+  select,
+  discuss,
+  bringBack,
+  onClose,
+}: {
+  tab: Tab
+  setTab: (t: Tab) => void
+  tasks: Task[]
+  isOpen: (t: Task) => boolean
+  isLater: (t: Task) => boolean
+  select: (t: Task) => void
+  discuss: (t: Task) => void
+  bringBack: (t: Task) => void
+  onClose: () => void
+}) {
+  const [query, setQuery] = useState('')
+  const [viewed, setViewed] = useState('')
+  const timer = useRef(0)
+  const narrow = useNarrow()
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const view = (id: string) => {
+    clearTimeout(timer.current)
+    setViewed(id)
+  }
+  const visible = tasks.filter((t) =>
+    tab === 'Inbox'
+      ? isOpen(t)
+      : tab === 'Later'
+        ? isLater(t)
+        : tab === 'Running'
+          ? t.status === 'running' || t.state === 'working'
+          : tab === 'All' ||
+            [t.project, t.title, t.repo, t.branch, t.agent, t.headline, t.brief, stateNames[t.state]]
+              .join(' ')
+              .toLowerCase()
+              .includes(query.trim().toLowerCase()),
+  )
+  const shown = visible.find((t) => t.id === viewed) ?? (narrow ? undefined : visible[0])
+  const arrows = (e: Key<HTMLElement>) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.row')]
+    if (!rows.length) return
+    e.preventDefault()
+    const down = e.key === 'ArrowDown',
+      i = rows.indexOf(document.activeElement as HTMLElement)
+    rows[i < 0 ? (down ? 0 : rows.length - 1) : (i + (down ? 1 : -1) + rows.length) % rows.length].focus()
+  }
+  const read = (t: Task) => (
+    <div className="read" key={t.id}>
+      <div className="byline">
+        {t.project} · {t.title}
+      </div>
+      <h3>{t.headline}</h3>
+      <h4>Where things stand</h4>
+      <p>{t.brief}</p>
+      {t.action && (
+        <>
+          <h4>Suggested next step</h4>
+          <p>{t.action}</p>
+        </>
+      )}
+      {t.tradeoff && (
+        <>
+          <h4>Tradeoff</h4>
+          <p>{t.tradeoff}</p>
+        </>
+      )}
+      <T3Link task={t} />
+      <Route task={t} />
+      <div className="actions">
+        <button className="primary" onClick={() => select(t)}>
+          Open task
+        </button>
+        <button className="outline" onClick={() => discuss(t)}>
+          Discuss
+        </button>
+        {isLater(t) && (
+          <button className="quiet" onClick={() => bringBack(t)}>
+            Bring back
+          </button>
+        )}
+      </div>
+    </div>
+  )
+  return (
+    <Dialog
+      title={tab === 'Search' ? 'Find a task' : 'Inbox'}
+      className="inboxPanel"
+      onClose={onClose}
+      onKeyDown={arrows}
+    >
+      {tab === 'Search' ? (
+        <input
+          id="query"
+          data-autofocus
+          autoFocus
+          type="search"
+          aria-label="Search projects or tasks"
+          placeholder="Search projects or tasks"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && visible[0]) select(visible[0])
+          }}
+        />
+      ) : (
+        <div className="tabs">
+          {(['Inbox', 'All', 'Running', 'Later'] as const).map((name) => (
+            <button
+              key={name}
+              aria-pressed={tab === name}
+              className={tab === name ? 'current' : ''}
+              onClick={() => setTab(name)}
+            >
+              {name === 'Inbox' ? 'Open' : name}
+            </button>
+          ))}
+          <button className="icon" aria-label="Search all tasks" onClick={() => setTab('Search')}>
+            <Icon name="search" />
+          </button>
+        </div>
+      )}
+      <div className={'split' + (visible.length ? '' : ' emptyList')}>
+        <div id="results">
+          {visible.map((t) => (
+            <div className="entry" key={t.id}>
+              <button
+                className={'row' + (t === shown ? ' viewing' : '')}
+                aria-current={t === shown || undefined}
+                aria-expanded={narrow ? t === shown : undefined}
+                onPointerEnter={(e) => {
+                  if (!narrow && e.pointerType === 'mouse') {
+                    clearTimeout(timer.current)
+                    timer.current = window.setTimeout(setViewed, 140, t.id)
+                  }
+                }}
+                onPointerLeave={() => clearTimeout(timer.current)}
+                onFocus={() => {
+                  if (!narrow) view(t.id)
+                }}
+                onClick={(e) => {
+                  if (narrow) view(t === shown ? '' : t.id)
+                  else if ((e.nativeEvent as PointerEvent).pointerType === 'touch') view(t.id)
+                  else select(t)
+                }}
+              >
+                <span className="byline">
+                  {t.project} <span>·</span> {isLater(t) ? 'Later' : stateNames[t.state]} <span>·</span>{' '}
+                  {ago(t.since)}
+                </span>
+                <strong>{t.headline}</strong>
+                <span className="fact">{t.title}</span>
+              </button>
+              {narrow && <div className="mobilePreview">{t === shown && read(t)}</div>}
+            </div>
+          ))}
+          {!visible.length && (
+            <p className="empty">
+              {tab === 'Search'
+                ? 'No matching tasks.'
+                : tab === 'Inbox'
+                  ? 'Your inbox is clear.'
+                  : 'Nothing here yet.'}
+            </p>
+          )}
+        </div>
+        <section id="preview" aria-label="Decision preview">
+          {!narrow && shown && read(shown)}
+        </section>
+      </div>
+    </Dialog>
+  )
 }
 
 // Context and discussion
 
-function Context({task,discuss,onClose}:{task:Task,discuss:()=>void,onClose:()=>void}){
- const m=task.memory
- const prose=([['Initial context',m.original],['Current goal',m.original===m.current?'':m.current],['Agent report',m.progress],['Suggested next step',task.action],['Agent and model',[task.agent,task.model].filter(Boolean).join(' · ')],['Working directory',task.cwd],['Tradeoff',task.tradeoff]] as const).filter(x=>x[1])
- const lists=([['Waiting on you',task.pending.map(p=>p.text)],['Decisions made',m.decisions],['Constraints',m.constraints],['Risks',m.risks]] as const).filter(x=>x[1].length)
- return <Dialog title={task.title} onClose={onClose}>
-  <div className="subnav"><span>{[task.repo,task.branch].filter(Boolean).join(' · ')||task.project}</span><button className="link" onClick={discuss}>Discuss</button></div>
-  <div className="details">
-   <p>{task.brief}</p><T3Link task={task}/>
-   <Route task={task}/>
-   {lists.map(([name,items])=><section key={name}><h3>{name}</h3><ul>{items.map((x,i)=><li key={i}>{x}</li>)}</ul></section>)}
-   {prose.map(([name,text])=><section key={name}><h3>{name}</h3><p>{text}</p></section>)}
-   <details className="lastReply"><summary>Evidence · {m.evidence.length}</summary>
-    {m.evidence.map(e=><article key={e.id}><strong>{e.role==='user'?'You':e.role==='assistant'?task.agent||'Agent':'System'} · {ago(e.at)}</strong><p>{e.text}</p></article>)}
-   </details>
-  </div>
- </Dialog>
+function Context({ task, discuss, onClose }: { task: Task; discuss: () => void; onClose: () => void }) {
+  const m = task.memory
+  const prose = (
+    [
+      ['Initial context', m.original],
+      ['Current goal', m.original === m.current ? '' : m.current],
+      ['Agent report', m.progress],
+      ['Suggested next step', task.action],
+      ['Agent and model', [task.agent, task.model].filter(Boolean).join(' · ')],
+      ['Working directory', task.cwd],
+      ['Tradeoff', task.tradeoff],
+    ] as const
+  ).filter((x) => x[1])
+  const lists = (
+    [
+      ['Waiting on you', task.pending.map((p) => p.text)],
+      ['Decisions made', m.decisions],
+      ['Constraints', m.constraints],
+      ['Risks', m.risks],
+    ] as const
+  ).filter((x) => x[1].length)
+  return (
+    <Dialog title={task.title} onClose={onClose}>
+      <div className="subnav">
+        <span>{[task.repo, task.branch].filter(Boolean).join(' · ') || task.project}</span>
+        <button className="link" onClick={discuss}>
+          Discuss
+        </button>
+      </div>
+      <div className="details">
+        <p>{task.brief}</p>
+        <T3Link task={task} />
+        <Route task={task} />
+        {lists.map(([name, items]) => (
+          <section key={name}>
+            <h3>{name}</h3>
+            <ul>
+              {items.map((x, i) => (
+                <li key={i}>{x}</li>
+              ))}
+            </ul>
+          </section>
+        ))}
+        {prose.map(([name, text]) => (
+          <section key={name}>
+            <h3>{name}</h3>
+            <p>{text}</p>
+          </section>
+        ))}
+        <details className="lastReply">
+          <summary>Evidence · {m.evidence.length}</summary>
+          {m.evidence.map((e) => (
+            <article key={e.id}>
+              <strong>
+                {e.role === 'user' ? 'You' : e.role === 'assistant' ? task.agent || 'Agent' : 'System'} ·{' '}
+                {ago(e.at)}
+              </strong>
+              <p>{e.text}</p>
+            </article>
+          ))}
+        </details>
+      </div>
+    </Dialog>
+  )
 }
 
-const prompts=['What are the risks?','What changed?']
-function Discussion({task,context,onClose}:{task:Task,context:()=>void,onClose:()=>void}){
- const id=task.id
- const [entries,setEntries]=useState<Chat['entries']>()
- const [draft,setDraft]=useState('')
- const [asking,setAsking]=useState('')
- const [error,setError]=useState('')
- const unsaved=useRef<string>(undefined)
- const timer=useRef(0)
- const box=useRef<HTMLTextAreaElement>(null)
- const messages=useRef<HTMLDivElement>(null)
- const load=()=>{setError('');chatApi(id).then(c=>{setEntries(c.entries);setDraft(c.draft)},()=>setError('Could not load this discussion.'))}
- const flush=()=>{
-  clearTimeout(timer.current)
-  const text=unsaved.current
-  if(text===undefined)return
-  unsaved.current=undefined
-  chatApi(id,{draft:text}).then(()=>setError(''),()=>{unsaved.current??=text;setError('Draft not saved yet. Keep this open and try again.')})
- }
- const edit=(text:string)=>{
-  setDraft(text);unsaved.current=text
-  clearTimeout(timer.current);timer.current=window.setTimeout(flush,400)
- }
- useEffect(()=>{
-  load()
-  addEventListener('pagehide',flush)
-  return()=>{removeEventListener('pagehide',flush);flush()}
- },[])
- useLayoutEffect(()=>{const e=box.current!;e.style.height='auto';e.style.height=Math.min(e.scrollHeight,110)+'px'},[draft])
- useEffect(()=>{messages.current!.scrollTop=messages.current!.scrollHeight},[entries,asking])
- useEffect(()=>{if(entries&&!asking)box.current!.focus()},[entries,asking])
- const ask=async(question:string,keep:string)=>{
-  if(!question.trim()||asking||!entries)return
-  setAsking(question.trim());setError('')
-  try{
-   setEntries((await chatApi(id,{question:question.trim()})).entries)
-   edit(keep);flush()
-  }catch{setError('No answer came back. Your message is still here.')}
-  setAsking('')
- }
- return <Dialog title={task.title} className="chat" onClose={onClose}>
-  <div className="subnav"><span>{task.project} · Private to Relay</span><button className="link" onClick={context}>Task details</button></div>
-  <div className="messages" ref={messages} aria-live="polite">
-   <article><strong>Relay</strong><p>{task.brief}</p></article>
-   {entries?.map((e,i)=><div key={i}><article><strong>You</strong><p>{e.question}</p></article><article><strong>Relay</strong><p>{e.answer}</p></article></div>)}
-   {asking&&<><article><strong>You</strong><p>{asking}</p></article><article><strong>Relay</strong><p>Thinking…</p></article></>}
-  </div>
-  <div className="writer">
-   {error&&<p className="note" role="alert">{error} {!entries&&<button className="link" onClick={load}>Retry</button>}</p>}
-   <div className="prompts">{prompts.filter(q=>!entries?.some(e=>e.question===q)).map(q=><button key={q} className="link" disabled={!entries||!!asking} onClick={()=>ask(q,draft)}>{q}</button>)}</div>
-   <form onSubmit={e=>{e.preventDefault();ask(draft,'')}}>
-    <textarea ref={box} rows={1} aria-label="Ask Relay about this task" placeholder={entries?'Ask Relay about this task…':'Loading…'} value={draft} disabled={!entries} readOnly={!!asking}
-     onChange={e=>edit(e.target.value)}
-     onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();ask(draft,'')}}}/>
-    <button type="submit" className="icon" aria-label="Ask" disabled={!draft.trim()||!!asking||!entries}><Icon name="send"/></button>
-   </form>
-  </div>
- </Dialog>
+const prompts = ['What are the risks?', 'What changed?']
+function Discussion({ task, context, onClose }: { task: Task; context: () => void; onClose: () => void }) {
+  const id = task.id
+  const [entries, setEntries] = useState<Chat['entries']>()
+  const [draft, setDraft] = useState('')
+  const [asking, setAsking] = useState('')
+  const [error, setError] = useState('')
+  const unsaved = useRef<string>(undefined)
+  const timer = useRef(0)
+  const box = useRef<HTMLTextAreaElement>(null)
+  const messages = useRef<HTMLDivElement>(null)
+  const load = () => {
+    setError('')
+    chatApi(id).then(
+      (c) => {
+        setEntries(c.entries)
+        setDraft(c.draft)
+      },
+      () => setError('Could not load this discussion.'),
+    )
+  }
+  const flush = () => {
+    clearTimeout(timer.current)
+    const text = unsaved.current
+    if (text === undefined) return
+    unsaved.current = undefined
+    chatApi(id, { draft: text }).then(
+      () => setError(''),
+      () => {
+        unsaved.current ??= text
+        setError('Draft not saved yet. Keep this open and try again.')
+      },
+    )
+  }
+  const edit = (text: string) => {
+    setDraft(text)
+    unsaved.current = text
+    clearTimeout(timer.current)
+    timer.current = window.setTimeout(flush, 400)
+  }
+  useEffect(() => {
+    load()
+    addEventListener('pagehide', flush)
+    return () => {
+      removeEventListener('pagehide', flush)
+      flush()
+    }
+  }, [])
+  useLayoutEffect(() => {
+    const e = box.current!
+    e.style.height = 'auto'
+    e.style.height = Math.min(e.scrollHeight, 110) + 'px'
+  }, [draft])
+  useEffect(() => {
+    messages.current!.scrollTop = messages.current!.scrollHeight
+  }, [entries, asking])
+  useEffect(() => {
+    if (entries && !asking) box.current!.focus()
+  }, [entries, asking])
+  const ask = async (question: string, keep: string) => {
+    if (!question.trim() || asking || !entries) return
+    setAsking(question.trim())
+    setError('')
+    try {
+      setEntries((await chatApi(id, { question: question.trim() })).entries)
+      edit(keep)
+      flush()
+    } catch {
+      setError('No answer came back. Your message is still here.')
+    }
+    setAsking('')
+  }
+  return (
+    <Dialog title={task.title} className="chat" onClose={onClose}>
+      <div className="subnav">
+        <span>{task.project} · Private to Relay</span>
+        <button className="link" onClick={context}>
+          Task details
+        </button>
+      </div>
+      <div className="messages" ref={messages} aria-live="polite">
+        <article>
+          <strong>Relay</strong>
+          <p>{task.brief}</p>
+        </article>
+        {entries?.map((e, i) => (
+          <div key={i}>
+            <article>
+              <strong>You</strong>
+              <p>{e.question}</p>
+            </article>
+            <article>
+              <strong>Relay</strong>
+              <p>{e.answer}</p>
+            </article>
+          </div>
+        ))}
+        {asking && (
+          <>
+            <article>
+              <strong>You</strong>
+              <p>{asking}</p>
+            </article>
+            <article>
+              <strong>Relay</strong>
+              <p>Thinking…</p>
+            </article>
+          </>
+        )}
+      </div>
+      <div className="writer">
+        {error && (
+          <p className="note" role="alert">
+            {error}{' '}
+            {!entries && (
+              <button className="link" onClick={load}>
+                Retry
+              </button>
+            )}
+          </p>
+        )}
+        <div className="prompts">
+          {prompts
+            .filter((q) => !entries?.some((e) => e.question === q))
+            .map((q) => (
+              <button key={q} className="link" disabled={!entries || !!asking} onClick={() => ask(q, draft)}>
+                {q}
+              </button>
+            ))}
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            ask(draft, '')
+          }}
+        >
+          <textarea
+            ref={box}
+            rows={1}
+            aria-label="Ask Relay about this task"
+            placeholder={entries ? 'Ask Relay about this task…' : 'Loading…'}
+            value={draft}
+            disabled={!entries}
+            readOnly={!!asking}
+            onChange={(e) => edit(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                ask(draft, '')
+              }
+            }}
+          />
+          <button
+            type="submit"
+            className="icon"
+            aria-label="Ask"
+            disabled={!draft.trim() || !!asking || !entries}
+          >
+            <Icon name="send" />
+          </button>
+        </form>
+      </div>
+    </Dialog>
+  )
 }
 
 // Preferences
 
-function Scope({snap,savePrefs,onClose}:{snap:Snapshot,savePrefs:SavePrefs,onClose:()=>void}){
- const [page,setPage]=useState<'Projects'|'Threads'>('Projects')
- const [query,setQuery]=useState('')
- const p=snap.prefs
- const match=(s:string)=>s.toLowerCase().includes(query.trim().toLowerCase())
- const projectName=(id:string)=>snap.projects.find(x=>x.id===id)?.name??''
- const controls=(id:string,name:string,list:'excludedProjects'|'excludedThreads')=><div className="controls">
-  <button className="pin" aria-pressed={p.priority.includes(id)} aria-label={'Prioritize '+name} onClick={()=>savePrefs({priority:toggled(p.priority,id)})}>Priority</button>
-  <Flip on={!p[list].includes(id)} label={'Include '+name} onClick={()=>savePrefs({[list]:toggled(p[list],id)})}/>
- </div>
- return <Dialog title="Preferences" className="policy scope" onClose={onClose}>
-  <div className="policyTabs tabs">{(['Projects','Threads'] as const).map(x=><button key={x} aria-pressed={page===x} className={page===x?'current':''} onClick={()=>{setPage(x);setQuery('')}}>{x}</button>)}</div>
-  <div className="policyBody">
-   <p className="policyLead">{page==='Projects'?'Which projects should reach you?':'Which threads should reach you?'}</p>
-   <p className="muted">{page==='Projects'?'Priority projects move up your inbox.':'Priority threads move up your inbox. Switched-off threads stay out of every list.'}</p>
-   <input id="query" type="search" aria-label={'Search '+page.toLowerCase()} placeholder={'Search '+page.toLowerCase()} value={query} onChange={e=>setQuery(e.target.value)}/>
-   {page==='Projects'
-    ?snap.projects.filter(x=>match(x.name)).map(x=>
-      <Line key={x.id} title={x.name}>{controls(x.id,x.name,'excludedProjects')}</Line>)
-    :snap.threads.filter(x=>match(x.title+' '+projectName(x.projectId))).map(x=>
-      <Line key={x.id} title={x.title} note={projectName(x.projectId)+(p.excludedProjects.includes(x.projectId)?' · Project is off':'')}>{controls(x.id,x.title,'excludedThreads')}</Line>)}
-  </div>
- </Dialog>
+function Scope({ snap, savePrefs, onClose }: { snap: Snapshot; savePrefs: SavePrefs; onClose: () => void }) {
+  const [page, setPage] = useState<'Projects' | 'Threads'>('Projects')
+  const [query, setQuery] = useState('')
+  const p = snap.prefs
+  const match = (s: string) => s.toLowerCase().includes(query.trim().toLowerCase())
+  const projectName = (id: string) => snap.projects.find((x) => x.id === id)?.name ?? ''
+  const controls = (id: string, name: string, list: 'excludedProjects' | 'excludedThreads') => (
+    <div className="controls">
+      <button
+        className="pin"
+        aria-pressed={p.priority.includes(id)}
+        aria-label={'Prioritize ' + name}
+        onClick={() => savePrefs({ priority: toggled(p.priority, id) })}
+      >
+        Priority
+      </button>
+      <Flip
+        on={!p[list].includes(id)}
+        label={'Include ' + name}
+        onClick={() => savePrefs({ [list]: toggled(p[list], id) })}
+      />
+    </div>
+  )
+  return (
+    <Dialog title="Preferences" className="policy scope" onClose={onClose}>
+      <div className="policyTabs tabs">
+        {(['Projects', 'Threads'] as const).map((x) => (
+          <button
+            key={x}
+            aria-pressed={page === x}
+            className={page === x ? 'current' : ''}
+            onClick={() => {
+              setPage(x)
+              setQuery('')
+            }}
+          >
+            {x}
+          </button>
+        ))}
+      </div>
+      <div className="policyBody">
+        <p className="policyLead">
+          {page === 'Projects' ? 'Which projects should reach you?' : 'Which threads should reach you?'}
+        </p>
+        <p className="muted">
+          {page === 'Projects'
+            ? 'Priority projects move up your inbox.'
+            : 'Priority threads move up your inbox. Switched-off threads stay out of every list.'}
+        </p>
+        <input
+          id="query"
+          type="search"
+          aria-label={'Search ' + page.toLowerCase()}
+          placeholder={'Search ' + page.toLowerCase()}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {page === 'Projects'
+          ? snap.projects
+              .filter((x) => match(x.name))
+              .map((x) => (
+                <Line key={x.id} title={x.name}>
+                  {controls(x.id, x.name, 'excludedProjects')}
+                </Line>
+              ))
+          : snap.threads
+              .filter((x) => match(x.title + ' ' + projectName(x.projectId)))
+              .map((x) => (
+                <Line
+                  key={x.id}
+                  title={x.title}
+                  note={
+                    projectName(x.projectId) +
+                    (p.excludedProjects.includes(x.projectId) ? ' · Project is off' : '')
+                  }
+                >
+                  {controls(x.id, x.title, 'excludedThreads')}
+                </Line>
+              ))}
+      </div>
+    </Dialog>
+  )
 }
 
-function Autonomy({snap,queue,savePrefs,onClose}:{snap:Snapshot,queue:Task[],savePrefs:SavePrefs,onClose:()=>void}){
- const [page,setPage]=useState<'Decisions'|'Second opinion'|'Open tasks'>('Decisions')
- const [rules,setRules]=useState<Rules>(snap.prefs.rules)
- const [always,setAlways]=useState(rules.always.join('\n'))
- const set=(patch:Partial<Rules>)=>setRules({...rules,...patch})
- const could=queue.filter(t=>t.route==='Potentially delegatable').length
- return <Dialog title="Autonomy" className="policy" onClose={onClose}>
-  <div className="policyTabs tabs">{(['Decisions','Second opinion','Open tasks'] as const).map(x=><button key={x} aria-pressed={page===x} className={page===x?'current':''} onClick={()=>setPage(x)}>{x}</button>)}</div>
-  <div className="policyBody">
-   {page==='Decisions'&&<>
-    <p className="policyLead">What could agents handle on their own?</p>
-    <p className="muted">Shadow mode. Relay shows how it would route each decision and never acts on it.</p>
-    <Line title="Flag work I could delegate" note="Questions with no risky action or tradeoff."><Flip on={rules.delegate} label="Flag work I could delegate" onClick={()=>set({delegate:!rules.delegate})}/></Line>
-    <div className="types"><label htmlFor="always"><strong>Always ask me about</strong><small>One topic per line.</small></label>
-     <textarea id="always" rows={3} placeholder={'Database migrations\nPublic wording'} value={always} onChange={e=>setAlways(e.target.value)}/></div>
-    <p className="assurance"><Icon name="lock" size={16}/><span>Spending, trades, restarts and other live changes always need your approval in T3.</span></p>
-   </>}
-   {page==='Second opinion'&&<>
-    <p className="policyLead">When would you want a second opinion?</p>
-    <p className="muted">Relay marks these decisions. It does not contact a reviewer.</p>
-    <Line title="Suggest an independent review" note="When work is ready for review or a decision has a tradeoff."><Flip on={rules.review} label="Suggest an independent review" onClick={()=>set({review:!rules.review})}/></Line>
-    <Line title="Independent reviewer" note="Must differ from the first model."><input id="reviewer" type="text" aria-label="Independent reviewer" placeholder="Any other model" value={rules.reviewer} onChange={e=>set({reviewer:e.target.value})}/></Line>
-    <p className="assurance"><Icon name="chat" size={16}/><span>Agreement between models never overrides your approval.</span></p>
-   </>}
-   {page==='Open tasks'&&<>
-    <p className="policyLead">How your saved rules route today’s work</p>
-    {queue.map(t=><Line key={t.id} title={t.headline} note={t.reason}><small>{t.route}</small></Line>)}
-    {!queue.length&&<p className="empty">Nothing needs you right now.</p>}
-   </>}
-  </div>
-  <div className="policyFoot"><div id="impact"><strong>{queue.length-could} for you · {could} could be delegated</strong><small>Using your saved rules</small></div>
-   <div><button className="quiet" onClick={onClose}>Cancel</button><button className="primary" onClick={()=>{savePrefs({rules:{...rules,always:always.split('\n').map(x=>x.trim()).filter(Boolean)}});onClose()}}>Save rules</button></div></div>
- </Dialog>
+function Autonomy({
+  snap,
+  queue,
+  savePrefs,
+  onClose,
+}: {
+  snap: Snapshot
+  queue: Task[]
+  savePrefs: SavePrefs
+  onClose: () => void
+}) {
+  const [page, setPage] = useState<'Decisions' | 'Second opinion' | 'Open tasks'>('Decisions')
+  const [rules, setRules] = useState<Rules>(snap.prefs.rules)
+  const [always, setAlways] = useState(rules.always.join('\n'))
+  const set = (patch: Partial<Rules>) => setRules({ ...rules, ...patch })
+  const could = queue.filter((t) => t.route === 'Potentially delegatable').length
+  return (
+    <Dialog title="Autonomy" className="policy" onClose={onClose}>
+      <div className="policyTabs tabs">
+        {(['Decisions', 'Second opinion', 'Open tasks'] as const).map((x) => (
+          <button
+            key={x}
+            aria-pressed={page === x}
+            className={page === x ? 'current' : ''}
+            onClick={() => setPage(x)}
+          >
+            {x}
+          </button>
+        ))}
+      </div>
+      <div className="policyBody">
+        {page === 'Decisions' && (
+          <>
+            <p className="policyLead">What could agents handle on their own?</p>
+            <p className="muted">
+              Shadow mode. Relay shows how it would route each decision and never acts on it.
+            </p>
+            <Line title="Flag work I could delegate" note="Questions with no risky action or tradeoff.">
+              <Flip
+                on={rules.delegate}
+                label="Flag work I could delegate"
+                onClick={() => set({ delegate: !rules.delegate })}
+              />
+            </Line>
+            <div className="types">
+              <label htmlFor="always">
+                <strong>Always ask me about</strong>
+                <small>One topic per line.</small>
+              </label>
+              <textarea
+                id="always"
+                rows={3}
+                placeholder={'Database migrations\nPublic wording'}
+                value={always}
+                onChange={(e) => setAlways(e.target.value)}
+              />
+            </div>
+            <p className="assurance">
+              <Icon name="lock" size={16} />
+              <span>Spending, trades, restarts and other live changes always need your approval in T3.</span>
+            </p>
+          </>
+        )}
+        {page === 'Second opinion' && (
+          <>
+            <p className="policyLead">When would you want a second opinion?</p>
+            <p className="muted">Relay marks these decisions. It does not contact a reviewer.</p>
+            <Line
+              title="Suggest an independent review"
+              note="When work is ready for review or a decision has a tradeoff."
+            >
+              <Flip
+                on={rules.review}
+                label="Suggest an independent review"
+                onClick={() => set({ review: !rules.review })}
+              />
+            </Line>
+            <Line title="Independent reviewer" note="Must differ from the first model.">
+              <input
+                id="reviewer"
+                type="text"
+                aria-label="Independent reviewer"
+                placeholder="Any other model"
+                value={rules.reviewer}
+                onChange={(e) => set({ reviewer: e.target.value })}
+              />
+            </Line>
+            <p className="assurance">
+              <Icon name="chat" size={16} />
+              <span>Agreement between models never overrides your approval.</span>
+            </p>
+          </>
+        )}
+        {page === 'Open tasks' && (
+          <>
+            <p className="policyLead">How your saved rules route today’s work</p>
+            {queue.map((t) => (
+              <Line key={t.id} title={t.headline} note={t.reason}>
+                <small>{t.route}</small>
+              </Line>
+            ))}
+            {!queue.length && <p className="empty">Nothing needs you right now.</p>}
+          </>
+        )}
+      </div>
+      <div className="policyFoot">
+        <div id="impact">
+          <strong>
+            {queue.length - could} for you · {could} could be delegated
+          </strong>
+          <small>Using your saved rules</small>
+        </div>
+        <div>
+          <button className="quiet" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            className="primary"
+            onClick={() => {
+              savePrefs({
+                rules: {
+                  ...rules,
+                  always: always
+                    .split('\n')
+                    .map((x) => x.trim())
+                    .filter(Boolean),
+                },
+              })
+              onClose()
+            }}
+          >
+            Save rules
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  )
 }
 
-const shortcuts=[['Inbox','I'],['Voice mode','V'],['Open in T3','T'],['Focus on current task','F'],['Search','⌘ / Ctrl K'],['Next or previous open task','J / K'],['Discuss','C'],['Task details','D'],['Move to Later','L'],['Inbox preview','↑ / ↓'],['Close panel','Esc'],['Keyboard shortcuts','?']]
+const shortcuts = [
+  ['Inbox', 'I'],
+  ['Voice mode', 'V'],
+  ['Open in T3', 'T'],
+  ['Focus on current task', 'F'],
+  ['Search', '⌘ / Ctrl K'],
+  ['Next or previous open task', 'J / K'],
+  ['Discuss', 'C'],
+  ['Task details', 'D'],
+  ['Move to Later', 'L'],
+  ['Inbox preview', '↑ / ↓'],
+  ['Close panel', 'Esc'],
+  ['Keyboard shortcuts', '?'],
+]
 
 // Voice. Reads aloud with on-device voices only, and never treats a command as permission to act.
 
-function localVoice(){
- const local=('speechSynthesis' in window?speechSynthesis.getVoices():[]).filter(v=>v.localService)
- const english=local.filter(v=>v.lang.startsWith('en'))
- return english.find(v=>v.default)??english[0]??local[0]
+function localVoice() {
+  const local = ('speechSynthesis' in window ? speechSynthesis.getVoices() : []).filter((v) => v.localService)
+  const english = local.filter((v) => v.lang.startsWith('en'))
+  return english.find((v) => v.default) ?? english[0] ?? local[0]
 }
-const listed=(items:string[],none:string)=>items.length?items.join(' '):none
-function Voice({start,tasks,queue,laterCount,step,focus,onClose}:{
- start?:Task,tasks:Task[],queue:Task[],laterCount:number,step:(dir:number,id:string)=>Task|undefined,focus:(t:Task)=>void,onClose:()=>void
-}){
- const [task,setTask]=useState(start)
- const [copy,setCopy]=useState(start?.brief??'New decisions will appear in your inbox.')
- const [speaking,setSpeaking]=useState(false)
- const [note,setNote]=useState('Ready')
- const [muted,setMuted]=useState(false)
- const [text,setText]=useState('')
- const turn=useRef<SpeechSynthesisUtterance>(undefined)
- const stop=(why='Ready')=>{
-  if(turn.current){turn.current=undefined;speechSynthesis.cancel()}
-  setSpeaking(false);setNote(why)
- }
- useEffect(()=>{
-  localVoice() // the first call starts loading the voice list
-  const hidden=()=>{if(document.hidden)stop()}
-  document.addEventListener('visibilitychange',hidden)
-  return()=>{document.removeEventListener('visibilitychange',hidden);stop()}
- },[])
- const speak=(words:string)=>{
-  stop()
-  const voice=localVoice()
-  if(!voice)return setNote('No on-device voice is available. Read the transcript below.')
-  const u=new SpeechSynthesisUtterance(words)
-  u.voice=voice;u.lang=voice.lang;u.rate=.96
-  u.onend=()=>{if(turn.current===u)stop()}
-  u.onerror=()=>{if(turn.current===u)stop('Playback unavailable. You can still use the transcript.')}
-  turn.current=u;setSpeaking(true);setNote('Speaking')
-  speechSynthesis.speak(u)
- }
- const say=(words:string)=>{setCopy(words);if(muted)stop('Muted');else speak(words)}
- const command=(raw:string)=>{
-  const q=raw.trim().toLowerCase().replace(/[?!.,]/g,'').replace(/’/g,"'")
-  if(!q)return
-  setText('')
-  const t=tasks.find(x=>x.id===task?.id)??task
-  if(/^(next|skip|next task|next decision|previous|previous task|go back)$/.test(q)){
-   const dest=step(/previous|back/.test(q)?-1:1,t?.id??'')
-   if(!dest)return say('There are no other open decisions.')
-   setTask(dest);return say(dest.brief)
+const listed = (items: string[], none: string) => (items.length ? items.join(' ') : none)
+function Voice({
+  start,
+  tasks,
+  queue,
+  laterCount,
+  step,
+  focus,
+  onClose,
+}: {
+  start?: Task
+  tasks: Task[]
+  queue: Task[]
+  laterCount: number
+  step: (dir: number, id: string) => Task | undefined
+  focus: (t: Task) => void
+  onClose: () => void
+}) {
+  const [task, setTask] = useState(start)
+  const [copy, setCopy] = useState(start?.brief ?? 'New decisions will appear in your inbox.')
+  const [speaking, setSpeaking] = useState(false)
+  const [note, setNote] = useState('Ready')
+  const [muted, setMuted] = useState(false)
+  const [text, setText] = useState('')
+  const turn = useRef<SpeechSynthesisUtterance>(undefined)
+  const stop = (why = 'Ready') => {
+    if (turn.current) {
+      turn.current = undefined
+      speechSynthesis.cancel()
+    }
+    setSpeaking(false)
+    setNote(why)
   }
-  if(/\b(approve|resume|accept|confirm|restart now|deploy|buy|trade|delete|go ahead|do it|cancel|send|merge)\b/.test(q))return say('I haven’t taken any action. Open the thread in T3 to act on this decision.')
-  if(/\b(inbox|how many|queue|what needs me)\b/.test(q))return say(`Open decisions, ${queue.length}. Running, ${tasks.filter(x=>x.status==='running'||x.state==='working').length}. Set aside, ${laterCount}.`)
-  if(!t)return say('Nothing needs you right now.')
-  setTask(t)
-  if(/\b(opinion|reviewer|autonomy|route|second look)\b/.test(q))return say(t.route+'. '+t.reason)
-  if(/\b(recap|repeat|summary|brief|catch me up|status)\b/.test(q))return say(t.brief)
-  if(/risk|downside|wrong|concern/.test(q))return say(listed(t.memory.risks,'No risks are recorded for this task.'))
-  if(/tradeoff|trade-off|alternative|instead/.test(q))return say(t.tradeoff||'No tradeoff is recorded for this task.')
-  if(/why|changed|context|happened|left off|progress/.test(q))return say(t.memory.progress||t.brief)
-  if(/recommend|suggest|next step/.test(q))return say(t.action||'There is no suggested next step.')
-  if(/goal/.test(q))return say(t.memory.current||t.memory.original||'No goal is recorded for this task.')
-  if(/thread|open in t3/.test(q))return say('Use Open in T3 below to view the source thread.')
-  say('I understand recap, progress, goal, risks, tradeoff, second opinion, inbox, previous and next task.')
- }
- return <Dialog id="voice" aria-label="Voice mode" data-phase={speaking?'speaking':'idle'} onClose={onClose}>
-  <div className="voiceBar"><span><Icon name="wave" size={20}/> Voice</span><button className="quiet" onClick={onClose}><Icon name="close" size={20}/> Exit</button></div>
-  <div className="voiceStage">
-   <div className="voiceInk" aria-hidden="true"><div className="lakeOrb">{[0,1,2,3,4,5,6].map(n=><i key={n} style={{'--n':n} as CSSProperties}/>)}</div></div>
-   <div id="voiceStatus" role="status">{note}</div>
-   <div id="vProject">{task&&task.project+' · '+stateNames[task.state]}</div>
-   <h2 id="vQuestion">{task?.headline??'Nothing needs you right now.'}</h2>
-   <p id="vTranscript" aria-live="polite">{copy}</p>
-   <div id="vPrompts">{['Recap','Risks','Second opinion','Next task'].map(x=><button key={x} className="voicePrompt" onClick={()=>command(x)}>{x}</button>)}</div>
-   <div className="voiceControls">
-    <button aria-label={speaking?'Stop playback':'Read aloud'} onClick={()=>{if(speaking)stop();else{setMuted(false);speak(copy)}}}><Icon name={speaking?'stop':'play'} size={20}/></button>
-    <button aria-label="Mute" aria-pressed={muted} onClick={()=>{setMuted(!muted);stop(muted?'Ready':'Muted')}}><Icon name={muted?'quiet':'audio'} size={20}/></button>
-   </div>
-   <form className="voiceType" onSubmit={e=>{e.preventDefault();command(text)}}>
-    <input type="text" autoComplete="off" aria-label="Type a voice command" placeholder="Try “What changed?”" value={text} onChange={e=>setText(e.target.value)}/>
-    <button className="icon" aria-label="Ask"><Icon name="send" size={17}/></button>
-   </form>
-   {task&&<div className="voiceLinks"><button className="link" onClick={()=>focus(task)}>Review in Focus</button><T3Link task={task} onClick={()=>stop()}/></div>}
-  </div>
- </Dialog>
+  useEffect(() => {
+    localVoice() // the first call starts loading the voice list
+    const hidden = () => {
+      if (document.hidden) stop()
+    }
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      document.removeEventListener('visibilitychange', hidden)
+      stop()
+    }
+  }, [])
+  const speak = (words: string) => {
+    stop()
+    const voice = localVoice()
+    if (!voice) return setNote('No on-device voice is available. Read the transcript below.')
+    const u = new SpeechSynthesisUtterance(words)
+    u.voice = voice
+    u.lang = voice.lang
+    u.rate = 0.96
+    u.onend = () => {
+      if (turn.current === u) stop()
+    }
+    u.onerror = () => {
+      if (turn.current === u) stop('Playback unavailable. You can still use the transcript.')
+    }
+    turn.current = u
+    setSpeaking(true)
+    setNote('Speaking')
+    speechSynthesis.speak(u)
+  }
+  const say = (words: string) => {
+    setCopy(words)
+    if (muted) stop('Muted')
+    else speak(words)
+  }
+  const command = (raw: string) => {
+    const q = raw
+      .trim()
+      .toLowerCase()
+      .replace(/[?!.,]/g, '')
+      .replace(/’/g, "'")
+    if (!q) return
+    setText('')
+    const t = tasks.find((x) => x.id === task?.id) ?? task
+    if (/^(next|skip|next task|next decision|previous|previous task|go back)$/.test(q)) {
+      const dest = step(/previous|back/.test(q) ? -1 : 1, t?.id ?? '')
+      if (!dest) return say('There are no other open decisions.')
+      setTask(dest)
+      return say(dest.brief)
+    }
+    if (
+      /\b(approve|resume|accept|confirm|restart now|deploy|buy|trade|delete|go ahead|do it|cancel|send|merge)\b/.test(
+        q,
+      )
+    )
+      return say('I haven’t taken any action. Open the thread in T3 to act on this decision.')
+    if (/\b(inbox|how many|queue|what needs me)\b/.test(q))
+      return say(
+        `Open decisions, ${queue.length}. Running, ${tasks.filter((x) => x.status === 'running' || x.state === 'working').length}. Set aside, ${laterCount}.`,
+      )
+    if (!t) return say('Nothing needs you right now.')
+    setTask(t)
+    if (/\b(opinion|reviewer|autonomy|route|second look)\b/.test(q)) return say(t.route + '. ' + t.reason)
+    if (/\b(recap|repeat|summary|brief|catch me up|status)\b/.test(q)) return say(t.brief)
+    if (/risk|downside|wrong|concern/.test(q))
+      return say(listed(t.memory.risks, 'No risks are recorded for this task.'))
+    if (/tradeoff|trade-off|alternative|instead/.test(q))
+      return say(t.tradeoff || 'No tradeoff is recorded for this task.')
+    if (/why|changed|context|happened|left off|progress/.test(q)) return say(t.memory.progress || t.brief)
+    if (/recommend|suggest|next step/.test(q)) return say(t.action || 'There is no suggested next step.')
+    if (/goal/.test(q))
+      return say(t.memory.current || t.memory.original || 'No goal is recorded for this task.')
+    if (/thread|open in t3/.test(q)) return say('Use Open in T3 below to view the source thread.')
+    say('I understand recap, progress, goal, risks, tradeoff, second opinion, inbox, previous and next task.')
+  }
+  return (
+    <Dialog id="voice" aria-label="Voice mode" data-phase={speaking ? 'speaking' : 'idle'} onClose={onClose}>
+      <div className="voiceBar">
+        <span>
+          <Icon name="wave" size={20} /> Voice
+        </span>
+        <button className="quiet" onClick={onClose}>
+          <Icon name="close" size={20} /> Exit
+        </button>
+      </div>
+      <div className="voiceStage">
+        <div className="voiceInk" aria-hidden="true">
+          <div className="lakeOrb">
+            {[0, 1, 2, 3, 4, 5, 6].map((n) => (
+              <i key={n} style={{ '--n': n } as CSSProperties} />
+            ))}
+          </div>
+        </div>
+        <div id="voiceStatus" role="status">
+          {note}
+        </div>
+        <div id="vProject">{task && task.project + ' · ' + stateNames[task.state]}</div>
+        <h2 id="vQuestion">{task?.headline ?? 'Nothing needs you right now.'}</h2>
+        <p id="vTranscript" aria-live="polite">
+          {copy}
+        </p>
+        <div id="vPrompts">
+          {['Recap', 'Risks', 'Second opinion', 'Next task'].map((x) => (
+            <button key={x} className="voicePrompt" onClick={() => command(x)}>
+              {x}
+            </button>
+          ))}
+        </div>
+        <div className="voiceControls">
+          <button
+            aria-label={speaking ? 'Stop playback' : 'Read aloud'}
+            onClick={() => {
+              if (speaking) stop()
+              else {
+                setMuted(false)
+                speak(copy)
+              }
+            }}
+          >
+            <Icon name={speaking ? 'stop' : 'play'} size={20} />
+          </button>
+          <button
+            aria-label="Mute"
+            aria-pressed={muted}
+            onClick={() => {
+              setMuted(!muted)
+              stop(muted ? 'Ready' : 'Muted')
+            }}
+          >
+            <Icon name={muted ? 'quiet' : 'audio'} size={20} />
+          </button>
+        </div>
+        <form
+          className="voiceType"
+          onSubmit={(e) => {
+            e.preventDefault()
+            command(text)
+          }}
+        >
+          <input
+            type="text"
+            autoComplete="off"
+            aria-label="Type a voice command"
+            placeholder="Try “What changed?”"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+          <button className="icon" aria-label="Ask">
+            <Icon name="send" size={17} />
+          </button>
+        </form>
+        {task && (
+          <div className="voiceLinks">
+            <button className="link" onClick={() => focus(task)}>
+              Review in Focus
+            </button>
+            <T3Link task={task} onClick={() => stop()} />
+          </div>
+        )}
+      </div>
+    </Dialog>
+  )
 }
 
 // App
 
-type Panel={kind:'inbox',tab:Tab}|{kind:'context'|'chat',task:Task}|{kind:'settings'|'keys'|'scope'|'autonomy'|'voice'}
+type Panel =
+  | { kind: 'inbox'; tab: Tab }
+  | { kind: 'context' | 'chat'; task: Task }
+  | { kind: 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' }
 
-function App(){
- const {snap,notice,savePrefs}=useSnapshot()
- const [panel,setPanel]=useState<Panel>()
- const [paused,setPaused]=useState<Task>()
- // `open` marks a pick from the queue. It gives way to the next one once T3 resolves it.
- const [picked,setPicked]=useState<{id:string,open:boolean}>()
- const prefs=snap?.prefs
- const tasks=prefs?snap.tasks.filter(t=>!prefs.excludedProjects.includes(t.projectId)&&!prefs.excludedThreads.includes(t.id)):[]
- const isLater=(t:Task)=>Date.parse(prefs?.later[t.id]??'')>Date.now()
- const isOpen=(t:Task)=>attention.includes(t.state)&&!isLater(t)
- const queue=tasks.filter(isOpen)
- const want=picked??{id:prefs?.selected??'',open:true}
- const found=tasks.find(t=>t.id===want.id)
- const task=found&&(isOpen(found)||!want.open)?found:queue[0]
- // Hold the visible task in place when a poll reorders the queue.
- useEffect(()=>{if(task&&task.id!==picked?.id)setPicked({id:task.id,open:true})},[task?.id,picked?.id])
+function App() {
+  const { snap, notice, savePrefs } = useSnapshot()
+  const [panel, setPanel] = useState<Panel>()
+  const [paused, setPaused] = useState<Task>()
+  // `open` marks a pick from the queue. It gives way to the next one once T3 resolves it.
+  const [picked, setPicked] = useState<{ id: string; open: boolean }>()
+  const prefs = snap?.prefs
+  const tasks = prefs
+    ? snap.tasks.filter(
+        (t) => !prefs.excludedProjects.includes(t.projectId) && !prefs.excludedThreads.includes(t.id),
+      )
+    : []
+  const isLater = (t: Task) => Date.parse(prefs?.later[t.id] ?? '') > Date.now()
+  const isOpen = (t: Task) => attention.includes(t.state) && !isLater(t)
+  const queue = tasks.filter(isOpen)
+  const want = picked ?? { id: prefs?.selected ?? '', open: true }
+  const found = tasks.find((t) => t.id === want.id)
+  const task = found && (isOpen(found) || !want.open) ? found : queue[0]
+  // Hold the visible task in place when a poll reorders the queue.
+  useEffect(() => {
+    if (task && task.id !== picked?.id) setPicked({ id: task.id, open: true })
+  }, [task?.id, picked?.id])
 
- const close=()=>setPanel(undefined)
- const live=(t:Task)=>tasks.find(x=>x.id===t.id)??t
- const step=(dir:number,id:string)=>{
-  const i=queue.findIndex(t=>t.id===id)
-  const next=i<0?queue[0]:queue[(i+dir+queue.length)%queue.length]
-  return next?.id===id?undefined:next
- }
- const select=(t:Task,open=isOpen(t),patch:Partial<Preferences>={})=>{
-  close();setPaused(undefined);setPicked({id:t.id,open});savePrefs({...patch,selected:t.id})
- }
- const laterWithout=(id:string)=>Object.fromEntries(Object.entries(prefs?.later??{}).filter(([k,at])=>k!==id&&Date.parse(at)>Date.now()))
- const bringBack=(t:Task)=>select(t,attention.includes(t.state),{later:laterWithout(t.id)})
- const setLater=(t:Task)=>{
-  const next=step(1,t.id)
-  setPaused(t);setPicked(next&&{id:next.id,open:true})
-  savePrefs({selected:next?.id??'',later:{...laterWithout(t.id),[t.id]:new Date(Date.now()+laterHours*3600000).toISOString()}})
- }
- const move=(dir:number)=>{
-  if(paused&&queue.length)return setPaused(undefined)
-  const next=step(dir,task?.id??'')
-  if(next)select(next);else setPanel({kind:'inbox',tab:'Inbox'})
- }
- const onKey=(e:KeyboardEvent)=>{
-  if(e.isComposing||e.repeat||!snap)return
-  const k=e.key.toLowerCase()
-  if(panel&&['voice','autonomy','scope'].includes(panel.kind))return
-  if((e.metaKey||e.ctrlKey)&&k==='k'){e.preventDefault();return setPanel({kind:'inbox',tab:'Search'})}
-  if(e.metaKey||e.ctrlKey||e.altKey||(e.target as HTMLElement).matches?.('input,textarea,select'))return
-  if(panel){if(k==='f')close();return}
-  const now=paused?undefined:task
-  const run:Record<string,(()=>void)|undefined>={
-   '?':()=>setPanel({kind:'keys'}),v:()=>setPanel({kind:'voice'}),i:()=>setPanel({kind:'inbox',tab:'Inbox'}),
-   j:()=>move(1),k:()=>move(-1),
-   c:now&&(()=>setPanel({kind:'chat',task:now})),d:now&&(()=>setPanel({kind:'context',task:now})),
-   l:now&&isOpen(now)?()=>setLater(now):undefined,
-   t:now&&(()=>document.querySelector<HTMLElement>('main .primary[href]')?.click())
+  const close = () => setPanel(undefined)
+  const live = (t: Task) => tasks.find((x) => x.id === t.id) ?? t
+  const step = (dir: number, id: string) => {
+    const i = queue.findIndex((t) => t.id === id)
+    const next = i < 0 ? queue[0] : queue[(i + dir + queue.length) % queue.length]
+    return next?.id === id ? undefined : next
   }
-  if(run[k]){e.preventDefault();run[k]()}
- }
- const keyRef=useRef(onKey)
- keyRef.current=onKey
- useEffect(()=>{
-  const key=(e:KeyboardEvent)=>keyRef.current(e)
-  document.addEventListener('keydown',key)
-  return()=>document.removeEventListener('keydown',key)
- },[])
+  const select = (t: Task, open = isOpen(t), patch: Partial<Preferences> = {}) => {
+    close()
+    setPaused(undefined)
+    setPicked({ id: t.id, open })
+    savePrefs({ ...patch, selected: t.id })
+  }
+  const laterWithout = (id: string) =>
+    Object.fromEntries(
+      Object.entries(prefs?.later ?? {}).filter(([k, at]) => k !== id && Date.parse(at) > Date.now()),
+    )
+  const bringBack = (t: Task) => select(t, attention.includes(t.state), { later: laterWithout(t.id) })
+  const setLater = (t: Task) => {
+    const next = step(1, t.id)
+    setPaused(t)
+    setPicked(next && { id: next.id, open: true })
+    savePrefs({
+      selected: next?.id ?? '',
+      later: { ...laterWithout(t.id), [t.id]: new Date(Date.now() + laterHours * 3600000).toISOString() },
+    })
+  }
+  const move = (dir: number) => {
+    if (paused && queue.length) return setPaused(undefined)
+    const next = step(dir, task?.id ?? '')
+    if (next) select(next)
+    else setPanel({ kind: 'inbox', tab: 'Inbox' })
+  }
+  const onKey = (e: KeyboardEvent) => {
+    if (e.isComposing || e.repeat || !snap) return
+    const k = e.key.toLowerCase()
+    if (panel && ['voice', 'autonomy', 'scope'].includes(panel.kind)) return
+    if ((e.metaKey || e.ctrlKey) && k === 'k') {
+      e.preventDefault()
+      return setPanel({ kind: 'inbox', tab: 'Search' })
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).matches?.('input,textarea,select'))
+      return
+    if (panel) {
+      if (k === 'f') close()
+      return
+    }
+    const now = paused ? undefined : task
+    const run: Record<string, (() => void) | undefined> = {
+      '?': () => setPanel({ kind: 'keys' }),
+      v: () => setPanel({ kind: 'voice' }),
+      i: () => setPanel({ kind: 'inbox', tab: 'Inbox' }),
+      j: () => move(1),
+      k: () => move(-1),
+      c: now && (() => setPanel({ kind: 'chat', task: now })),
+      d: now && (() => setPanel({ kind: 'context', task: now })),
+      l: now && isOpen(now) ? () => setLater(now) : undefined,
+      t: now && (() => document.querySelector<HTMLElement>('main .primary[href]')?.click()),
+    }
+    if (run[k]) {
+      e.preventDefault()
+      run[k]()
+    }
+  }
+  const keyRef = useRef(onKey)
+  keyRef.current = onKey
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => keyRef.current(e)
+    document.addEventListener('keydown', key)
+    return () => document.removeEventListener('keydown', key)
+  }, [])
 
- const laterTasks=tasks.filter(isLater)
- const row=(name:string,next:Panel)=><button className="item" onClick={()=>setPanel(next)}>{name}<Icon name="right"/></button>
- return <>
-  <header>
-   <div className="wordmark"><svg width="35" height="35" aria-hidden="true" viewBox="0 0 42 42" fill="currentColor">
-    <path d="M32.5 9C24 .8 10.1 4.5 5.2 14.3 1.7 21.7 5.9 33.6 16 37.2c9.1 3.2 19.5-2.7 21.4-12 1.5-7.9-2.8-14.6-9.4-16.7-3.1-1-6.1-.9-8.8.1 9.5-.3 16.3 7 15.1 15-1.6 8.3-11.4 12.3-18 8.1C7.2 26.1 9.7 14.9 14.5 11c4.7-3.7 11.6-5 18-2Z"/>
-    <path d="M27.8 4.6C12.8-2.3-1.6 13.7 3.2 26.9 1.5 15.7 8.1 2.4 27.8 4.6ZM11.5 35C25 46 43.8 31 37 15.4c4 16.3-11.8 27.1-25.5 19.6Z" opacity=".8"/>
-   </svg>Relay</div>
-   <nav aria-label="Workspace">
-    <button className="voiceNav" aria-label="Voice mode" title="Voice mode (V)" disabled={!snap} onClick={()=>setPanel({kind:'voice'})}><Icon name="wave" size={20}/><span>Voice</span></button>
-    <button className="inbox" disabled={!snap} onClick={()=>setPanel({kind:'inbox',tab:'Inbox'})}><Icon name="inbox" size={19}/>Inbox</button>
-    <button className="autonomyNav" aria-label="Autonomy" disabled={!snap} onClick={()=>setPanel({kind:'autonomy'})}><Icon name="filter"/><span>Autonomy</span></button>
-    <button className="more" aria-label="Settings and activity" disabled={!snap} onClick={()=>setPanel({kind:'settings'})}><svg width="22" height="16" viewBox="0 0 22 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="8" r="1.6"/><circle cx="11" cy="8" r="1.6"/><circle cx="18" cy="8" r="1.6"/></svg></button>
-   </nav>
-  </header>
-  <main aria-label="Focus mode">
-   {!snap?<Message head={notice?'Relay is unavailable.':'Catching up…'}/>
-   :paused?<Message head="Saved for later.">
-     <p>{isLater(paused)?'Back in your inbox at '+clock(prefs!.later[paused.id])+'.':''}</p>
-     <div className="actions">
-      {queue.length?<button className="primary" onClick={()=>setPaused(undefined)}>Next task</button>:<button className="outline" onClick={()=>setPanel({kind:'inbox',tab:'Later'})}>View later tasks</button>}
-      <button className="quiet" onClick={()=>bringBack(paused)}>Undo</button>
-     </div></Message>
-   :!task?<Message head="Your inbox is clear.">
-     <p>{laterTasks.length?'Your remaining tasks are in Later.':'Relay will show the next decision here.'}</p>
-     <div className="actions"><button className="outline" onClick={()=>setPanel({kind:'inbox',tab:laterTasks.length?'Later':'All'})}>{laterTasks.length?'View later tasks':'View all tasks'}</button></div></Message>
-   :<section className="focus" key={task.id}>
-     <div className="label">{task.project}<span>·</span>{isLater(task)?'Later':stateNames[task.state]}</div>
-     <h1 className={task.headline.length>60?'long':''} aria-live="polite">{task.headline}</h1>
-     <p>{task.brief}</p>
-     <div className="actions">
-      <T3Link task={task} className="primary"/>
-      <button className="outline" onClick={()=>setPanel({kind:'chat',task})}>Discuss</button>
-      {isOpen(task)?<><button className="quiet" onClick={()=>setLater(task)}>Later</button>{queue.length>1&&<button className="quiet" onClick={()=>move(1)}>Skip</button>}</>
-       :isLater(task)?<button className="quiet" onClick={()=>bringBack(task)}>Bring back</button>
-       :<button className="quiet" onClick={()=>setPanel({kind:'inbox',tab:'Inbox'})}>Inbox</button>}
-     </div>
-     <Peek>
-      <p>{[task.action,task.tradeoff].filter(Boolean).join(' ')||task.memory.progress}</p>
-      <p className="miniReview">{task.route}. {task.reason}</p>
-      <button className="link" onClick={()=>setPanel({kind:'context',task})}>See details and evidence</button>
-     </Peek>
-    </section>}
-  </main>
-  <div className="syncNote" role="status">{notice}</div>
-  {snap&&panel?.kind==='inbox'&&<Inbox tab={panel.tab} setTab={tab=>setPanel({kind:'inbox',tab})} tasks={tasks} isOpen={isOpen} isLater={isLater}
-   select={t=>select(t)} discuss={t=>{select(t);setPanel({kind:'chat',task:t})}} bringBack={bringBack} onClose={close}/>}
-  {panel?.kind==='context'&&<Context task={live(panel.task)} discuss={()=>setPanel({kind:'chat',task:panel.task})} onClose={close}/>}
-  {panel?.kind==='chat'&&<Discussion key={panel.task.id} task={live(panel.task)} context={()=>setPanel({kind:'context',task:panel.task})} onClose={close}/>}
-  {snap&&panel?.kind==='scope'&&<Scope snap={snap} savePrefs={savePrefs} onClose={close}/>}
-  {snap&&panel?.kind==='autonomy'&&<Autonomy snap={snap} queue={queue} savePrefs={savePrefs} onClose={close}/>}
-  {panel?.kind==='voice'&&<Voice start={paused?queue[0]:task} tasks={tasks} queue={queue} laterCount={laterTasks.length} step={step} focus={t=>select(live(t))} onClose={close}/>}
-  {snap&&panel?.kind==='settings'&&<Dialog title="Workspace" onClose={close}>
-   <div className="rows">
-    {row('Projects, threads and priority',{kind:'scope'})}
-    {row('Autonomy',{kind:'autonomy'})}
-    {row('Running tasks',{kind:'inbox',tab:'Running'})}
-    {row('Keyboard shortcuts',{kind:'keys'})}
-   </div>
-   <p className="note">Relay reads T3 and never writes to it.{snap.lastSync&&' Last synced '+clock(snap.lastSync)+'.'}{snap.model&&' Summaries: '+snap.model+'.'}</p>
-  </Dialog>}
-  {panel?.kind==='keys'&&<Dialog title="Shortcuts" onClose={close}>{shortcuts.map(([name,key])=><p className="job" key={name}>{name}<kbd>{key}</kbd></p>)}</Dialog>}
- </>
+  const laterTasks = tasks.filter(isLater)
+  const row = (name: string, next: Panel) => (
+    <button className="item" onClick={() => setPanel(next)}>
+      {name}
+      <Icon name="right" />
+    </button>
+  )
+  return (
+    <>
+      <header>
+        <div className="wordmark">
+          <svg width="35" height="35" aria-hidden="true" viewBox="0 0 42 42" fill="currentColor">
+            <path d="M32.5 9C24 .8 10.1 4.5 5.2 14.3 1.7 21.7 5.9 33.6 16 37.2c9.1 3.2 19.5-2.7 21.4-12 1.5-7.9-2.8-14.6-9.4-16.7-3.1-1-6.1-.9-8.8.1 9.5-.3 16.3 7 15.1 15-1.6 8.3-11.4 12.3-18 8.1C7.2 26.1 9.7 14.9 14.5 11c4.7-3.7 11.6-5 18-2Z" />
+            <path
+              d="M27.8 4.6C12.8-2.3-1.6 13.7 3.2 26.9 1.5 15.7 8.1 2.4 27.8 4.6ZM11.5 35C25 46 43.8 31 37 15.4c4 16.3-11.8 27.1-25.5 19.6Z"
+              opacity=".8"
+            />
+          </svg>
+          Relay
+        </div>
+        <nav aria-label="Workspace">
+          <button
+            className="voiceNav"
+            aria-label="Voice mode"
+            title="Voice mode (V)"
+            disabled={!snap}
+            onClick={() => setPanel({ kind: 'voice' })}
+          >
+            <Icon name="wave" size={20} />
+            <span>Voice</span>
+          </button>
+          <button
+            className="inbox"
+            disabled={!snap}
+            onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}
+          >
+            <Icon name="inbox" size={19} />
+            Inbox
+          </button>
+          <button
+            className="autonomyNav"
+            aria-label="Autonomy"
+            disabled={!snap}
+            onClick={() => setPanel({ kind: 'autonomy' })}
+          >
+            <Icon name="filter" />
+            <span>Autonomy</span>
+          </button>
+          <button
+            className="more"
+            aria-label="Settings and activity"
+            disabled={!snap}
+            onClick={() => setPanel({ kind: 'settings' })}
+          >
+            <svg width="22" height="16" viewBox="0 0 22 16" fill="currentColor" aria-hidden="true">
+              <circle cx="4" cy="8" r="1.6" />
+              <circle cx="11" cy="8" r="1.6" />
+              <circle cx="18" cy="8" r="1.6" />
+            </svg>
+          </button>
+        </nav>
+      </header>
+      <main aria-label="Focus mode">
+        {!snap ? (
+          <Message head={notice ? 'Relay is unavailable.' : 'Catching up…'} />
+        ) : paused ? (
+          <Message head="Saved for later.">
+            <p>{isLater(paused) ? 'Back in your inbox at ' + clock(prefs!.later[paused.id]) + '.' : ''}</p>
+            <div className="actions">
+              {queue.length ? (
+                <button className="primary" onClick={() => setPaused(undefined)}>
+                  Next task
+                </button>
+              ) : (
+                <button className="outline" onClick={() => setPanel({ kind: 'inbox', tab: 'Later' })}>
+                  View later tasks
+                </button>
+              )}
+              <button className="quiet" onClick={() => bringBack(paused)}>
+                Undo
+              </button>
+            </div>
+          </Message>
+        ) : !task ? (
+          <Message head="Your inbox is clear.">
+            <p>
+              {laterTasks.length
+                ? 'Your remaining tasks are in Later.'
+                : 'Relay will show the next decision here.'}
+            </p>
+            <div className="actions">
+              <button
+                className="outline"
+                onClick={() => setPanel({ kind: 'inbox', tab: laterTasks.length ? 'Later' : 'All' })}
+              >
+                {laterTasks.length ? 'View later tasks' : 'View all tasks'}
+              </button>
+            </div>
+          </Message>
+        ) : (
+          <section className="focus" key={task.id}>
+            <div className="label">
+              {task.project}
+              <span>·</span>
+              {isLater(task)
+                ? 'Later'
+                : task.state === 'decision' && task.title.length < 55
+                  ? task.title
+                  : stateNames[task.state]}
+            </div>
+            <h1 className={task.headline.length > 60 ? 'long' : ''} aria-live="polite">
+              {task.headline}
+            </h1>
+            <p>{task.brief}</p>
+            <div className="actions">
+              <T3Link task={task} className="primary" />
+              <button className="outline" onClick={() => setPanel({ kind: 'chat', task })}>
+                Discuss
+              </button>
+              {isOpen(task) ? (
+                <>
+                  <button className="quiet" onClick={() => setLater(task)}>
+                    Later
+                  </button>
+                  {queue.length > 1 && (
+                    <button className="quiet" onClick={() => move(1)}>
+                      Skip
+                    </button>
+                  )}
+                </>
+              ) : isLater(task) ? (
+                <button className="quiet" onClick={() => bringBack(task)}>
+                  Bring back
+                </button>
+              ) : (
+                <button className="quiet" onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}>
+                  Inbox
+                </button>
+              )}
+            </div>
+            <Peek>
+              <p>{[task.action, task.tradeoff].filter(Boolean).join(' ') || task.memory.progress}</p>
+              <p className="miniReview">
+                {task.route}. {task.reason}
+              </p>
+              <button className="link" onClick={() => setPanel({ kind: 'context', task })}>
+                See details and evidence
+              </button>
+            </Peek>
+          </section>
+        )}
+      </main>
+      <div className="syncNote" role="status">
+        {notice}
+      </div>
+      {snap && panel?.kind === 'inbox' && (
+        <Inbox
+          tab={panel.tab}
+          setTab={(tab) => setPanel({ kind: 'inbox', tab })}
+          tasks={tasks}
+          isOpen={isOpen}
+          isLater={isLater}
+          select={(t) => select(t)}
+          discuss={(t) => {
+            select(t)
+            setPanel({ kind: 'chat', task: t })
+          }}
+          bringBack={bringBack}
+          onClose={close}
+        />
+      )}
+      {panel?.kind === 'context' && (
+        <Context
+          task={live(panel.task)}
+          discuss={() => setPanel({ kind: 'chat', task: panel.task })}
+          onClose={close}
+        />
+      )}
+      {panel?.kind === 'chat' && (
+        <Discussion
+          key={panel.task.id}
+          task={live(panel.task)}
+          context={() => setPanel({ kind: 'context', task: panel.task })}
+          onClose={close}
+        />
+      )}
+      {snap && panel?.kind === 'scope' && <Scope snap={snap} savePrefs={savePrefs} onClose={close} />}
+      {snap && panel?.kind === 'autonomy' && (
+        <Autonomy snap={snap} queue={queue} savePrefs={savePrefs} onClose={close} />
+      )}
+      {panel?.kind === 'voice' && (
+        <Voice
+          start={paused ? queue[0] : task}
+          tasks={tasks}
+          queue={queue}
+          laterCount={laterTasks.length}
+          step={step}
+          focus={(t) => select(live(t))}
+          onClose={close}
+        />
+      )}
+      {snap && panel?.kind === 'settings' && (
+        <Dialog title="Workspace" onClose={close}>
+          <div className="rows">
+            {row('Projects, threads and priority', { kind: 'scope' })}
+            {row('Autonomy', { kind: 'autonomy' })}
+            {row('Running tasks', { kind: 'inbox', tab: 'Running' })}
+            {row('Keyboard shortcuts', { kind: 'keys' })}
+          </div>
+          <p className="note">
+            Relay reads T3 and never writes to it.
+            {snap.lastSync && ' Last synced ' + clock(snap.lastSync) + '.'}
+            {snap.model && ' Summaries: ' + snap.model + '.'}
+          </p>
+        </Dialog>
+      )}
+      {panel?.kind === 'keys' && (
+        <Dialog title="Shortcuts" onClose={close}>
+          {shortcuts.map(([name, key]) => (
+            <p className="job" key={name}>
+              {name}
+              <kbd>{key}</kbd>
+            </p>
+          ))}
+        </Dialog>
+      )}
+    </>
+  )
 }
 
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.getElementById('root')!).render(<App />)

@@ -1,56 +1,100 @@
 import { DatabaseSync } from 'node:sqlite'
-import type { Chat,Preferences,Task,Snapshot,Thread } from './types.js'
+import type { Chat, Preferences, Task, Snapshot, Thread } from './types.js'
 
-const defaults:Preferences={selected:'',excludedProjects:[],excludedThreads:[],priority:[],later:{},rules:{delegate:false,review:true,always:[],reviewer:''}}
-export function preferences(old:Preferences,change:Partial<Preferences>):Preferences {
- const p={...old,...change}
- const strings=(a:unknown)=>Array.isArray(a)&&a.every(s=>typeof s==='string')
- if(!change||Object.keys(change).some(k=>!Object.hasOwn(defaults,k))||
- typeof p.selected!=='string'|| ![p.excludedProjects,p.excludedThreads,p.priority,p.rules?.always].every(strings)||
- typeof p.rules.delegate!=='boolean'||typeof p.rules.review!=='boolean'||typeof p.rules.reviewer!=='string'||
- !p.later||typeof p.later!=='object'||Array.isArray(p.later)||Object.values(p.later).some(v=>typeof v!=='string'||!Number.isFinite(Date.parse(v))))throw Error('preferences')
- return p
+const defaults: Preferences = {
+  selected: '',
+  excludedProjects: [],
+  excludedThreads: [],
+  priority: [],
+  later: {},
+  rules: { delegate: false, review: true, always: [], reviewer: '' },
 }
-export function observes(p:Preferences,t:{id:string,projectId:string}){
- return !p.excludedProjects.includes(t.projectId)&&!p.excludedThreads.includes(t.id)
+export function preferences(old: Preferences, change: Partial<Preferences>): Preferences {
+  const p = { ...old, ...change }
+  const strings = (a: unknown) => Array.isArray(a) && a.every((s) => typeof s === 'string')
+  if (
+    !change ||
+    Object.keys(change).some((k) => !Object.hasOwn(defaults, k)) ||
+    typeof p.selected !== 'string' ||
+    ![p.excludedProjects, p.excludedThreads, p.priority, p.rules?.always].every(strings) ||
+    typeof p.rules.delegate !== 'boolean' ||
+    typeof p.rules.review !== 'boolean' ||
+    typeof p.rules.reviewer !== 'string' ||
+    !p.later ||
+    typeof p.later !== 'object' ||
+    Array.isArray(p.later) ||
+    Object.values(p.later).some((v) => typeof v !== 'string' || !Number.isFinite(Date.parse(v)))
+  )
+    throw Error('preferences')
+  return p
 }
-export class Store{
- db:DatabaseSync
- constructor(path:string){
- this.db=new DatabaseSync(path)
- this.db.exec(`PRAGMA secure_delete=ON;
+export function observes(p: Preferences, t: { id: string; projectId: string }) {
+  return !p.excludedProjects.includes(t.projectId) && !p.excludedThreads.includes(t.id)
+}
+export class Store {
+  db: DatabaseSync
+  constructor(path: string) {
+    this.db = new DatabaseSync(path)
+    this.db.exec(`PRAGMA secure_delete=ON;
  CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS audit(id TEXT,revision TEXT,time TEXT,route TEXT,reason TEXT);`)
- }
- get<T>(key:string,fallback:T):T{
- const row=this.db.prepare('select value from kv where k=?').get(key)
- return row?JSON.parse(String(row.value)):fallback
- }
- set(key:string,value:unknown){this.db.prepare('insert or replace into kv values(?,?)').run(key,JSON.stringify(value))}
- prefs(){return this.get('prefs',defaults)}
- chat(id:string){return this.get<Chat>('chat/'+id,{draft:'',entries:[]})}
- save(task:Task,thread:Thread){
- const old=this.get<Task|null>('task/'+task.id,null)
- this.db.exec('begin')
- try{
- this.set('task/'+task.id,task)
- this.set('source/'+task.id,thread)
- if(!old||old.route!==task.route||old.reason!==task.reason||old.state!==task.state)
- this.db.prepare('insert into audit values(?,?,?,?,?)').run(task.id,task.revision,new Date().toISOString(),task.route,task.reason)
- this.db.exec('commit')
- }catch(e){this.db.exec('rollback');throw e}
- }
- forget(id:string){
- this.db.prepare('delete from kv where k in (?,?)').run('task/'+id,'source/'+id)
- this.db.prepare('delete from audit where id=?').run(id)
- }
- tasks(){
- return this.db.prepare("select value from kv where k like 'task/%'").all().map(row=>JSON.parse(String(row.value)) as Task)
- }
+  }
+  get<T>(key: string, fallback: T): T {
+    const row = this.db.prepare('select value from kv where k=?').get(key)
+    return row ? JSON.parse(String(row.value)) : fallback
+  }
+  set(key: string, value: unknown) {
+    this.db.prepare('insert or replace into kv values(?,?)').run(key, JSON.stringify(value))
+  }
+  prefs() {
+    return this.get('prefs', defaults)
+  }
+  chat(id: string) {
+    return this.get<Chat>('chat/' + id, { draft: '', entries: [] })
+  }
+  save(task: Task, thread: Thread) {
+    const old = this.get<Task | null>('task/' + task.id, null)
+    this.db.exec('begin')
+    try {
+      this.set('task/' + task.id, task)
+      this.set('source/' + task.id, thread)
+      if (!old || old.route !== task.route || old.reason !== task.reason || old.state !== task.state)
+        this.db
+          .prepare('insert into audit values(?,?,?,?,?)')
+          .run(task.id, task.revision, new Date().toISOString(), task.route, task.reason)
+      this.db.exec('commit')
+    } catch (e) {
+      this.db.exec('rollback')
+      throw e
+    }
+  }
+  forget(id: string) {
+    this.db.prepare('delete from kv where k in (?,?)').run('task/' + id, 'source/' + id)
+    this.db.prepare('delete from audit where id=?').run(id)
+  }
+  tasks() {
+    return this.db
+      .prepare("select value from kv where k like 'task/%'")
+      .all()
+      .map((row) => JSON.parse(String(row.value)) as Task)
+  }
 }
-export type Index=Pick<Snapshot,'projects'|'threads'|'lastSync'>
-export function rank(p:Preferences,t:Task){
- const priority=p.priority.includes(t.projectId)||p.priority.includes(t.id)
- return ({approval:0,decision:1,error:2,blocked:3,review:4,working:10,uncertain:11,update:12,completed:13}[t.state])
- -(priority?3:0)-(t.memory.risks.length?1:0)
+export type Index = Pick<Snapshot, 'projects' | 'threads' | 'lastSync'>
+export function rank(p: Preferences, t: Task) {
+  const priority = p.priority.includes(t.projectId) || p.priority.includes(t.id)
+  return (
+    {
+      approval: 0,
+      decision: 1,
+      error: 2,
+      blocked: 3,
+      review: 4,
+      working: 10,
+      uncertain: 11,
+      update: 12,
+      completed: 13,
+    }[t.state] -
+    (priority ? 3 : 0) -
+    (t.memory.risks.length ? 1 : 0)
+  )
 }

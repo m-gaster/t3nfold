@@ -1,80 +1,109 @@
-import {randomUUID} from 'node:crypto'
-import {createServer} from 'node:http'
-import {readFileSync,mkdirSync} from 'node:fs'
-import {homedir} from 'node:os'
-import {join} from 'node:path'
-import {Store} from './store.js'
-import {Observer} from './sync.js'
-import {answer} from './intelligence.js'
-import {T3} from './t3.js'
+import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
+import { readFileSync, mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { Store } from './store.js'
+import { Observer } from './sync.js'
+import { answer } from './intelligence.js'
+import { T3 } from './t3.js'
 
 process.umask(0o077)
-const home=process.env.RELAY_HOME||join(homedir(),'.relay')
-mkdirSync(home,{recursive:true,mode:0o700})
-const store=new Store(join(home,'relay.sqlite'))
-const source=new T3(home)
-const observer=new Observer(store,source)
-const port=Number(process.env.RELAY_PORT||4189)
-const host='127.0.0.1:'+port
-const session=randomUUID()
-const assets=new Map([['/',['web/index.html','text/html']],['/app.js',['build/app.js','text/javascript']],['/style.css',['web/style.css','text/css']],['/lake.png',['web/lake.png','image/png']]])
-createServer(async(req,res)=>{
- res.setHeader('Cache-Control','no-store')
- res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
- res.setHeader('Referrer-Policy','no-referrer')
- res.setHeader('X-Content-Type-Options','nosniff')
- const end=(status:number,data:unknown)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(data))}
- const origin='http://'+host
- if(req.headers.host!==host||req.headers.origin&&req.headers.origin!==origin||
- req.headers['sec-fetch-site']==='cross-site'&&req.headers['sec-fetch-mode']!=='navigate')return end(403,null)
- try{
- const url=new URL(req.url!,origin),path=url.pathname
- if(path==='/')res.setHeader('Set-Cookie','relay_session='+session+'; HttpOnly; SameSite=Strict; Path=/api')
- if(path.startsWith('/api/')&&!req.headers.cookie?.split('; ').includes('relay_session='+session))return end(401,null)
- if(req.method==='GET'){
- const asset=assets.get(path)
- if(asset){res.setHeader('content-type',asset[1]);res.end(readFileSync(asset[0]));return}
- if(path==='/api/state'){
- const state=observer.snapshot()
- if(url.searchParams.get('since')===observer.version)return end(200,null)
- res.setHeader('X-Relay-Version',observer.version)
- return end(200,state)
- }
- const id=url.searchParams.get('id')
- if(path==='/api/chat'&&id&&observer.tasks.has(id)){await observer.expand(id).catch(()=>{});return end(200,store.chat(id))}
- }else if(req.method==='POST'){
- if(req.headers.origin!==origin||req.headers['content-type']?.split(';')[0]!=='application/json')return end(403,null)
- let body=''
- req.setEncoding('utf8')
- for await(const part of req){body+=part;if(body.length>1000000)return end(413,null)}
- const data=JSON.parse(body)
- if(path==='/api/prefs'){
- observer.configure(data)
- if(data.excludedProjects||data.excludedThreads)void observer.sync()
- return end(200,observer.snapshot())
- }
- if(path==='/api/chat'){
- const {id,draft,question}=data
- const task=observer.tasks.get(id)
- if(!task)return end(404,null)
- let chat=store.chat(id)
- if(typeof question==='string'&&question.trim()){
- const response=await answer(task,question,chat,[...observer.tasks.values()])
- if(!observer.tasks.has(id))return end(404,null)
- chat=store.chat(id)
- chat.entries.push({question,answer:response,at:new Date().toISOString()})
- if(chat.draft===question)chat.draft=''
- }else if(typeof draft==='string')chat.draft=draft
- else return end(400,null)
- store.set('chat/'+id,chat)
- return end(200,chat)
- }
- }
- end(404,null)
- }catch{end(400,null)}
-}).listen(port,'127.0.0.1',()=>{
- console.log('Relay · http://'+host)
- source.changed=()=>void observer.sync()
- void observer.sync()
- setInterval(()=>void observer.sync(),30000)
+const home = process.env.RELAY_HOME || join(homedir(), '.relay')
+mkdirSync(home, { recursive: true, mode: 0o700 })
+const store = new Store(join(home, 'relay.sqlite'))
+const source = new T3(home)
+const observer = new Observer(store, source)
+const port = Number(process.env.RELAY_PORT || 4189)
+const host = '127.0.0.1:' + port
+const session = randomUUID()
+const cookie = 'relay_' + port + '=' + session
+const assets = new Map([
+  ['/', ['web/index.html', 'text/html']],
+  ['/app.js', ['build/app.js', 'text/javascript']],
+  ['/style.css', ['web/style.css', 'text/css']],
+  ['/lake.png', ['web/lake.png', 'image/png']],
+])
+createServer(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:",
+  )
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  const end = (status: number, data: unknown) => {
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(data))
+  }
+  const origin = 'http://' + host
+  if (
+    req.headers.host !== host ||
+    (req.headers.origin && req.headers.origin !== origin) ||
+    (req.headers['sec-fetch-site'] === 'cross-site' && req.headers['sec-fetch-mode'] !== 'navigate')
+  )
+    return end(403, null)
+  try {
+    const url = new URL(req.url!, origin),
+      path = url.pathname
+    if (path === '/') res.setHeader('Set-Cookie', cookie + '; HttpOnly; SameSite=Strict; Path=/api')
+    if (path.startsWith('/api/') && !req.headers.cookie?.split('; ').includes(cookie)) return end(401, null)
+    if (req.method === 'GET') {
+      const asset = assets.get(path)
+      if (asset) {
+        res.setHeader('content-type', asset[1])
+        res.end(readFileSync(asset[0]))
+        return
+      }
+      if (path === '/api/state') {
+        if (url.searchParams.get('since') === observer.version) return end(200, null)
+        res.setHeader('X-Relay-Version', observer.version)
+        return end(200, observer.snapshot())
+      }
+      const id = url.searchParams.get('id')
+      if (path === '/api/chat' && id && observer.tasks.has(id)) {
+        await observer.expand(id).catch(() => {})
+        return end(200, store.chat(id))
+      }
+    } else if (req.method === 'POST') {
+      if (req.headers.origin !== origin || req.headers['content-type']?.split(';')[0] !== 'application/json')
+        return end(403, null)
+      let body = ''
+      req.setEncoding('utf8')
+      for await (const part of req) {
+        body += part
+        if (body.length > 1000000) return end(413, null)
+      }
+      const data = JSON.parse(body)
+      if (path === '/api/prefs') {
+        observer.configure(data)
+        if (data.excludedProjects || data.excludedThreads) void observer.sync()
+        return end(200, observer.snapshot())
+      }
+      if (path === '/api/chat') {
+        const { id, draft, question } = data
+        const task = observer.tasks.get(id)
+        if (!task) return end(404, null)
+        let chat = store.chat(id)
+        if (typeof question === 'string' && question.trim()) {
+          const response = await answer(task, question, chat, [...observer.tasks.values()])
+          if (!observer.tasks.has(id)) return end(404, null)
+          chat = store.chat(id)
+          chat.entries.push({ question, answer: response, at: new Date().toISOString() })
+          if (chat.draft === question) chat.draft = ''
+        } else if (typeof draft === 'string') chat.draft = draft
+        else return end(400, null)
+        store.set('chat/' + id, chat)
+        return end(200, chat)
+      }
+    }
+    end(404, null)
+  } catch {
+    end(400, null)
+  }
+}).listen(port, '127.0.0.1', () => {
+  console.log('Relay · http://' + host)
+  source.changed = () => void observer.sync()
+  void observer.sync()
+  setInterval(() => void observer.sync(), 30000)
 })
