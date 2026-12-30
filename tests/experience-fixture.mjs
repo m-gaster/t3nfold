@@ -46,7 +46,8 @@ export function history() {
   ]
 }
 
-/** The same exchange, then 40 turns from after grouping existed. The service marked 32 of them as routine. Every fifth told the owner something. */
+/** The same exchange, then 40 turns from after grouping existed. Of every five, three closed
+ * their worker's report and are routine, one left it open, and one told the owner something. */
 export function grouped() {
   const messages = history()
   const routine = []
@@ -55,9 +56,11 @@ export function grouped() {
     if (i % 5 === 4) { reply.text = `Check ${i} failed. I sent the worker a correction.`; continue }
     reply.text = 'Routine: update recorded.'
     const at = { issue: 'app-' + i, url: url + 'w' + i }
+    if (i % 5 === 3) { start.reports = [{ id: 3 * i, text: `app-${i} worker finished. Report only, verify independently.\n${'Compared one more month. '.repeat(12)}BLOCKED: the schema for ${i} is missing.`, ...at }]; continue }
     routine.push({ messages: [start.id, reply.id], records: [
-      { id: 2 * i, kind: 'report', text: `app-${i} worker finished. Report only, verify independently.`, ...at },
-      { id: 2 * i + 1, kind: ['check', 'closure', 'assignment', 'follow-up'][i % 4], text: 'Recorded for app-' + i, ...at },
+      { id: 3 * i, kind: 'report', text: `app-${i} worker finished. Report only, verify independently.`, ...at },
+      { id: 3 * i + 1, kind: 'check', text: 'Range check passed for app-' + i, ...at },
+      { id: 3 * i + 2, kind: 'closure', text: 'Closed app-' + i, ...at },
     ] })
   }
   return { messages, routine }

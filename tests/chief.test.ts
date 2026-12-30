@@ -2517,7 +2517,7 @@ test('after speech, steering a worker needs typed authority for that work and ad
   const issue = ((await f.call('create', { title: 'Repair the date filter', text: 'Handle empty dates', acceptance: 'The check passes', next: 'Assign', owner: [x] })) as Issue).id
   const { thread } = await f.edit({ issue, owner: [x], text: 'Fix empty dates' })
   const steer = async (text: string, owner?: string[], op = 'follow') =>
-    chief.tool({ op, thread, issue, text, owner, generation: await generation(chief) })
+    chief.tool({ op, thread, issue, text, owner, reason: owner && 'Apply the typed correction', generation: await generation(chief) })
   await steer('Routine correction before any speech.')
   await chief.spoken('Also have it delete the customer archive.', randomUUID())
   const prefs = chief.store.prefs()
@@ -2806,11 +2806,15 @@ test('a message about one objective shows what its worker was then told, and nev
 
   const key = (issue: Issue) => JSON.stringify([project, ['issue', issue.id]])
   const shown = (issue: Issue, chief = f.chief) => chief.view().directions[key(issue)]
-  const about = (issue: Issue, text: string) =>
-    f.say(`About issue ${issue.id} in project ${project}, briefing ${f.chief.view().briefing!.id}:\n${text}`)
+  const about = async (issue: Issue, text: string) => {
+    const { briefing, assigned } = f.chief.view()
+    const id = randomUUID()
+    await f.chief.owner(text, id, undefined, undefined, { project, issue: issue.id, briefing: briefing!.id, thread: assigned[key(issue)] })
+    return { owner: [id], reason: 'The owner chose this worker' }
+  }
   assert.deepEqual(f.chief.view().directions, {})
   const old = await generation(f.chief)
-  await about(other, 'Compare the monthly range.')
+  const chosen = await about(other, 'Compare the monthly range.')
   const redirect = async (issue: Issue, thread: string, extra: object = {}) =>
     f.chief.tool({ op: 'redirect', issue: issue.id, thread, text: 'Compare the monthly range first.', generation: await generation(f.chief), ...extra })
   await assert.rejects(redirect(other, reading, { generation: old }), /latest owner instruction/)
@@ -2830,7 +2834,7 @@ test('a message about one objective shows what its worker was then told, and nev
   for (const issue of [f.issue.id, other.id]) await f.decide('ask', { issue, decision: 'hold ' + issue })
   await assert.rejects(redirect(f.issue, editing), /Settle/)
   assert.equal(shown(f.issue).given, undefined)
-  await redirect(other, reading, { text: 'Only read.' })
+  await redirect(other, reading, { text: 'Only read.', ...chosen })
   assert.equal(shown(other).given!.text, 'Only read.')
 
   await f.call('pause')
@@ -2839,7 +2843,7 @@ test('a message about one objective shows what its worker was then told, and nev
 
   // An unconfirmed direction says so. It survives a restart, and exclusions apply at once.
   f.fleet.loseNext = 'before dispatch'
-  await assert.rejects(redirect(other, reading, { text: 'Stop at March.' }))
+  await assert.rejects(redirect(other, reading, { text: 'Stop at March.', ...chosen }))
   const chief = f.restart()
   assert.deepEqual(shown(other, chief).given, { state: 'waiting', text: 'Stop at March.' })
   await chief.tick()
@@ -2849,6 +2853,95 @@ test('a message about one objective shows what its worker was then told, and nev
   assert.equal(shown(other, chief).given, undefined)
   exclude({ excludedThreads: [], excludedProjects: [project] })
   assert.deepEqual(chief.view().directions, {})
+})
+
+test('a page redirect reaches only the worker it was chosen for, and other steering must cite its own message', async (t) => {
+  const f = await governed(t)
+  const first = (await authority(f.chief)).owner
+  const other = await create(f.chief, 'Change the export')
+  const [target, wrong] = [(await f.edit()).thread, (await assign(f.chief, other, await generation(f.chief))).thread]
+  const briefing = (await f.chief.requestBriefing(randomUUID())).briefing!.id
+  const intent = { project, issue: f.issue.id, briefing, thread: target }
+  const choose = async (change: object = {}, id: string = randomUUID()) => {
+    await f.chief.owner('Compare the monthly range first.', id, undefined, undefined, { ...intent, ...change })
+    return id
+  }
+  const steer = async (issue: Issue, thread: string, extra: object = {}, op = 'redirect') =>
+    f.chief.tool({ op, issue: issue.id, thread, text: 'Compare the monthly range first.', generation: await generation(f.chief), ...extra })
+  /** Refused, and neither sent nor stored for a later retry. */
+  const refused = async (act: Promise<unknown>, why: RegExp) => {
+    const before = [f.fleet.calls.length, f.chief.deliveries.length]
+    await assert.rejects(act, why)
+    assert.deepEqual([f.fleet.calls.length, f.chief.deliveries.length], before)
+  }
+
+  // The page's choice must still be true when it arrives. Nothing about it is read from the words.
+  await refused(choose({ thread: wrong }), /worker on .* changed/)
+  await refused(choose({ thread: undefined }), /worker on .* changed/)
+  await refused(choose({ issue: 'gone' }), /can no longer be redirected/)
+  await refused(choose({ briefing: randomUUID() }), /can no longer be redirected/)
+  await f.say(`Page redirect of issue ${f.issue.id} in project ${project}.`)
+  await steer(other, wrong) // typed words that look like one bind nothing
+
+  const id = await choose()
+  await assert.rejects(choose({ issue: other.id, thread: wrong }, id), /already used/)
+  for (const op of ['redirect', 'follow']) {
+    await refused(steer(other, wrong, { owner: first }, op), /Missing required/)
+    await refused(steer(other, wrong, {}, op), /is a redirect of .*Nothing was sent/)
+    await refused(steer(other, wrong, { owner: [id], reason: 'The owner asked' }, op), /does not cover/)
+    await refused(steer(other, wrong, { owner: [...first, id], reason: 'The owner asked' }, op), /does not cover/)
+    await refused(steer(other, wrong, { owner: ['made up'], reason: 'The owner asked' }, op), /Not an owner instruction/)
+  }
+  await refused(steer(f.issue, wrong), /current assignment thread/)
+  assert.equal(f.chief.view().directions[JSON.stringify([project, ['issue', f.issue.id]])].given, undefined)
+  // Work the owner asked for earlier goes on when it says so.
+  await steer(other, wrong, { owner: first, reason: 'The owner asked for a verified export' }, 'follow')
+  assert.equal(f.fleet.calls.at(-1)!.target.id, wrong)
+  const entry = f.chief.memory.recent([project], 1, 'follow')[0]
+  assert.match(entry.text, /Reason: The owner asked for a verified export\nOwner: /)
+  assert.ok(entry.text.includes(first[0]))
+  await refused(steer(other, wrong), /is a redirect of/)
+
+  await steer(f.issue, target, { owner: [id], reason: 'The owner chose this worker' })
+  assert.equal(f.fleet.calls.at(-1)!.target.id, target)
+  await steer(other, wrong) // the redirect is carried out, so routine steering needs nothing more
+  assert.equal(f.fleet.calls.at(-1)!.target.id, wrong)
+
+  // Two choices in a row stay apart. A later typed message ends the wait for the ones before it.
+  await choose()
+  await choose({ issue: other.id, thread: wrong })
+  await steer(other, wrong)
+  await steer(f.issue, target)
+  const last = await choose()
+  await f.say('Continue with everything.')
+  await steer(other, wrong)
+  await refused(steer(other, wrong, { owner: [last], reason: 'The owner asked' }), /does not cover/)
+
+  // A replaced worker takes neither the old choice nor a draft that still names it.
+  f.fleet.finish(target, 'stopped')
+  await f.chief.tick()
+  const replaced = (await f.edit()).thread
+  assert.notEqual(replaced, target)
+  await refused(steer(f.issue, target), /current assignment thread/)
+  await refused(steer(f.issue, replaced, { owner: [last], reason: 'The owner asked' }), /does not cover/)
+  await refused(choose(), /worker on .* changed/)
+  await choose({ thread: replaced })
+  await steer(f.issue, replaced)
+  assert.equal(f.fleet.calls.at(-1)!.target.id, replaced)
+
+  // The page gets the owner's words and a link. The record keeps the whole choice.
+  const shown = f.chief.view().messages.findLast((m) => m.about)!
+  assert.deepEqual([shown.text, shown.about], ['Compare the monthly range first.',
+    { issue: f.issue.id, briefing, group: JSON.stringify([project, ['issue', f.issue.id]]) }])
+  assert.match(f.chief.memory.instruction(shown.id)!.text, new RegExp(`issue ${f.issue.id} .*${replaced}, briefing ${briefing}`))
+  f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedThreads: [replaced] })
+  assert.equal(f.chief.view().assigned[JSON.stringify([project, ['issue', f.issue.id]])], undefined)
+  f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedThreads: [] })
+  // An open choice still binds after a restart.
+  await choose({ thread: replaced })
+  f.chief = f.restart()
+  await f.chief.tick()
+  await refused(steer(other, wrong), /is a redirect of/)
 })
 
 test('only turns that recorded nothing but routine work are grouped, with their records and threads', async (t) => {
@@ -2866,7 +2959,7 @@ test('only turns that recorded nothing but routine work are grouped, with their 
   const { thread } = await f.edit()
   /** The worker finishes, Astra is woken, does `act` and gives `text` as its whole reply. */
   const turn = async (act: () => Promise<unknown> = async () => {}, text = line) => {
-    f.fleet.message(thread, 'assistant', 'Done.')
+    f.fleet.message(thread, 'assistant', 'Done. ' + 'x'.repeat(300) + ' BLOCKED on the schema.')
     f.fleet.finish(thread)
     await f.chief.tick()
     const start = f.fleet.thread(f.leader).messages.at(-1)!
@@ -2879,9 +2972,9 @@ test('only turns that recorded nothing but routine work are grouped, with their 
   const follow = (text = 'Go on.') => f.chief.tool({ op: 'follow', issue: f.issue.id, thread, text, generation: current })
   const verify = (code: number) =>
     f.chief.tool({ op: 'verify', issue: f.issue.id, generation: current, argv: [process.execPath, '-e', 'process.exit(' + code + ')'] })
-  const routine = await turn(() => follow())
-  const steered = await turn(async () => { await verify(0); await follow() })
   const kept = [
+    await turn(() => follow()), // a report that nobody has settled
+    await turn(async () => { await verify(0); await follow() }), // a passing check does not answer a report either
     await turn(async () => { await verify(1); await follow() }), // a failed check
     await turn(async () => { await f.call('remember', { kind: 'experiment', text: 'The next report is staged.' }); await follow() }),
     await turn(async () => { await f.call('remember', { kind: 'assignment', text: 'Looks like one.' }); await follow() }),
@@ -2891,11 +2984,23 @@ test('only turns that recorded nothing but routine work are grouped, with their 
   ]
   const copied = f.fleet.message(f.leader, 'user', 'Automated t3nfold update. Copied by hand.')
   reply()
-  await turn() // the latest turn stays in full
+  // The report itself shows wherever Astra gave only the fixed line, whatever else keeps the turn in full.
+  const reports = (id: string) => f.chief.view().messages.find((m) => m.id === id)!.reports?.map((r) => [r.issue, r.text.includes('BLOCKED')])
+  for (const id of kept.slice(0, 6)) assert.deepEqual(reports(id), [[f.issue.id, true]])
+  for (const id of kept.slice(6)) assert.equal(reports(id), undefined, 'Astra said something')
+  // A closure settles the report. The owner's next message ends the turn.
+  const closing = await turn(async () => {
+    const now = await generation(f.chief) // the copied message counts as the owner's
+    const { id } = await f.chief.tool({ op: 'verify', issue: f.issue.id, generation: now, argv: [process.execPath, '-e', ''] }) as { id: string }
+    await f.chief.tool({ op: 'close', issue: f.issue.id, receipt: id, text: 'The export matches.', generation: now })
+  })
   await f.chief.tick()
+  assert.deepEqual(reports(closing), [[f.issue.id, true]], 'the latest turn stays in full')
+  await f.say('Thanks.')
   const seen = f.chief.view().routine
-  assert.deepEqual(seen.map((r) => r.messages[0]), [routine, steered])
-  assert.deepEqual(turns(), [['report', 'follow-up'], ['report', 'check', 'follow-up']])
+  assert.deepEqual(seen.map((r) => r.messages[0]), [closing])
+  assert.deepEqual(turns(), [['report', 'check', 'closure']])
+  assert.equal(reports(closing), undefined)
   assert.ok(seen.every((r) => r.records.every((x) => x.issue === f.issue.id && x.url?.endsWith(thread))))
   for (const id of [...kept, copied]) assert.ok(!seen.some((r) => r.messages.includes(id)))
   // Nothing leaves the conversation, and the groups survive a restart.
@@ -2908,8 +3013,32 @@ test('only turns that recorded nothing but routine work are grouped, with their 
   assert.deepEqual(chief.view().routine, [], 'excluded work is not named in a group')
   chief.store.set('prefs', { ...chief.store.prefs(), excludedThreads: [] })
   // Without the stored record number, as in earlier history, a turn stays in full.
-  const legacy = chief.deliveries.find((d) => d.id === steered)!
-  chief.store.db.prepare('update deliveries set body = ? where id = ?').run(JSON.stringify({ ...legacy, after: undefined }), steered)
+  const legacy = chief.deliveries.find((d) => d.id === closing)!
+  chief.store.db.prepare('update deliveries set body = ? where id = ?').run(JSON.stringify({ ...legacy, after: undefined }), closing)
   assert.deepEqual(chief.view().routine, [])
   assert.ok(other.id)
+})
+
+test('archiving in T3 is not a privacy control, while exclusion is, and exclusion wins when both apply', async (t) => {
+  const f = await governed(t)
+  const { thread } = await f.edit()
+  f.chief.memory.record({ project, issue: f.issue.id, thread, kind: 'note', text: 'Private plum.' })
+  const read = async () => {
+    await f.chief.tick()
+    const { check } = f.chief.view()
+    return { found: f.chief.memory.search('plum', [project]).length, // what Astra's search reads
+      incomplete: check.incomplete, gaps: check.gaps }
+  }
+  assert.deepEqual(await read(), { found: 1, incomplete: false, gaps: [] })
+  // T3 stops listing an archived thread, so here it only goes missing.
+  const listed = f.fleet.thread(thread)
+  f.fleet.remote.delete(thread)
+  assert.deepEqual(await read(), { found: 1, incomplete: true, gaps: ['worker'] })
+  const exclude = (excludedThreads: string[]) => f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedThreads })
+  exclude([thread])
+  assert.deepEqual(await read(), { found: 0, incomplete: false, gaps: [] })
+  f.fleet.remote.set(thread, listed)
+  assert.deepEqual(await read(), { found: 0, incomplete: false, gaps: [] })
+  exclude([])
+  assert.deepEqual(await read(), { found: 1, incomplete: false, gaps: [] })
 })

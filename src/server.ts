@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { readFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { Fleet } from './fleet.js'
-import { Chief } from './chief.js'
+import { Chief, type About } from './chief.js'
 import { listen } from './chief-protocol.js'
 import { talkToAstra } from './chief-voice.js'
 import { join, delimiter } from 'node:path'
@@ -27,6 +27,12 @@ const observer = new Observer(store, source)
 const memory = new MemorySearch(store, source, observer.tasks)
 const port = Number(process.env.RELAY_PORT || 4189)
 const host = '127.0.0.1:' + port
+const chosen = (about: any): About | undefined => {
+  if (about === undefined) return
+  const { project, issue, briefing, thread } = about ?? {}
+  if (![project, issue, briefing, thread ?? ''].every((x) => typeof x === 'string')) throw new Rejected('Choose Redirect again.')
+  return { project, issue, briefing, thread: thread ?? undefined }
+}
 const session = randomUUID()
 const cookie = 'relay_' + port + '=' + session
 const assets = new Map([
@@ -122,6 +128,8 @@ createServer(async (req, res) => {
                 data.text,
                 data.command,
                 typeof data.ask === 'string' ? { ask: data.ask, approve: data.approve === true } : undefined,
+                undefined,
+                chosen(data.about),
               ),
             )
           return page(chief.view())

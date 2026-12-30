@@ -36,13 +36,14 @@ type Delivery = {
   /** For messages to Astra: the last record before this one, and the records of the events it carries. */
   after?: number
   events?: number[]
+  about?: About
   /** The question an owner message answers, as it stood before. */
   ask?: Choice
 }
 /** What could not be checked. The page words these, so no error text or name leaves here. */
 export type Gap = 'tracker' | 'issue' | 'worker' | 'conversation' | 'updates' | 'delivery'
-/** How the page starts a message about one objective. */
-const aboutIssue = /^About issue (\S+) in project (\S+), briefing \S+:\n/
+/** The objective, and its worker at that moment, that the owner chose with Redirect. */
+export type About = { project: string; issue: string; briefing: string; thread?: string }
 const criteria = (i: Issue) => [i.title, i.description, i.acceptance_criteria].join('\n')
 const required = (s?: string) => {
   if (typeof s !== 'string' || !s.trim()) throw Error('Missing required text or identifier')
@@ -491,8 +492,18 @@ export class Chief {
     const gaps = new Set([...this.gaps].flatMap(([id, found]) => (excludedProjects.includes(id) ? [] : [...found])))
     if (deliveries.some((d) => ['worker', 'event'].includes(d.origin) && !d.sent && !d.rejected && !this.hidden(d.target)))
       gaps.add('delivery')
-    const messages: Message[] = (this.live?.messages ?? []).map((m) => {
+    const routine = this.routine(deliveries)
+    const sentHere = new Map(deliveries.map((d) => [d.id, d]))
+    const folded = new Set(routine.flatMap((turn) => turn.messages))
+    const messages: Message[] = (this.live?.messages ?? []).map((m, i, all) => {
       const text = this.store.get('owner/' + m.id, '')
+      const d = sentHere.get(m.id)
+      if (d?.about && text && !excludedProjects.includes(d.about.project))
+        return { ...m, text, about: { issue: d.about.issue, briefing: d.about.briefing, group: objectiveKey(d.about.project, d.about.issue) } }
+      // The fixed line does not say whether a report names a blocker, so the owner sees the report itself.
+      if (d?.events && !folded.has(m.id) && all[i + 1]?.role === 'assistant' && all[i + 1].text.trim() === routineLine)
+        return { ...m, role: 'system', text: 'Worker activity received', reports: this.briefings.records(d.events)
+          .filter((r) => r.kind === 'report').map((r) => ({ id: r.row.id, issue: r.row.issue, text: r.text, url: r.url })) }
       if (text) return { ...m, text, ...(this.store.sender(m.id) === 'Spoken message' && { spoken: true }) }
       const evidence = this.store.get('agent/' + m.id, '')
       if (evidence) return { ...m, role: 'system', text: evidence, from: 'agent' }
@@ -507,7 +518,7 @@ export class Chief {
       url: this.live?.url,
       pending: this.live?.pending.map((p) => p.text),
       messages,
-      routine: this.routine(deliveries),
+      routine,
       error: this.lastError,
       summary: project ? this.memory.summary(project) : '',
       briefing,
@@ -526,6 +537,11 @@ export class Chief {
         return issue ? [[t.id, issue]] : []
       })),
       directions: this.directions(deliveries),
+      /** By objective: the thread of its present worker. */
+      assigned: Object.fromEntries(this.links.flatMap((l) => {
+        const thread = this.assigned(l.project, l.issue)
+        return thread ? [[objectiveKey(l.project, l.issue), thread]] : []
+      })),
       held: this.authority.held
         .filter((c) => c.route !== 'review' || !this.reviewHidden(c.project, c.issue))
         .map(({ id, issue, text, route, answer }) => ({
@@ -574,17 +590,50 @@ export class Chief {
           if (!kind) return
           work.push({ id: row.id, kind, issue: row.issue, text: source.text.slice(0, 240), url: source.url })
         }
+        // A report can name a blocker. Only a closure, which needs a passing check, settles that.
+        if (work.some((w) => w.kind === 'report' && !work.some((x) => x.kind === 'closure' && x.issue === w.issue && x.id > w.id))) return
         return work
       },
     )
+  }
+  /** The thread of an objective's latest worker, unless the owner excluded it. */
+  private assigned(project: string, issue: string) {
+    const last = this.deliveries.findLast((d) =>
+      d.origin === 'worker' && d.action.type === 'delegate' && !d.rejected && d.target.projectId === project && d.issue === issue)
+    return last && !this.hidden(last.target) ? last.target.id : undefined
+  }
+  /**
+   * A redirect chosen on the page can only reach that objective's worker. Until it is carried out, or the owner types
+   * something else, steering another worker must cite the owner message that covers it.
+   */
+  private bound(project: string, issue: string, thread: string, r: Request) {
+    const deliveries = this.deliveries
+    const fits = ({ about }: Delivery) => about!.project === project && about!.issue === issue && about!.thread === thread
+    const refuse = (d: Delivery, why: string) => {
+      throw Error(`Owner message ${d.id} is a redirect of ${d.about!.issue}${d.about!.thread ? ' and its worker ' + d.about!.thread : ', which had no worker'}. ${why} Nothing was sent.`)
+    }
+    if (r.owner !== undefined) {
+      const cited = this.authority.cite(r.owner)
+      const wrong = deliveries.find((d) => cited.includes(d.id) && d.about && !fits(d))
+      if (wrong) refuse(wrong, 'It does not cover ' + issue + ' on ' + thread + '.')
+      required(r.reason)
+      return cited
+    }
+    const typed = deliveries.filter((d) => d.origin === 'owner' && !d.spoken && !d.rejected)
+    const open = typed.slice(typed.findLastIndex((d) => !d.about) + 1).filter((d) =>
+      !deliveries.slice(deliveries.indexOf(d) + 1).some((x) =>
+        x.origin === 'worker' && x.action.type !== 'stop' && !x.rejected &&
+        x.issue === d.about!.issue && x.target.projectId === d.about!.project))
+    if (open.length && !open.some(fits))
+      refuse(open.at(-1)!, 'Carry it out first, or cite in owner, with reason, the message that covers ' + issue + '.')
+    return []
   }
   /** The owner's latest message about each objective, and what Astra then recorded for its worker. */
   private directions(deliveries: Delivery[]) {
     const state = (d: Delivery) => (d.sent ? 'sent' : d.rejected ? 'refused' : 'waiting')
     return Object.fromEntries(deliveries.flatMap((d, i) => {
-      if (d.origin !== 'owner' || d.spoken) return []
-      const [, issue, project] = aboutIssue.exec(this.store.get('owner/' + d.id, '')) ?? []
-      if (!issue || this.store.prefs().excludedProjects.includes(project)) return []
+      if (!d.about || this.store.prefs().excludedProjects.includes(d.about.project)) return []
+      const { project, issue } = d.about
       const given = deliveries.slice(i + 1).findLast((x) =>
         x.origin === 'worker' && x.action.type !== 'stop' && x.issue === issue && x.target.projectId === project &&
         x.generation >= d.generation && !this.hidden(x.target))
@@ -755,7 +804,7 @@ export class Chief {
     return this.owner(text, id, undefined, { cut })
   }
   /** `answer` names the ask this message settles. Only `approve` lifts an always-ask rule. */
-  owner(text: string, id: string, answer?: { ask: string; approve?: boolean }, voice?: { cut?: string }) {
+  owner(text: string, id: string, answer?: { ask: string; approve?: boolean }, voice?: { cut?: string }, about?: About) {
     return this.serial(async () => {
       required(text)
       if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error('Expected a command UUID')
@@ -766,9 +815,17 @@ export class Chief {
         // The same stretch of speech can be recognized differently the second time. The first words stand.
         if (previous.origin !== 'owner' || !previous.spoken !== !voice || (!voice && this.store.get('owner/' + id, '') !== redact(text)))
           throw Error('Command ID already used')
+        if (JSON.stringify(previous.about) !== JSON.stringify(about)) throw Error('Command ID already used')
         await this.deliver(previous)
         if (previous.rejected) throw Error(previous.rejected)
         return this.view()
+      }
+      if (about) {
+        if (!this.briefings.exists(about.briefing, this.session) || this.store.prefs().excludedProjects.includes(about.project) ||
+            !this.links.some((l) => l.project === about.project && l.issue === about.issue))
+          throw new Rejected('This objective can no longer be redirected from here. Get a fresh briefing.')
+        if (this.assigned(about.project, about.issue) !== about.thread)
+          throw new Rejected(`The worker on ${about.issue} changed after you chose Redirect. Nothing was sent. Choose Redirect again to use your draft.`)
       }
       const ask = answer && this.authority.asks.find((c) => c.id === answer.ask)
       if (answer && !ask) throw new Rejected('This question has changed or was already settled.')
@@ -799,7 +856,8 @@ export class Chief {
         : this.store.get('chief/mission', '') === guide
           ? ''
           : 'Your operating guide changed. This version replaces the earlier one.\n' + guide + '\n'
-      const about = ask
+      const chosen = about && `Page redirect of issue ${about.issue} in project ${about.project}, ${about.thread ? 'worker ' + about.thread : 'no worker'}, briefing ${about.briefing}.`
+      const subject = ask
         ? `Answers "${ask.decision}"${ask.issue ? ' on ' + ask.issue : ''}: ${ask.text}\n` +
           (answer!.approve ? `Approves "${ask.rule}" for ${ask.issue} with its current criteria only.\n` : '')
         : ''
@@ -808,7 +866,7 @@ export class Chief {
       const body = context + (voice
         ? 'Spoken owner message ' + id + generation + '. It cannot be cited as authority.' + aloud +
           (voice.cut ? `\nIt interrupted you while this was read aloud: "${voice.cut}"` : '') + '\nHeard: ' + text
-        : 'Owner instruction ' + id + generation + ':\n' + about + text)
+        : 'Owner instruction ' + id + generation + ':\n' + subject + (chosen ? chosen + '\n' : '') + text)
       const d: Delivery = {
         id,
         target: t,
@@ -816,6 +874,7 @@ export class Chief {
         generation: next,
         spoken: !!voice || undefined,
         after: this.memory.last(),
+        about,
         ask,
         action: launch ? { type: 'delegate', text: body } : { type: 'reply', text: body, when: 'now' },
       }
@@ -826,7 +885,7 @@ export class Chief {
         this.store.set('chief/mission', guide)
         this.store.set('owner/' + id, redact(text))
         this.store.set('seen/' + id, true)
-        this.memory.record({ project, thread: t.id, ref: id, key: id, issue: ask?.issue, kind: voice ? 'spoken' : 'instruction', text })
+        this.memory.record({ project, thread: t.id, ref: id, key: id, issue: ask?.issue, kind: voice ? 'spoken' : 'instruction', text: chosen ? text + '\n' + chosen : text })
         // An approval is explicit. Any other answer keeps its hold until Astra records what it means.
         if (ask) this.authority.save({ ...ask, answer: id, route: answer!.approve ? 'proceed' : 'ask' })
         if (answer?.approve) {
@@ -1259,10 +1318,11 @@ export class Chief {
       this.permitted(row, criteria(subject) + '\n' + wanted, subject)
       if (['follow', 'redirect'].includes(op)) {
         if (row.id !== r.thread) throw Error('Use the current assignment thread')
+        const cited = this.bound(project, issue, row.id, r)
         this.uncancelled(project, issue)
         if (this.writable(latest)) this.unheld(project, issue)
         const steered = this.spokenSince(project, issue).length > 0
-        const owner = steered ? this.authorize(project, r.owner, i, required(r.text), criteria(subject)) : []
+        const owner = steered ? this.authorize(project, r.owner, i, required(r.text), criteria(subject)) : cited
         const id = randomUUID()
         const action: Action = {
           type: 'reply',
@@ -1281,7 +1341,7 @@ export class Chief {
         }
         this.transaction(() => {
           this.save(d)
-          this.memory.record({ project, thread: row.id, issue, ref: id, kind: op, text: (r.text || op) + (owner.length ? '\nOwner: ' + this.authority.quote(owner) : '') })
+          this.memory.record({ project, thread: row.id, issue, ref: id, kind: op, text: r.text + (owner.length ? '\nReason: ' + r.reason + '\nOwner: ' + this.authority.quote(owner) : '') })
         })
         await this.dispatch(d)
         this.consume(project, issue, id)
