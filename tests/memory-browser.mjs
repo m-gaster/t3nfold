@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
+const port = process.env.RELAY_TEST_PORT || '4198'
 const home = mkdtempSync(join(tmpdir(), 'memory-'))
 writeFileSync(join(home, 'session'), 'fixture')
 const t3 = await startT3(home)
@@ -27,7 +28,7 @@ const server = spawn(process.execPath, ['--experimental-sqlite', 'build/src/serv
     T3NFOLD_ROOTS: undefined, // The fixture lists projects outside the invoking server’s roots.
     HOME: home,
     RELAY_HOME: home,
-    RELAY_PORT: '4198',
+    RELAY_PORT: port,
     RELAY_MODEL: '',
     RELAY_SUPERVISOR: '',
   },
@@ -39,10 +40,13 @@ try {
   browser = await chromium.launch()
   const page = await browser.newPage({ viewport: { width: 1280, height: 840 } })
   page.setDefaultTimeout(5000)
-  const base = 'http://127.0.0.1:4198'
+  const base = 'http://127.0.0.1:' + port
   assert.equal((await fetch(base + '/api/memory?q=monthly')).status, 401)
   await page.goto(base + '/#focus')
-  await page.locator('main h1', { hasText: 'push csv-export' }).waitFor()
+  const inbox = page.locator('.inboxPanel')
+  await inbox.locator('.row', { hasText: 'Ship the CSV export' }).waitFor() // an old Focus link opens the Inbox
+  await page.keyboard.press('Escape')
+  await inbox.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: 'Settings and activity' }).click()
   await page.getByRole('button', { name: 'Search memory' }).click()
   const input = page.getByRole('searchbox', { name: 'Search memory' })

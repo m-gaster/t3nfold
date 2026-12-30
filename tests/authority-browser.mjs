@@ -60,13 +60,13 @@ try {
   await assert.rejects(assign(), /Always ask the owner about schema/)
   await assert.rejects(astra({ op: 'approve', issue: issue.id, rule: 'schema', ...(await cited()) }))
 
-  await page.getByRole('button', { name: 'Focus', exact: true }).click()
+  await page.getByRole('button', { name: 'Inbox', exact: true }).click()
   await astra({
     op: 'decide', route: 'ask', issue: issue.id, decision: 'schema', rule: 'schema', text: 'Move to the new schema?',
     by: new Date(Date.now() + 3600000).toISOString(), cost: 'The nightly export fails.', evidence: ['Runs at 18:00'],
     ...(await cited()),
   })
-  await page.locator('.interrupt').getByRole('button', { name: 'Answer' }).click()
+  await page.locator('.interrupt').filter({ visible: true }).getByRole('button', { name: 'Answer' }).click()
   await panel.getByText('The nightly export fails.').waitFor()
   if (process.env.RELAY_SHOTS) {
     await page.waitForTimeout(400) // let the entrance animation finish

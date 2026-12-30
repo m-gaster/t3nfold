@@ -74,7 +74,7 @@ try {
     await page.evaluate(() => sessionStorage.clear()).catch(() => {})
     await page.goto('about:blank')
     await page.goto(base + '/' + hash)
-    await page.locator(hash === '#focus' ? 'main h1' : '.standing strong').first().waitFor()
+    await page.locator(hash ? '.inboxPanel .row, .inboxPanel .standing' : '.standing strong').first().waitFor()
   }
   const button = (name, exact = true) => page.getByRole('button', { name, exact }).filter({ visible: true })
   const log = page.getByRole('log')
@@ -133,9 +133,9 @@ try {
   await log.evaluate((l) => l.scrollTo(0, l.querySelector('#m-a20').offsetTop))
   await page.waitForTimeout(100)
   const left = await top()
-  await page.keyboard.press('f')
-  await page.locator('main h1', { hasText: quiet }).waitFor()
-  assert.equal(new URL(page.url()).hash, '#focus')
+  await page.keyboard.press('i')
+  await page.locator('.inboxPanel .standing strong', { hasText: quiet }).waitFor()
+  assert.equal(new URL(page.url()).hash, '#inbox/Inbox')
   await page.goBack()
   await log.waitFor()
   assert.deepEqual(await top(), left)
@@ -143,7 +143,7 @@ try {
   await log.locator('article').first().waitFor()
   assert.deepEqual(await top(), left)
 
-  // Every other state, on all three pages. None of them may read as quiet.
+  // Every other state, in the Inbox and on Astra. None of them may read as quiet.
   const unknown = 'Cannot confirm requests in visible work'
   const onHold = 'No requests to answer in visible work'
   const cases = {
@@ -162,14 +162,11 @@ try {
   for (const [name, [heading, detail, set]] of Object.entries(cases)) {
     reset()
     set()
-    await load('#focus')
+    await load('#inbox/Inbox')
     const exact = new RegExp('^' + heading + '\\.$')
-    await page.locator('main h1', { hasText: exact }).waitFor()
-    if (!name.startsWith('refused')) await page.locator('main', { hasText: detail }).waitFor()
-    await page.keyboard.press('i')
-    await page.locator('.inboxPanel .standing strong').filter({ hasText: exact }).waitFor()
+    await page.locator('.inboxPanel', { hasText: detail }).waitFor()
+    await page.locator('.inboxPanel .standing strong, .inboxPanel .read h3').filter({ hasText: exact }).waitFor()
     await shut()
-    await button('Astra').click()
     await card.locator('strong[role=status]').filter({ hasText: exact }).waitFor()
     await card.getByText(detail).waitFor()
     assert.equal(await page.getByText(quiet + '.', { exact: true }).count(), 0, name)
@@ -195,10 +192,10 @@ try {
 
   // A service that stops answering is noticed without a failed request.
   reset()
-  await load('#focus')
-  await page.locator('main h1', { hasText: quiet }).waitFor()
+  await load('#inbox/Inbox')
+  await page.locator('.inboxPanel .standing strong', { hasText: quiet }).waitFor()
   silent = true
-  await page.locator('main h1', { hasText: unknown }).waitFor({ timeout: 25000 })
+  await page.locator('.inboxPanel .standing strong', { hasText: unknown }).waitFor({ timeout: 25000 })
   await page.getByText('t3nfold is not responding.').first().waitFor()
   silent = false
 
@@ -226,18 +223,16 @@ try {
   // A missed deadline stays on every page and inside dialogs until it is answered.
   reset()
   chief.asks = [late()]
-  await load('#focus')
+  await load('#inbox/Inbox')
   const banner = page.locator('.interrupt').filter({ visible: true })
   const overdue = async (where) => {
     await banner.getByText('Still open.').waitFor()
     assert.equal(await banner.count(), 1, where)
     await reachable(banner.getByRole('button', { name: 'Answer' }), where)
   }
-  await overdue('Focus')
-  await shot('late-focus-desktop')
-  await page.keyboard.press('i')
   await overdue('Inbox')
-  await page.locator('.astraRow').getByText('1 request for you').waitFor()
+  await page.locator('.inboxPanel .row, .astraRow').filter({ hasText: /Should the export keep|1 request for you/ }).first().waitFor()
+  await shot('late-inbox-desktop')
   await shut()
   await page.getByRole('button', { name: 'Settings and activity' }).click()
   await overdue('a dialog')
@@ -334,10 +329,10 @@ try {
   await page.keyboard.press('Escape')
   await size(1360, 850)
   await talk()
-  await button('Focus').click()
-  await page.locator('main h1').waitFor()
+  await button('Inbox').click()
+  await page.locator('.inboxPanel').waitFor()
   chief.asks = []
-  await button('Astra').click()
+  await shut()
   assert.equal(await button('Talk').count(), 1)
   await card.getByText('“Hold the second worker” will not be sent again.').waitFor()
   await page.reload()
@@ -606,30 +601,34 @@ try {
   }))
   state = snapshot([task('w1')])
   await size(1360, 850)
-  await load('#focus')
+  await load('#inbox/Inbox')
   await page.evaluate(() => { window.talks = 0 })
   await page.keyboard.press('v')
   assert.ok(await focused(talkButton), 'V focuses Talk')
-  await button('Focus').click()
-  await button('Voice').click()
+  await button('Inbox').click()
+  await page.locator('.inboxPanel').getByRole('button', { name: 'Voice', exact: true }).click()
   assert.ok(await focused(talkButton), 'Voice focuses Talk')
   await shot('voice-to-talk')
   assert.equal(await page.evaluate(() => window.talks), 0)
   await page.keyboard.press('Enter')
   await button('End conversation').click()
   // One task by voice is reached from its discussion.
-  await button('Focus').click()
+  await button('Inbox').click()
+  await page.locator('.inboxPanel .read').waitFor()
   await page.keyboard.press('c')
   await shot('discussion')
   await button('Talk with Codex').click()
   await page.locator('#vQuestion', { hasText: 'Run the export check?' }).waitFor()
   await shot('one-task')
-  await shut()
+  const uncover = async () => { await page.keyboard.press('Escape'); await page.locator('dialog:not(.inboxPanel)').waitFor({ state: 'detached' }) }
+  await uncover()
   await size(390, 844)
+  await page.locator('.mobilePreview .read').waitFor() // resizing keeps the selected task
   await page.keyboard.press('c')
   await page.locator('dialog.chat').waitFor()
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await shot('discussion-phone')
+  await uncover()
   await shut()
   await page.getByRole('button', { name: 'Settings and activity' }).click()
   await button('Talk with Astra').click()
@@ -637,7 +636,7 @@ try {
   await shot('voice-to-talk-phone')
   // Without a conversation there is no Talk yet, so you can type.
   chief = { ...chief, hasConversation: false }
-  await load('#focus')
+  await load('#inbox/Inbox')
   await page.keyboard.press('v')
   assert.ok(await focused(composer), 'V focuses the message box')
 

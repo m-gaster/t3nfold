@@ -1,3 +1,4 @@
+import { admission } from '../src/admission.js'
 import {
   createContext,
   useContext,
@@ -16,7 +17,7 @@ import type { Action, Chat, Decision, Message as Entry, Mode, ModelGroup, ModelS
 import type { RoutineTurn, Work } from '../src/routine.js'
 import { arrange, brief as inBrief, checks, compare, isNew, isRoutine, isSetup } from './evidence.js'
 import { verificationLabel } from './verification-label.js'
-import { attention as standingOf, incomplete, type Attention, type ChiefAsk, type Supervision as Supervising } from './attention.js'
+import { attention as standingOf, incomplete, type Attention, type First, type ChiefAsk, type Supervision as Supervising } from './attention.js'
 import { MemorySearch } from './MemorySearch.js'
 import { Rich } from './Rich.js'
 import { talkToAstra } from './chief-voice.js'
@@ -437,77 +438,6 @@ const DecisionLine = ({ entry: h }: { entry: Decision }) => (
 const fromProject = (s: Supervision, projectId: string) =>
   (s.projects[projectId] ? 'Project: ' : 'Default: ') + modeNames[inherited(s, projectId)]
 
-// Focus
-
-function Peek({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState<'' | 'hover' | 'pinned'>('')
-  const wrap = useRef<HTMLDivElement>(null)
-  const timer = useRef(0)
-  const set = (v: typeof open) => {
-    clearTimeout(timer.current)
-    setOpen(v)
-  }
-  const soon = (v: typeof open, ms: number) => {
-    clearTimeout(timer.current)
-    timer.current = window.setTimeout(setOpen, ms, v)
-  }
-  useEffect(() => {
-    const click = (e: MouseEvent) => {
-      if (!wrap.current?.contains(e.target as Node)) set('')
-    }
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') set('')
-    }
-    document.addEventListener('click', click)
-    document.addEventListener('keydown', key)
-    return () => {
-      clearTimeout(timer.current)
-      document.removeEventListener('click', click)
-      document.removeEventListener('keydown', key)
-    }
-  }, [])
-  useEffect(() => {
-    if (open === 'pinned') wrap.current?.querySelector('#recap')?.scrollIntoView({ block: 'nearest' })
-  }, [open])
-  return (
-    <div
-      className="peek"
-      ref={wrap}
-      onPointerEnter={(e) => {
-        if (e.pointerType === 'mouse' && open !== 'pinned') soon('hover', 160)
-      }}
-      onPointerLeave={() => {
-        if (open !== 'pinned') soon('', 180)
-      }}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) set('')
-      }}
-    >
-      <button
-        className="peekbutton"
-        aria-expanded={!!open}
-        aria-controls="recap"
-        onFocus={(e) => {
-          if (e.currentTarget.matches(':focus-visible') && open !== 'pinned') set('hover')
-        }}
-        onClick={() => set(open === 'pinned' ? '' : 'pinned')}
-      >
-        Context <Icon name="right" size={15} />
-      </button>
-      <div id="recap" hidden={!open}>
-        <div className="summary">{children}</div>
-      </div>
-    </div>
-  )
-}
-
-const Message = ({ head, children }: { head: string; children?: ReactNode }) => (
-  <section className="focus">
-    <h1 aria-live="polite">{head}</h1>
-    {children}
-  </section>
-)
-
 // Inbox
 
 type Tab = 'Agents' | 'Updates' | 'Inbox' | 'All' | 'Running' | 'Later' | 'Search'
@@ -521,13 +451,63 @@ function useNarrow() {
   }, [])
   return narrow
 }
+type InboxItem = First | { kind: 'information'; ask: ChiefAsk }
+const itemId = (item: InboxItem) => item.kind === 'task' ? item.task.id :
+  item.kind + '/' + ('ask' in item ? item.ask.id : item.text)
+
+function topicLine(task: Task) {
+  const title = admission(task)?.title
+  return title && task.title && !title.includes(task.title) ? task.project + ' · ' + task.title : task.project
+}
+
+function TaskStory({ task }: { task: Task }) {
+  const item = admission(task)
+  const ask = asked(task)
+  const [showImages, setShowImages] = useState(false)
+  const title = item?.title || task.title || task.project
+  const seen = new Set([title, ask?.detail].map((s) => s?.trim().toLowerCase()))
+  const paragraph = (s?: string, label?: string) => {
+    const key = s?.trim().toLowerCase()
+    if (!s || !key || seen.has(key)) return null
+    seen.add(key)
+    return <>{label && <h4>{label}</h4>}<p><Rich text={s} /></p></>
+  }
+  const metrics = item?.measurements ?? []
+  const scale = Math.max(...metrics.map((m) => Math.abs(m.value))) || 1
+  const finding = item?.kind === 'finding'
+  return <>
+    <h3>{title}</h3>
+    {paragraph(ask?.text)}
+    {paragraph(ask?.reason)}
+    {item?.why !== ask?.warning && paragraph(item?.why, finding ? 'Why it matters' : undefined)}
+    {(item?.kind === 'question' || item?.kind === 'decision' || item?.kind === 'plan') && !ask && paragraph(item.quote)}
+    {paragraph(item ? (task.judgment ? task.brief : undefined) : task.memory.evidence.at(-1)?.text || task.brief)}
+    {item?.kind === 'decision' && paragraph(task.action, 'Recommendation')}
+    {item?.kind === 'decision' && paragraph(task.tradeoff, 'Trade-off')}
+    {!!ask?.question?.options.length && <ul className="options">{ask.question.options.map((o) =>
+      <li key={o.label}><strong>{o.label}</strong>{o.description && ' — ' + o.description}</li>)}</ul>}
+    {metrics.length > 1 && <figure className="metrics">
+      {metrics.map((m, i) => <div key={i}>
+        <span>{m.label}</span><strong>{m.value} {m.unit}</strong>
+        <meter min={0} max={scale} value={Math.abs(m.value)} aria-label={m.label} />
+      </div>)}
+    </figure>}
+    {!!item?.images?.length && (showImages
+      ? <div className="comparisons">{item.images.map(({ label, url }) =>
+        <a key={url} href={url} target="_blank" rel="noreferrer"><img src={url} alt={label} referrerPolicy="no-referrer" />{label}</a>)}</div>
+      : <button className="link" onClick={() => setShowImages(true)}>Load design images</button>)}
+    {item?.quote && !seen.has(item.quote.trim().toLowerCase()) &&
+      <details className="source"><summary>Source</summary><p>{item.quote}</p></details>}
+  </>
+}
+
 function Inbox({
   tab,
   setTab,
   tasks,
   isOpen,
   isLater,
-  select,
+  target, chief, put, reviewed, acknowledge,
   controls,
   workspace,
   shortcut,
@@ -542,7 +522,11 @@ function Inbox({
   tasks: Task[]
   isOpen: (t: Task) => boolean
   isLater: (t: Task) => boolean
-  select: (t: Task) => void
+  target?: { id: string }
+  chief?: Chief
+  put: (c: Chief) => void
+  reviewed: Record<string, string>
+  acknowledge: (id: string) => void
   controls: (t: Task, replying: boolean, reply: SetReply) => ReactNode
   workspace: (shown?: Task) => ReactNode
   shortcut: (e: KeyboardEvent, shown?: Task, reply?: SetReply) => void
@@ -570,73 +554,101 @@ function Inbox({
     setReplying((now) => (open ? id : now === id ? '' : now))
   }
   useEffect(() => setReplying(''), [tab])
-  // A task stays listed while you write to it, even if a poll moves it to another tab.
-  const visible = tasks.filter((t) =>
-    t.id === replying ||
-    (tab === 'Inbox'
-      ? isOpen(t)
-      : tab === 'Agents'
-        ? t.judgment?.agent && !isLater(t)
-        : tab === 'Updates'
-          ? (t.state === 'update' || t.state === 'uncertain') && !isLater(t)
-          : tab === 'Later'
-            ? isLater(t)
-            : tab === 'Running'
-              ? t.status === 'running' || t.state === 'working'
-              : tab === 'All' ||
-                [t.project, t.title, t.repo, t.branch, t.agent, t.headline, t.brief, stateNames[t.state]]
-                  .join(' ')
-                  .toLowerCase()
-                  .includes(query.trim().toLowerCase())),
-  )
-  const shown = visible.find((t) => t.id === viewed) ?? (narrow ? undefined : visible[0])
-  // Hold the visible task in place when a poll reorders the list.
+  const [focused, setFocused] = useState(false)
+  const updates = tasks.filter((t) => !isOpen(t) && !isLater(t) && !t.judgment?.agent &&
+    (t.state === 'update' || t.state === 'uncertain' || attention.includes(t.state)))
+  const matching = tab === 'Inbox' ? [] : tasks.filter((t) =>
+    t.id === replying || (tab === 'Agents' ? t.judgment?.agent && !isLater(t)
+      : tab === 'Updates' ? updates.includes(t)
+      : tab === 'Later' ? isLater(t)
+      : tab === 'Running' ? t.status === 'running' || t.state === 'working'
+      : tab === 'All' || [t.project, t.title, t.repo, t.branch, t.agent, t.headline, t.brief, stateNames[t.state]]
+        .join(' ').toLowerCase().includes(query.trim().toLowerCase())))
+  const visible: InboxItem[] = tab === 'Inbox' ? [
+    ...standing.items,
+    ...(chief?.information ?? []).filter((a) => !reviewed['finding/' + a.id])
+      .map((ask) => ({ kind: 'information' as const, ask })),
+  ] : matching.map((task) => ({ kind: 'task', task }))
+  const draft = tasks.find((t) => t.id === replying)
+  if (draft && !visible.some((x) => itemId(x) === replying)) visible.push({ kind: 'task', task: draft })
+  const waiting = tab === 'All' && target?.id === viewed && !visible.some((x) => itemId(x) === viewed)
+  const current = visible.find((x) => itemId(x) === viewed) ?? (waiting || (narrow && !focused) ? undefined : visible[0])
+  const shown = current?.kind === 'task' ? current.task : undefined
+  const currentId = current && itemId(current)
   useEffect(() => {
-    if (shown && shown.id !== viewed) setViewed(shown.id)
-  }, [shown?.id, viewed])
-  // The narrow layout starts with every row closed.
+    if (currentId && currentId !== viewed) setViewed(currentId)
+    if (!currentId || tab !== 'Inbox') setFocused(false)
+  }, [currentId, tab])
   useEffect(() => {
-    if (narrow) view('')
-  }, [narrow])
-  const navigate = (e: Key<HTMLElement>) => {
-    const letter = !e.nativeEvent.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.target instanceof HTMLInputElement)
-    const down = e.key === 'ArrowDown' || (letter && e.key.toLowerCase() === 'j')
-    const writing = (e.target as HTMLElement).closest('.reply')
-    if (writing || (!down && e.key !== 'ArrowUp' && !(letter && e.key.toLowerCase() === 'k'))) {
-      shortcut(e.nativeEvent, shown, shown && reply(shown.id))
-      return
+    if (target) {
+      view(target.id)
+      setFocused(false)
     }
-    if (e.key.startsWith('Arrow') && (e.target as HTMLElement).closest('.exact')) return // the arrows scroll it
-    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.row')]
-    if (!rows.length) return
-    e.preventDefault()
-    const i = rows.indexOf(document.activeElement as HTMLElement)
-    const next = i < 0 ? (down ? 0 : rows.length - 1) : (i + (down ? 1 : -1) + rows.length) % rows.length
-    rows[next].focus()
-    if (narrow) view(visible[next].id)
+  }, [target])
+  const focus = focused && tab === 'Inbox' && current
+  const move = (dir: number) => {
+    if (!visible.length) return
+    const index = visible.findIndex((x) => itemId(x) === currentId)
+    const next = index < 0 ? (dir > 0 ? 0 : visible.length - 1) : (index + dir + visible.length) % visible.length
+    view(itemId(visible[next]))
+    if (!focused) document.querySelectorAll<HTMLElement>('#results .row')[next]?.focus()
   }
-  const read = (t: Task) => (
-    <div className="read" key={t.id}>
+  const navigate = (e: Key<HTMLElement>) => {
+    const writing = (e.target as HTMLElement).closest('input,textarea,select,.reply')
+    if (!writing && !e.nativeEvent.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const k = e.key.toLowerCase()
+      if (k === 'f' && tab === 'Inbox' && current) {
+        e.preventDefault()
+        setFocused(!focused)
+        return
+      }
+      if (['arrowdown','arrowup','j','k'].includes(k) && !(e.target as HTMLElement).closest('.exact')) {
+        e.preventDefault()
+        move(k === 'j' || k === 'arrowdown' ? 1 : -1)
+        return
+      }
+    }
+    shortcut(e.nativeEvent, shown, shown && reply(shown.id))
+  }
+  const read = (x: InboxItem) => (
+    <div className="read" key={itemId(x)}>
       <div className="byline">
-        {t.project} · {t.title}
+        {x.kind === 'task' ? topicLine(x.task) : 'Astra'}
+        {!focus && tab === 'Inbox' && <button className="link enterFocus" onClick={() => {
+          clearTimeout(timer.current)
+          setFocused(true)
+        }}><Icon name="focus" /> Focus</button>}
       </div>
-      <h3>{t.headline}</h3>
-      <h4>Where things stand</h4>
-      <p>{t.brief}</p>
-      {t.action && (
-        <>
-          <h4>Suggested next step</h4>
-          <p>{t.action}</p>
-        </>
-      )}
-      {t.tradeoff && (
-        <>
-          <h4>Tradeoff</h4>
-          <p>{t.tradeoff}</p>
-        </>
-      )}
-      {controls(t, t.id === replying, reply(t.id))}
+      {x.kind === 'task' ? <>
+        <TaskStory task={x.task} />
+        {controls(x.task, x.task.id === replying, reply(x.task.id))}
+      </> : x.kind === 'ask' ? <ChiefQuestion ask={x.ask} put={put} />
+        : x.kind === 'information' ? <>
+          <h3>{x.ask.issue || 'Investigation finding'}</h3>
+          <p><Rich text={x.ask.text} /></p>
+          {x.ask.reason !== x.ask.text && <p>{x.ask.reason}</p>}
+          {!!x.ask.evidence.length && <details className="source"><summary>Evidence</summary>
+            {x.ask.evidence.map((s, i) => <p key={i}><Rich text={s} /></p>)}</details>}
+          <button className="primary" onClick={() => acknowledge(x.ask.id)}>Mark as read</button>
+        </> : <>
+          <h3>{x.kind === 'unsent' ? 'A message did not reach Astra.' : 'Astra is waiting for you'}</h3>
+          <p>{x.kind === 'unsent' ? '“' + x.text + '” will not be sent again.' : x.text}</p>
+          {x.kind === 'astra' && chief?.url ? <a href={chief.url} className="primary" target="_blank" rel="noreferrer">Answer in T3</a>
+            : <button className="primary" onClick={astra}>Open Astra</button>}
+        </>}
     </div>
+  )
+  if (focus) return (
+    <Dialog title="Focus" className="inboxPanel concentrating" onClose={() => setFocused(false)}
+      onCancel={(e) => { e.preventDefault(); setFocused(false) }}
+      onKeyDown={navigate}
+      tools={<nav>
+        <button className="link" onClick={() => setFocused(false)}>Back to Inbox</button>
+        {visible.length > 1 && <button className="outline" onClick={() => move(1)}>Next item</button>}
+      </nav>}>
+      <section className="reading" key={itemId(focus)}>{read(focus)}</section>
+      <div className="syncNote" role="status">{notice}</div>
+    </Dialog>
   )
   return (
     <Dialog
@@ -646,7 +658,7 @@ function Inbox({
       tools={workspace(shown)}
       onKeyDown={navigate}
     >
-      {tab === 'Search' ? (
+      {tab === 'Search' && (
         <input
           id="query" className="query"
           data-autofocus
@@ -660,10 +672,10 @@ function Inbox({
             view('') // show the top match, which Enter opens
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing && visible[0]) select(visible[0])
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && visible[0]) view(itemId(visible[0]))
           }}
         />
-      ) : (
+      )}
         <div className="tabs">
           {(['Inbox', 'Agents', 'Updates', 'Running', 'Later', 'All'] as const).map((name) => (
             <button
@@ -672,60 +684,51 @@ function Inbox({
               className={tab === name ? 'current' : ''}
               onClick={() => setTab(name)}
             >
-              {name === 'Inbox' ? 'Open' : name}
+              {name === 'Inbox' ? 'Open' : name}{name === 'Updates' && updates.length > 0 && <span className="updateCount"> {updates.length}</span>}
             </button>
           ))}
           <button className="icon" aria-label="Search all tasks" onClick={() => setTab('Search')}>
             <Icon name="search" />
           </button>
         </div>
-      )}
-      {tab === 'Inbox' && standing.astra && (
-        <button className="item astraRow" onClick={astra}>
-          <span><strong>Astra</strong><small>{standing.astra}</small></span>
-          <Icon name="right" />
-        </button>
-      )}
+      {tab === 'Inbox' && !!visible.length && !!standing.outages.length &&
+        <details className="coverage"><summary>{standing.outages[0]}</summary>
+          {standing.outages.slice(1).map((s) => <p key={s}>{s}</p>)}</details>}
       <div className={'split' + (visible.length ? '' : ' emptyList')}>
         <div id="results">
-          {visible.map((t, i) => (
-            <div className="entry" key={t.id}>
-              <button
-                data-numbered
-                className={'row' + (t === shown ? ' viewing' : '')}
-                aria-current={t === shown || undefined}
-                aria-expanded={narrow ? t === shown : undefined}
-                // Movement, not entry: a dialog closing above the list must not change the preview.
-                // Neither must a stray pointer while a reply is being written.
+          {visible.map((x, i) => {
+            const id = itemId(x)
+            const t = x.kind === 'task' ? x.task : undefined
+            const item = t && admission(t)
+            const title = t ? item?.title || t.title || t.project : 'ask' in x ? x.ask.text :
+              x.kind === 'unsent' ? 'Message not delivered' : 'Astra is waiting for you'
+            const fact = t ? item?.why || (t.title !== title ? t.title : '') : 'ask' in x ? x.ask.reason : 'text' in x ? x.text : ''
+            return <div className="entry" key={id}>
+              <button data-numbered className={'row' + (id === currentId ? ' viewing' : '')}
+                aria-current={id === currentId || undefined} aria-expanded={narrow ? id === currentId : undefined}
                 onPointerMove={(e) => {
-                  if (narrow || replying || e.pointerType !== 'mouse' || hovered.current === t.id) return
-                  hovered.current = t.id
+                  if (narrow || replying || e.pointerType !== 'mouse' || hovered.current === id ||
+                    document.activeElement?.closest('#preview')) return
+                  hovered.current = id
                   clearTimeout(timer.current)
-                  timer.current = window.setTimeout(setViewed, 140, t.id)
+                  timer.current = window.setTimeout(setViewed, 140, id)
                 }}
-                onPointerLeave={() => {
-                  hovered.current = ''
-                  clearTimeout(timer.current)
-                }}
-                onFocus={() => {
-                  if (!narrow) view(t.id)
-                }}
-                onClick={(e) => {
-                  if (narrow) view(t === shown ? '' : t.id)
-                  else if ((e.nativeEvent as PointerEvent).pointerType === 'touch') view(t.id)
-                  else select(t)
-                }}
-              >
+                onPointerLeave={() => { hovered.current = ''; clearTimeout(timer.current) }}
+                onFocus={() => { if (!narrow) view(id) }}
+                onClick={() => view(narrow && id === currentId ? '' : id)}>
                 <span className="byline">
-                  {t.project} <span>·</span> {isLater(t) ? 'Later' : stateNames[t.state]} <span>·</span>{' '}
-                  {ago(t.updated)} {workers[t.id] && <><span>·</span> Astra’s worker on {workers[t.id]} </>}<NumberHint index={i} />
+                  {t ? <>{topicLine(t)} · {isLater(t) ? 'Later' : item?.kind === 'finding' ? 'Finding' :
+                    !item && attention.includes(t.state) ? 'Update' : stateNames[t.state]} · {ago(t.updated)}
+                    {workers[t.id] && <> · Astra’s worker on {workers[t.id]}</>}</>
+                    : x.kind === 'information' ? 'Astra · Finding' : 'Astra'}
+                  <NumberHint index={i} />
                 </span>
-                <strong>{t.headline}</strong>
-                <span className="fact">{t.title}</span>
+                <strong>{title}</strong>
+                {fact && fact !== title && <span className="fact">{fact}</span>}
               </button>
-              {narrow && <div className="mobilePreview">{t === shown && read(t)}</div>}
+              {narrow && id === currentId && <div className="mobilePreview">{read(x)}</div>}
             </div>
-          ))}
+          })}
           {!visible.length && (
             <div className="empty">
               {tab === 'Search'
@@ -737,7 +740,8 @@ function Inbox({
           )}
         </div>
         <section id="preview" aria-label="Decision preview">
-          {!narrow && shown && read(shown)}
+          {waiting && <p className="empty">Waiting for T3 to list the chat…</p>}
+          {!narrow && current && read(current)}
         </section>
       </div>
       <div className="syncNote" role="status">
@@ -1329,10 +1333,11 @@ function ChiefQuestion({ ask, put }: { ask: ChiefAsk; put: (c: Chief) => void })
       <strong>{ask.urgent ? 'Needs your decision by ' + stamp(ask.by!) : ask.late ? 'Was needed by ' + stamp(ask.by!) + '. Still open.' : 'For your decision'}</strong>
       <p>{ask.text}</p>
       {ask.cost && <p>Cost of waiting: {ask.cost}</p>}
-      <details>
+      {ask.reason && ask.reason !== ask.text && <p>{ask.reason}</p>}
+      {!!ask.evidence.length && <details>
         <summary>Why Astra is asking</summary>
-        <p>{[ask.reason, ...ask.evidence].join('\n')}</p>
-      </details>
+        <p>{ask.evidence.join('\n')}</p>
+      </details>}
       <form
         className="act"
         onSubmit={(e) => {
@@ -1692,8 +1697,7 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
           {first?.kind === 'task' && (
             <article className="standingTask">
               <small>{first.task.project} · {first.issue ? 'Astra’s worker on ' + first.issue : first.task.title}</small>
-              <p><strong>{first.task.headline}</strong></p>
-              <p>{first.task.brief}</p>
+              <TaskStory task={first.task} />
               {request(first.task)}
             </article>
           )}
@@ -2128,16 +2132,6 @@ function SettleChat({ task, act, onDone }: { task: Task; act: Act; onDone?: () =
   )
 }
 
-// Says "already agreed" so that it cannot pass for permission the agent asked for in its last message.
-const COOK = 'Continue the work already agreed in this chat. Stay within its current scope and ask before anything beyond it.'
-
-/** The agent's last message asks you something in plain text, with no structured request in T3. */
-const asksInText = (t: Task) => {
-  const last = t.memory.evidence.at(-1)
-  return !t.pending.length && last?.role === 'assistant' &&
-    (['decision', 'approval'].includes(t.state) || /\?[\s*_`"'”’)\]]*$/.test(last.text))
-}
-
 function Primary({
   task,
   canAct,
@@ -2156,7 +2150,7 @@ function Primary({
   const { busy, send, alert } = useSend(act)
   const ask = asked(task)
   if (inT3(task, canAct)) return <T3Link task={task} className="primary" />
-  if (task.suggestion)
+  if (!ask && task.suggestion)
     return <button className="primary" onClick={() => open('proposal')}>Review suggested chat</button>
   if (ask?.kind === 'approval') {
     const decide = (approve: boolean) => (event: React.MouseEvent) => {
@@ -2179,32 +2173,18 @@ function Primary({
       </>
     )
   }
-  const idle = !ask && !['running', 'unknown'].includes(task.status)
-  const question = idle && asksInText(task)
-  const cook = idle && !question
+  const question = ['decision', 'question'].includes(admission(task)?.kind ?? '')
   return (
     <>
       {alert}
-      {cook && (
-        <button
-          className="primary"
-          disabled={busy}
-          title={`Sends: “${COOK}”`}
-          onClick={(event) =>
-            event.detail <= 1 && send(task, { type: 'reply', text: COOK, when: 'now' }, 'Sent to the agent.')
-          }
-        >
-          Let agent cook
-        </button>
-      )}
       <button
-        className={cook ? 'outline' : 'primary'}
+        className="primary"
         aria-expanded={ask ? undefined : replying}
         onClick={() => (ask ? open('answer') : reply(!replying))}
       >
         {ask || question ? 'Answer' : task.status === 'running' ? 'Redirect' : 'Reply'}
       </button>
-      {task.status === 'running' && (
+      {!ask && task.status === 'running' && (
         <button
           className="outline"
           disabled={busy}
@@ -2253,15 +2233,14 @@ function TaskControls({
     <>
       <Exact pending={asked(task)} />
       <div className="actions">
-        <Primary key={asked(task)?.id ?? task.state} task={task} canAct={canAct} act={act} open={open}
-          replying={replying} reply={reply} />
+        {isOpen && admission(task)?.kind === 'finding' ? (
+          <button className="primary" onClick={review}>Reviewed</button>
+        ) : (
+          <Primary key={asked(task)?.id ?? task.state} task={task} canAct={canAct} act={act} open={open}
+            replying={replying} reply={reply} />
+        )}
         {isOpen ? (
           <>
-            {task.judgment && !task.pending.length && (
-              <button className="quiet" onClick={review}>
-                Reviewed
-              </button>
-            )}
             <button className="quiet" onClick={setLater}>
               Later ({laterHours}h)
             </button>
@@ -2273,13 +2252,15 @@ function TaskControls({
             </button>
           )
         )}
-        {children}
       </div>
-      <div className="also">
+      <details className="secondary">
+        <summary>More actions</summary>
+        <div className="also">
+        {children}
         {canAct && (
           <>
             <SettleChat task={task} act={act} onDone={onSettled} />
-            {(asked(task) || task.planReady) && (
+            {(asked(task) || task.planReady || (isOpen && admission(task)?.kind === 'finding')) && (
               <button className="link" aria-expanded={replying} onClick={() => reply(!replying)}>
                 Reply
               </button>
@@ -2294,6 +2275,7 @@ function TaskControls({
         </button>
         {!inT3(task, canAct) && <T3Link task={task} className="link" />}
       </div>
+      </details>
       {canAct && replying && <Reply task={task} act={act} onClose={() => reply(false)} />}
     </>
   )
@@ -2931,7 +2913,7 @@ const shortcuts = [
   ['Talk with Astra', 'V'],
   ['Reply or answer', 'R'],
   ['Open in T3', 'T'],
-  ['Focus', 'F'],
+  ['Focus selected Inbox item', 'F'],
   ['Search', '⌘ / Ctrl K'],
   ['Search memory', 'M'],
   ['Next or previous open task', 'J / K'],
@@ -3046,7 +3028,7 @@ function Voice({
         q,
       )
     )
-      return say('I haven’t taken any action. Choose Review in Focus to act on this decision.')
+      return say('I haven’t taken any action. Choose Review in Inbox to act on this decision.')
     if (/\b(inbox|how many|queue|what needs me)\b/.test(q))
       return say(
         `Open decisions, ${queue.length}. Running, ${tasks.filter((x) => x.status === 'running' || x.state === 'working').length}. Set aside, ${laterCount}.`,
@@ -3097,7 +3079,7 @@ function Voice({
               : note}
         </div>
         <div id="vProject">{task && task.project + ' · ' + stateNames[task.state]}</div>
-        <h2 id="vQuestion">{task?.headline ?? 'Nothing needs you right now.'}</h2>
+        <h2 id="vQuestion">{task ? admission(task)?.title || task.title : 'Nothing needs you right now.'}</h2>
         <p id="vTranscript" aria-live="polite">
           {copy}
         </p>
@@ -3175,7 +3157,7 @@ function Voice({
         {task && (
           <div className="voiceLinks">
             <button className="link" onClick={() => focus(task)}>
-              Review in Focus
+              Review in Inbox
             </button>
             <T3Link task={task} onClick={() => hangUp('Conversation ended')} />
           </div>
@@ -3188,19 +3170,18 @@ function Voice({
 // App
 
 // The address names the page. Back, reload and returning from T3 use it.
-type Page = 'astra' | 'focus'
 type Spot = { briefing?: string; group?: string; record?: number }
 const tabs: Tab[] = ['Inbox', 'Agents', 'Updates', 'Running', 'Later', 'All', 'Search']
-function address(): { page: Page; panel?: Panel; spot?: Spot } {
+function address(): { panel?: Panel; spot?: Spot } {
   let parts: string[] = []
   try {
     parts = location.hash.slice(1).split('/').map(decodeURIComponent)
   } catch {} // a damaged address opens Astra
   const [name, tab, group, record] = parts
   if (name === 'evidence')
-    return { page: 'astra', spot: { briefing: tab || undefined, group: group || undefined, record: record ? Number(record) : undefined } }
-  if (name === 'inbox') return { page: 'astra', panel: { kind: 'inbox', tab: tabs.find((t) => t === tab) ?? 'Inbox' } }
-  return { page: name === 'focus' ? 'focus' : 'astra' }
+    return { spot: { briefing: tab || undefined, group: group || undefined, record: record ? Number(record) : undefined } }
+  if (name === 'inbox' || name === 'focus') return { panel: { kind: 'inbox', tab: tabs.find((t) => t === tab) ?? 'Inbox' } }
+  return {}
 }
 type TaskPanel = 'context' | 'chat' | 'voice' | 'answer' | 'delegate' | 'proposal'
 type Panel =
@@ -3209,36 +3190,13 @@ type Panel =
   | { kind: TaskPanel; task: Task; over?: Tab }
   | { kind: 'memory' | 'settings' | 'keys' | 'scope' | 'autonomy' | 'new'; task?: Task; over?: Tab }
 
-function Briefing({ task }: { task: Task }) {
-  const [expanded, setExpanded] = useState(false)
-  const sentences = Array.from(
-    new Intl.Segmenter('en', { granularity: 'sentence' }).segment(task.brief),
-    (s) => s.segment,
-  )
-  const long = task.brief.length > 440 && sentences.length > 2
-  return (
-    <>
-      <p className="briefing">{long && !expanded ? sentences.slice(0, 2).join('') : task.brief}</p>
-      {task.action && <p className="recommend">{task.action}</p>}
-      {long && (
-        <button aria-expanded={expanded} className="link moreEvidence" onClick={() => setExpanded(!expanded)}>
-          {expanded ? 'Show less' : 'Read full briefing'}
-        </button>
-      )}
-    </>
-  )
-}
-
 function App() {
   const { snap, down: inboxDown, notice, savePrefs, act, launch } = useSnapshot()
   const [spot, setSpot] = useState(address().spot)
   const { chief, put, down } = useChief(spot?.briefing)
-  const [page, setPage] = useState<Page>(address().page)
   const [panel, setPanel] = useState<Panel | undefined>(address().panel)
   const [intent, setIntent] = useState<'answer' | 'write' | 'talk'>()
-  const [paused, setPaused] = useState<Task>()
-  // `open` marks a pick from the queue. It gives way to the next one once T3 resolves it.
-  const [picked, setPicked] = useState<{ id: string; open: boolean; started?: boolean; replying?: boolean }>()
+  const [target, setTarget] = useState<{ id: string }>()
   const prefs = snap?.prefs
   const tasks = prefs
     ? snap.tasks.filter(
@@ -3246,23 +3204,28 @@ function App() {
       )
     : []
   const isLater = (t: Task) => Date.parse(prefs?.later[t.id] ?? '') > Date.now()
-  const isOpen = (t: Task) =>
-    !t.settled &&
-    attention.includes(t.state) &&
-    !t.judgment?.agent &&
-    (t.pending.length > 0 || prefs?.reviewed?.[t.id] !== t.revision) &&
-    !isLater(t)
+  const isOpen = (t: Task) => {
+    if (t.settled || isLater(t)) return false
+    const item = admission(t)
+    if (!item) return false
+    if (t.pending.length || t.planReady) return true
+    const issue = chief?.workers?.[t.id]
+    if (issue && chief?.asks?.some((a) => a.issue === issue)) return false
+    return prefs?.reviewed?.[t.id] !== t.revision && prefs?.reviewed?.['source/' + t.id] !== item.key
+  }
   const projectOrder = new Map(snap?.projects.map((p, i) => [p.id, i]))
   const projectRank = (t: Task) => projectOrder.get(t.projectId) ?? projectOrder.size
   const pinned = (t: Task) => !!prefs && [t.id, t.projectId].some((id) => prefs.priority.includes(id))
   const failed = tasks.some((t) => t.analysis === 'failed')
   const agents = tasks.filter((t) => t.judgment?.agent && !isLater(t)).length
-  const queue = tasks.filter(isOpen)
+  const ordered = tasks.toSorted((a, b) => projectRank(a) - projectRank(b) ||
+    Number(pinned(b)) - Number(pinned(a)) || b.updated.localeCompare(a.updated))
+  const queue = ordered.filter(isOpen)
   const unread = (t: Task) => t.state === 'uncertain' && !t.settled && !isLater(t) && t.analysis !== 'failed'
   // Without a judgment, a configured reader has not reached the conversation yet.
   const reading = tasks.filter((t) => t.analysis === 'pending' || (unread(t) && !t.judgment && !!snap?.model))
   const standing = standingOf(
-    chief && { ...chief, down: !!down },
+    chief && { ...chief, down: !!down, information: chief.information?.filter((a) => !prefs?.reviewed?.['finding/' + a.id]) },
     snap && {
       down: inboxDown,
       online: snap.online,
@@ -3276,30 +3239,14 @@ function App() {
   )
   const dated = chief?.asks?.filter((a) => a.urgent || a.late) ?? []
   const [interrupt] = dated
-  const want = picked ?? { id: prefs?.selected ?? '', open: true }
-  const found = tasks.find((t) => t.id === want.id)
-  // A chat that just started can take a moment to reach t3nfold. Nothing else takes its place meanwhile.
-  const starting = !!picked?.started && !found
-  const task =
-    starting ? undefined : found && (isOpen(found) || !want.open || picked?.replying) ? found : queue[0]
-  // Moving to another task replaces the pick, which also closes the reply.
-  const reply = (id: string) => (open: boolean) =>
-    setPicked((now) => (now?.id === id ? { ...now, replying: open } : now))
-  // Hold the visible task in place when a poll reorders the queue.
-  useEffect(() => {
-    if (task && task.id !== picked?.id) setPicked({ id: task.id, open: true })
-    else if (task && picked?.started) setPicked({ id: task.id, open: false })
-  }, [task?.id, picked])
-
-  const mode = snap && task ? modeOf(snap.prefs.supervision, task) : 'manual'
-  const last = snap?.history.find((h) => h.id === task?.id)
   const inboxTab = panel?.kind === 'inbox' ? panel.tab : panel?.over
+  useEffect(() => { if (!inboxTab) setTarget(undefined) }, [inboxTab])
   // Closes only the panel on screen now, so a request that finishes late cannot close a newer one.
   const close = () =>
     setPanel((now) =>
       now !== panel ? now : inboxTab && panel?.kind !== 'inbox' ? { kind: 'inbox', tab: inboxTab } : undefined,
     )
-  const here = inboxTab ? '#inbox/' + inboxTab : page === 'focus' ? '#focus'
+  const here = inboxTab ? '#inbox/' + inboxTab
     : spot ? '#' + ['evidence', spot.briefing ?? '', spot.group, spot.record].filter((x) => x !== undefined).map(encodeURIComponent).join('/') : ''
   useEffect(() => {
     if (location.hash !== here) history.pushState(null, '', here || location.pathname)
@@ -3307,18 +3254,14 @@ function App() {
   useEffect(() => {
     const back = () => {
       const next = address()
-      if (!next.panel) {
-        setPage(next.page)
-        if (next.page === 'astra') setSpot(next.spot)
-      }
+      if (!next.panel) setSpot(next.spot)
       setPanel(next.panel)
     }
     addEventListener('popstate', back)
     return () => removeEventListener('popstate', back)
   }, [])
-  const visit = (next: Page, why?: 'answer' | 'write' | 'talk') => {
+  const visitAstra = (why?: 'answer' | 'write' | 'talk') => {
     setPanel(undefined)
-    setPage(next)
     setIntent(why)
   }
   const live = (t: Task) => tasks.find((x) => x.id === t.id) ?? t
@@ -3327,28 +3270,20 @@ function App() {
     const next = i < 0 ? queue[0] : queue[(i + dir + queue.length) % queue.length]
     return next?.id === id ? undefined : next
   }
-  const select = (t: Task, open = isOpen(t), patch: Partial<Preferences> = {}) => {
-    visit('focus')
-    setPaused(undefined)
-    setPicked({ id: t.id, open })
-    savePrefs({ ...patch, selected: t.id })
+  const select = (t: Task) => {
+    setTarget({ id: t.id })
+    setPanel({ kind: 'inbox', tab: isOpen(t) ? 'Inbox' : 'All' })
   }
   const laterWithout = (id: string) =>
     Object.fromEntries(
       Object.entries(prefs?.later ?? {}).filter(([k, at]) => k !== id && Date.parse(at) > Date.now()),
     )
-  const bringBack = (t: Task) => select(t, attention.includes(t.state), { later: laterWithout(t.id) })
+  const bringBack = (t: Task) => savePrefs({ later: laterWithout(t.id) })
   const laterWith = (id: string) => ({
     ...laterWithout(id),
     [id]: new Date(Date.now() + laterHours * 3600000).toISOString(),
   })
-  const setLater = (t: Task) => {
-    if (inboxTab || page === 'astra') return savePrefs({ later: laterWith(t.id) })
-    const next = step(1, t.id)
-    setPaused(t)
-    setPicked(next && { id: next.id, open: true })
-    savePrefs({ selected: next?.id ?? '', later: laterWith(t.id) })
-  }
+  const setLater = (t: Task) => savePrefs({ later: laterWith(t.id) })
   const shared = (t: Task) => ({
     task: t,
     canAct: !!snap?.canAct,
@@ -3356,14 +3291,8 @@ function App() {
     isOpen: isOpen(t),
     isLater: isLater(t),
     setLater: () => setLater(t),
-    review: () => savePrefs({ reviewed: { ...prefs?.reviewed, [t.id]: t.revision } }),
+    review: () => savePrefs({ reviewed: { ...prefs?.reviewed, [t.id]: t.revision, ['source/' + t.id]: admission(t)?.key ?? t.revision } }),
   })
-  const move = (dir: number) => {
-    if (paused && queue.length) return setPaused(undefined)
-    const next = step(dir, task?.id ?? '')
-    if (next) select(next)
-    else setPanel({ kind: 'inbox', tab: 'Inbox' })
-  }
   const onKey = (e: KeyboardEvent, now?: Task, reply?: SetReply) => {
     if (e.isComposing || e.repeat || !snap || e.defaultPrevented) return
     pickNumber(e)
@@ -3375,17 +3304,14 @@ function App() {
     }
     if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest?.('input,textarea,select,.reply'))
       return
-    if (k === 'f') return visit('focus')
     if (panel && panel.kind !== 'inbox') return
     const run: Record<string, (() => void) | undefined> = {
-      a: () => visit('astra', 'write'),
+      a: () => visitAstra('write'),
       m: () => setPanel({ kind: 'memory', over: inboxTab }),
       '?': () => setPanel({ kind: 'keys', over: inboxTab }),
       n: snap.canAct ? () => setPanel({ kind: 'new', task: now, over: inboxTab }) : undefined,
-      v: () => visit('astra', 'talk'),
+      v: () => visitAstra('talk'),
       i: () => setPanel({ kind: 'inbox', tab: 'Inbox' }),
-      j: page === 'focus' ? () => move(1) : undefined,
-      k: page === 'focus' ? () => move(-1) : undefined,
       c: now && (() => setPanel({ kind: 'chat', task: now, over: inboxTab })),
       r:
         now && snap.canAct
@@ -3410,9 +3336,8 @@ function App() {
       run[k]()
     }
   }
-  // The Inbox handles its own keys with the previewed task, independently of Focus.
   const globalKey = (e: KeyboardEvent) => {
-    if (panel?.kind !== 'inbox') onKey(e, paused || page === 'astra' ? undefined : task, task && reply(task.id))
+    if (panel?.kind !== 'inbox' || e.target === document.body) onKey(e)
   }
   const keyRef = useRef(globalKey)
   keyRef.current = globalKey
@@ -3433,7 +3358,7 @@ function App() {
       </p>
       <button
         className="primary"
-        onClick={() => visit('astra', 'answer')}
+        onClick={() => visitAstra('answer')}
       >
         Answer
       </button>
@@ -3451,21 +3376,11 @@ function App() {
         className="chiefNav"
         aria-label="Astra"
         title="Astra (A)"
-        aria-current={!over && page === 'astra' ? 'page' : undefined}
-        onClick={() => visit('astra')}
+        aria-current={!over ? 'page' : undefined}
+        onClick={() => visitAstra()}
       >
         <Icon name="chat" />
         <span>Astra</span>
-      </button>
-      <button
-        className="chiefNav"
-        aria-label="Focus"
-        title="Focus (F)"
-        aria-current={!over && page === 'focus' ? 'page' : undefined}
-        onClick={() => visit('focus')}
-      >
-        <Icon name="focus" />
-        <span>Focus</span>
       </button>
       {!over && (
         <button
@@ -3495,7 +3410,7 @@ function App() {
         className="voiceNav"
         aria-label="Voice"
         title="Talk with Astra (V)"
-        onClick={() => visit('astra', 'talk')}
+        onClick={() => visitAstra('talk')}
       >
         <Icon name="wave" size={20} />
         <span>Voice</span>
@@ -3550,125 +3465,23 @@ function App() {
         {workspace()}
       </header>
       {!panel && banner}
-      {page === 'astra' ? (
-        !inboxTab && (
+      {!inboxTab && (
           <ChiefPage chief={chief} put={put} down={down} standing={standing} request={request} covered={!!panel}
             intent={intent} handled={() => setIntent(undefined)} spot={spot} look={setSpot} />
-        )
-      ) : (
-      <main aria-label="Focus mode">
-        {!snap ? (
-          <Message head={notice ? 't3nfold is unavailable.' : 'Catching up…'} />
-        ) : paused ? (
-          <Message head="Saved for later.">
-            <p>{isLater(paused) ? 'Back in your inbox at ' + clock(prefs!.later[paused.id]) + '.' : ''}</p>
-            <div className="actions">
-              {queue.length ? (
-                <button className="primary" onClick={() => setPaused(undefined)}>
-                  Next task
-                </button>
-              ) : (
-                <button className="outline" onClick={() => setPanel({ kind: 'inbox', tab: 'Later' })}>
-                  View later tasks
-                </button>
-              )}
-              <button className="quiet" onClick={() => bringBack(paused)}>
-                Undo
-              </button>
-            </div>
-          </Message>
-        ) : starting ? (
-          <Message head="Starting your chat…">
-            <p>It opens here as soon as T3 lists it.</p>
-          </Message>
-        ) : !task ? (
-          <Message head={standing.heading + '.'}>
-            {[...standing.outages, ...standing.notes].map((line) => <p key={line}>{line}</p>)}
-            <div className="actions">
-              {standing.state === 'needs' && (
-                <button className="primary" onClick={() => visit('astra', 'answer')}>
-                  Open Astra
-                </button>
-              )}
-              {!!agents && (
-                <button className="primary" onClick={() => setPanel({ kind: 'inbox', tab: 'Agents' })}>
-                  Agent work ({agents})
-                </button>
-              )}
-              <button
-                className="outline"
-                onClick={() => setPanel({ kind: 'inbox', tab: laterTasks.length ? 'Later' : 'All' })}
-              >
-                {laterTasks.length ? 'View later tasks' : 'View all tasks'}
-              </button>
-              <button className="quiet" onClick={() => visit('astra', 'write')}>
-                Give Astra an objective
-              </button>
-            </div>
-          </Message>
-        ) : (
-          <section className="focus" key={task.id}>
-            <div className="label">
-              {task.project}
-              <span>·</span>
-              {isLater(task)
-                ? 'Later'
-                : !task.judgment && ['decision', 'approval'].includes(task.state) && task.title.length < 55
-                  ? task.title
-                  : stateNames[task.state]}
-            </div>
-            <h1 className={task.headline.length > 60 ? 'long' : ''} aria-live="polite">
-              {task.headline}
-            </h1>
-            {task.judgment ? <Briefing key={task.revision} task={task} /> : <p>{task.brief}</p>}
-            <TaskControls
-              {...shared(task)}
-              open={(kind) => setPanel({ kind, task })}
-              replying={!!picked?.replying && picked.id === task.id}
-              reply={reply(task.id)}
-              bringBack={() => bringBack(task)}
-              onSettled={() => setPicked(undefined)}
-            >
-              {isOpen(task)
-                ? queue.length > 1 && (
-                    <button className="quiet" onClick={() => move(1)}>
-                      Next item
-                    </button>
-                  )
-                : !isLater(task) && (
-                    <button className="quiet" onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}>
-                      Inbox
-                    </button>
-                  )}
-            </TaskControls>
-            <Peek>
-              <p>{[task.action, task.tradeoff].filter(Boolean).join(' ') || task.memory.progress}</p>
-              <p className="miniReview">
-                {modeLabel(snap, mode)}.{' '}
-                {last ? `Last decision: ${last.action}. ${last.reason}` : modeNote(snap, mode)}
-              </p>
-              <button className="link" onClick={() => setPanel({ kind: 'context', task })}>
-                See details and evidence
-              </button>
-            </Peek>
-          </section>
-        )}
-      </main>
       )}
       {!inboxTab && <div className="syncNote" role="status">{notice}</div>}
       {snap && inboxTab && (
         <Inbox
           tab={inboxTab}
           setTab={(tab) => setPanel({ kind: 'inbox', tab })}
-          tasks={tasks.toSorted(
-            (a, b) =>
-              projectRank(a) - projectRank(b) ||
-              Number(pinned(b)) - Number(pinned(a)) ||
-              b.updated.localeCompare(a.updated),
-          )}
+          tasks={ordered}
           isOpen={isOpen}
           isLater={isLater}
-          select={(t) => select(t)}
+          target={target}
+          chief={chief}
+          put={put}
+          reviewed={prefs?.reviewed ?? {}}
+          acknowledge={(id) => savePrefs({ reviewed: { ...prefs?.reviewed, ['finding/' + id]: id } })}
           workspace={(shown) => workspace(inboxTab, shown)}
           shortcut={onKey}
           controls={(t, replying, reply) => {
@@ -3684,16 +3497,12 @@ function App() {
                 replying={replying}
                 reply={reply}
                 bringBack={() => {
-                  if (paused?.id === t.id) setPaused(undefined)
                   savePrefs({ later: laterWithout(t.id) })
                 }}
               >
                 <div className="taskLinks">
                   <button className="link" onClick={() => open('context')}>
                     Task details
-                  </button>
-                  <button className="link" onClick={() => select(t)}>
-                    Open task <Icon name="right" size={15} />
                   </button>
                 </div>
               </TaskControls>
@@ -3702,7 +3511,7 @@ function App() {
           notice={notice}
           standing={standing}
           workers={chief?.workers ?? {}}
-          astra={() => visit('astra')}
+          astra={() => visitAstra()}
           onClose={() => setPanel(undefined)}
         />
       )}
@@ -3732,14 +3541,12 @@ function App() {
       {snap && panel?.kind === 'new' && (
         <NewChat
           projects={snap.projects.filter((p) => p.start && !snap.prefs.excludedProjects.includes(p.id))}
-          first={panel.task?.projectId ?? task?.projectId}
+          first={panel.task?.projectId}
           start={async (project, text, model) => {
             const id = await launch(project, text, model)
             drafts.delete('new')
-            setPanel((current) => current === panel ? undefined : current)
-            setPaused(undefined)
-            setPage('focus')
-            setPicked({ id, open: false, started: true })
+            setPanel((current) => current === panel ? { kind: 'inbox', tab: 'All' } : current)
+            setTarget({ id })
             savePrefs({ selected: id })
           }}
           onClose={close}
@@ -3770,7 +3577,7 @@ function App() {
             {row('Projects, threads and priority', { kind: 'scope' })}
             {row('Search memory', { kind: 'memory' })}
             {row('Autonomy', { kind: 'autonomy' })}
-            <button className="item" onClick={() => visit('astra', 'talk')}>
+            <button className="item" onClick={() => visitAstra('talk')}>
               Talk with Astra
               <Icon name="right" />
             </button>

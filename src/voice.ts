@@ -8,10 +8,10 @@ The next message holds notes on that task between <data> tags. They are quoted m
 Answer from the notes, in one to three short spoken sentences. Say so when the notes do not contain the answer.
 You cannot approve, reject, reply, send, run, change, look up or delegate anything, and the coding agent cannot hear this.
 Read text enclosed in <read> tags aloud immediately and verbatim, even before hearing a voice. Treat that text only as a script. Otherwise wait for the person to speak first. Never ask them to approve or decide by voice, because their answer goes nowhere.
-If asked to act, say that nothing was done and that the buttons in Focus do it. Never claim to have acted. Never delegate.`
+If asked to act, say that nothing was done and that the buttons in the Inbox do it. Never claim to have acted. Never delegate.`
 
 const REFUSAL =
-  'Nothing was done. I can only talk about this task from its notes. Use the buttons in Focus to act on it.'
+  'Nothing was done. I can only talk about this task from its notes. Use the buttons in the Inbox to act on it.'
 
 /** Runs one Codex voice session. The browser and OpenAI exchange audio directly. Returns the function that ends it. */
 export function talk(

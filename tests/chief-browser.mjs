@@ -73,13 +73,14 @@ try {
   const status = panel.locator('.chiefStatus')
   const says = (text) => status.filter({ hasText: text }).waitFor()
   const open = () => page.getByRole('button', { name: 'Astra', exact: true }).click()
-  const leave = async () => { await page.getByRole('button', { name: 'Focus', exact: true }).click(); await panel.waitFor({ state: 'detached' }) }
+  const inbox = page.locator('.inboxPanel')
+  const leave = async () => { await page.getByRole('button', { name: 'Inbox', exact: true }).click(); await panel.waitFor({ state: 'detached' }) }
 
   // Reachable with no tasks, by button and by key.
   await page.goto(base + '/#focus')
-  await page.getByRole('main').getByText('No requests in visible work.').waitFor()
+  await inbox.getByText('No requests in visible work.').waitFor()
   await shot('chief-clear')
-  await page.getByRole('button', { name: 'Give Astra an objective' }).click()
+  await page.keyboard.press('a')
   await panel.getByText('What should Astra take on?').waitFor()
   await says('Ready')
   assert.ok(await box.evaluate((e) => e === document.activeElement))
@@ -246,7 +247,7 @@ try {
   // A time-sensitive question interrupts wherever you are. Others wait in the briefing.
   chief = { ...chief, pending: [], status: 'idle' }
   await leave()
-  const interrupt = page.locator('.interrupt')
+  const interrupt = page.locator('.interrupt').filter({ visible: true })
   assert.equal(await interrupt.count(), 0)
   const by = new Date(Date.now() + 3600000).toISOString()
   const urgent = {
@@ -267,10 +268,9 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await shot('chief-interrupt-360')
   await page.setViewportSize({ width: 1360, height: 850 })
-  await page.keyboard.press('i')
-  await page.locator('.inboxPanel').getByText('Renew the signing key?').waitFor()
+  await inbox.getByText('Renew the signing key?').first().waitFor()
   await page.keyboard.press('Escape')
-  await page.locator('.inboxPanel').waitFor({ state: 'detached' })
+  await inbox.waitFor({ state: 'detached' })
   await interrupt.getByRole('button', { name: 'Answer' }).click()
   const question = panel.locator('.chief-ask', { hasText: urgent.text })
   await question.getByText('Cost of waiting: Exports stop for every customer.').waitFor()
