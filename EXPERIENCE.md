@@ -20,7 +20,7 @@ These are for `4d8d8b1`. Without Talk the composer still leaves the screen (913 
 Three other faults found while reading the code:
 
 1. A question whose deadline passes stops being urgent and drops into the closed **Questions and decisions** list. It becomes harder to see just as it becomes late.
-2. A worker waiting for a permission in T3 appears only in a captured briefing. The live page could look quiet while it waits.
+2. A worker waiting for a permission in T3 appears in the Inbox and in a captured briefing, but not in Astra's live view. A quiet message built from that view alone could be false.
 3. "10 sources" counts reviewed background with new records. The historical counts on the page include background too, but those sent to Astra do not.
 
 ## Page
@@ -53,7 +53,7 @@ The return card holds one of three states, never a list:
 
 Order: question before its deadline, question past its deadline ("Needed by 3:00 PM. Still open."), Astra waiting in T3, a worker waiting in T3, other questions. Items for information never displace Quiet. They stay under **Decisions** with a count.
 
-Quiet claims only what was checked: no open question or request. It does not say that work is healthy or verified. If the latest briefing has unconfirmed or failed objectives, the card adds one line, such as "3 objectives were not verified at capture." If other T3 conversations wait in the Inbox, it adds "2 other conversations wait in Inbox." Partial coverage always shows.
+Quiet claims only what was checked: no open question or request. It does not say that work is healthy or verified. If the latest briefing has unconfirmed or failed objectives, the card adds one line, such as "3 objectives were not verified at capture." If other T3 conversations wait in the Inbox, it adds "2 other conversations wait in Inbox." A worker already on the card is not counted again. Partial coverage always shows.
 
 Urgent questions keep the existing banner on Tasks and Inbox. It is hidden here, where the card already shows the question.
 
