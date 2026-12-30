@@ -2076,6 +2076,13 @@ function SettleChat({ task, act, onDone }: { task: Task; act: Act; onDone?: () =
 // Says "already agreed" so that it cannot pass for permission the agent asked for in its last message.
 const COOK = 'Continue the work already agreed in this chat. Stay within its current scope and ask before anything beyond it.'
 
+/** The agent's last message asks you something in plain text, with no structured request in T3. */
+const asksInText = (t: Task) => {
+  const last = t.memory.evidence.at(-1)
+  return !t.pending.length && last?.role === 'assistant' &&
+    (['decision', 'approval'].includes(t.state) || /\?[\s*_`"'”’)\]]*$/.test(last.text))
+}
+
 function Primary({
   task,
   canAct,
@@ -2118,10 +2125,12 @@ function Primary({
     )
   }
   const idle = !ask && !['running', 'unknown'].includes(task.status)
+  const question = idle && asksInText(task)
+  const cook = idle && !question
   return (
     <>
       {alert}
-      {idle && (
+      {cook && (
         <button
           className="primary"
           disabled={busy}
@@ -2134,11 +2143,11 @@ function Primary({
         </button>
       )}
       <button
-        className={idle ? 'outline' : 'primary'}
+        className={cook ? 'outline' : 'primary'}
         aria-expanded={ask ? undefined : replying}
         onClick={() => (ask ? open('answer') : reply(!replying))}
       >
-        {ask ? 'Answer' : task.status === 'running' ? 'Redirect' : 'Reply'}
+        {ask || question ? 'Answer' : task.status === 'running' ? 'Redirect' : 'Reply'}
       </button>
       {task.status === 'running' && (
         <button
