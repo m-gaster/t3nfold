@@ -73,31 +73,6 @@ An independent run first failed when the script read SQLite while the service he
 - Whether live Astra treats agent evidence correctly. The guide tells it how, and the service refuses citations, but a model could still act on a claim within work it may already do.
 - Which `createdBy` value the installed T3 gives to messages from its own agent tools. The rows use the two values that the code distinguishes.
 
-## Merging with speech (`e8b6a44`, integrated in `chief/runtime`)
+## Integration with speech
 
-Tried once in a temporary clone of `19e0c5a` against `chief/runtime` at `351c897`. The clone is gone and later commits here were not merged that way, so treat this as a guide and test the real merge. Four files conflicted, and each needs both sides:
-
-1. `src/store.ts`, `sender()`: keep the speech version and add `if (this.get('agent/' + message, '')) return 'Agent evidence'` as its first line.
-2. `src/chief.ts`: import both `names` and `reserved`. In `view()`, keep the `spoken` line, then the two `agent/` lines. In `read`, check `Agent evidence`, then `Spoken message`, then `automatic/`.
-3. `src/types.ts`: keep both `from?: 'agent'` and `spoken?: boolean`.
-4. `web/main.tsx`, `ChiefEntry`: read both fields and keep both labels.
-
-`agent()` does not write `chief/spoken-last` or `cancelled/…`. Keep it that way. Add this test:
-
-```ts
-test('agent evidence clears neither the limits after speech nor a spoken cancellation', async (t) => {
-  const f = await governed(t)
-  const prefs = f.chief.store.prefs()
-  f.chief.store.set('prefs', { ...prefs, supervision: { ...prefs.supervision, instructions: 'Work on exports' } })
-  const said = randomUUID()
-  await f.chief.spoken('Cancel the export change please.', said)
-  await f.call('cancel', { ref: said })
-  await f.chief.agent('Please carry on with the export.', randomUUID())
-  await assert.rejects(f.call('create', { title: 'Archive', acceptance: 'x', next: 'x', owner: ['global'] }), /last spoke/)
-  await assert.rejects(f.edit(), /cancelled/)
-  await assert.rejects(f.chief.agent('x', said), /already used/)
-  await assert.rejects(f.chief.spoken('x', f.chief.memory.recent([project], 1, 'agent message')[0].ref!), /already used/)
-})
-```
-
-The test suite, with that test, was reported passing in the clone. No log or merged commit is kept, so nothing in this repository supports that. Speech in a browser was not tested there.
+Commit 41c1fed combines declared agent evidence with speech. Each sender keeps a distinct label in memory, the conversation and the command that reopens a thread. Running this study on the integrated build produced a byte-for-byte match for the recorded after result. The test “agent evidence clears neither the limits after speech nor a spoken cancellation” in [chief.test.ts](../tests/chief.test.ts) exercises both protections and rejects reuse of message identifiers across senders.

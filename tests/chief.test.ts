@@ -2472,3 +2472,17 @@ test('a large briefing counts only the distinct index entries sent, without mark
   assert.equal(chief.view().briefing!.indexed, count)
   assert.equal(chief.view().briefing!.evidence.some((s) => s.reviewed), false)
 })
+
+test('agent evidence clears neither the limits after speech nor a spoken cancellation', async (t) => {
+  const f = await governed(t)
+  const prefs = f.chief.store.prefs()
+  f.chief.store.set('prefs', { ...prefs, supervision: { ...prefs.supervision, instructions: 'Work on exports' } })
+  const said = randomUUID()
+  await f.chief.spoken('Cancel the export change please.', said)
+  await f.call('cancel', { ref: said })
+  await f.chief.agent('Please carry on with the export.', randomUUID())
+  await assert.rejects(f.call('create', { title: 'Archive', acceptance: 'x', next: 'x', owner: ['global'] }), /last spoke/)
+  await assert.rejects(f.edit(), /cancelled/)
+  await assert.rejects(f.chief.agent('x', said), /already used/)
+  await assert.rejects(f.chief.spoken('x', f.chief.memory.recent([project], 1, 'agent message')[0].ref!), /already used/)
+})
