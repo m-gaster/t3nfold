@@ -353,6 +353,7 @@ export class ChiefBriefings {
       return { kind: 'direction', label: 'Owner instruction' }
     if (row.kind === 'commitment' && row.key === 'commit/' + row.issue)
       return { kind: 'objective', label: 'Recorded objective' }
+    if (row.kind === 'experiment') return { kind: 'note', label: 'Experiment setup' }
     if (['assignment', 'redirect', 'follow'].includes(row.kind))
       return { kind: 'direction', label: 'Recorded work direction' }
     return { kind: 'note', label: 'Recorded note' }

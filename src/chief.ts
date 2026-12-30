@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
 import { ChiefBriefings, type VerificationAtCapture } from './chief-briefing.js'
 import { briefingOverview, briefingPrompt } from './chief-briefing-synthesis.js'
-import { Authority, declines, routes, type Choice } from './authority.js'
+import { Authority, declines, routes, type Choice, type Lesson } from './authority.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
 import type { Fleet } from './fleet.js'
@@ -175,6 +175,7 @@ export class Chief {
           ),
         )
       if (d.origin === 'owner') this.store.set('chief/mission', '')
+      if (this.store.get('chief/feedback', '') === d.id) this.store.set('chief/feedback', '')
       // The owner's answer never arrived, so the question is open again.
       const { ask } = d
       if (ask && this.authority.find(ask.project, ask.issue, ask.decision)?.answer === d.id) {
@@ -261,7 +262,10 @@ export class Chief {
     let action = a
     if (d.origin === 'briefing' && a.type === 'reply') {
       try {
-        action = { ...a, text: briefingPrompt(this.briefings.forDelivery(id, t.id)) }
+        const invite = ['', id].includes(this.store.get('chief/feedback', ''))
+        action = { ...a, text: briefingPrompt(this.briefings.forDelivery(id, t.id), invite) }
+        // Kept by briefing, so a retry sends the same text and later briefings do not ask again.
+        if (invite) this.store.set('chief/feedback', id)
       } catch (e) {
         this.reject(d, error(e))
         throw new Rejected(error(e))
@@ -656,6 +660,7 @@ export class Chief {
       ownerMessages: this.memory
         .recent(allowed, 8, 'instruction')
         .flatMap((e) => (e.key === e.ref ? [{ owner: e.ref, at: e.at, issue: e.issue, text: e.text.slice(0, 600) }] : [])),
+      lessons: this.authority.lessons,
       openDecisions: this.authority.open.map(({ criteria, ...c }) => ({
         ...c, recheck: c.generation !== this.generation,
       })),
@@ -765,7 +770,7 @@ export class Chief {
         if (d.target.runId) this.settle('obsolete/' + d.target.id + '/' + d.target.runId, id)
         return { result: { thread: r.thread, id } }
       }
-      if (['decide', 'pause', 'resume', 'instruct', 'create', 'enroll'].includes(op)) this.current(r)
+      if (['decide', 'pause', 'resume', 'instruct', 'lesson', 'create', 'enroll'].includes(op)) this.current(r)
       // Tracking work is not doing it, so the always-ask rules apply at dispatch, where an approval can cover them.
       const reviewed = op === 'create' && r.review ? await bd.show(r.review) : undefined
       this.permitted({ ...source, id: this.session }, reviewed ? r.text ?? '' : '', reviewed)
@@ -779,6 +784,16 @@ export class Chief {
         const result = this.authority.instruct({ project, issue: r.issue, ref, text: r.text ?? '' }, r.replaces)
         this.memory.record({ project, issue: r.issue, ref, kind: 'standing instruction', text: JSON.stringify(result) })
         return { result }
+      }
+      if (op === 'lesson') {
+        if (r.issue) await bd.show(r.issue)
+        this.current(r)
+        const { issue, sources = [] } = r
+        return {
+          result: this.authority.learn(project, r.text ? {
+            issue, kind: r.kind as Lesson['kind'], text: required(r.text), cause: required(r.reason), sources,
+          } : undefined, r.replaces),
+        }
       }
       if (op === 'resume') return { result: await this.resume(project, r) }
       if (op === 'create' || op === 'enroll') {
@@ -1083,6 +1098,10 @@ export class Chief {
       if (!r.by !== !r.cost?.trim() || (r.by && (!evidence.length || !(Date.parse(r.by) > Date.now()))))
         throw Error('To interrupt the owner, give a future time in by, the cost of waiting, and evidence')
     }
+    const lessons = this.authority.relevant(project, i?.id, route)
+    if (lessons.some((x) => !r.lessons?.includes(x.id)))
+      throw Error(`Weigh these lessons, then decide again with lessons [${lessons.map((x) => x.id)}]. ${
+        lessons.map((x) => `${x.id}: ${x.text}`).join(' ')}`)
     this.current(r) // The owner can change settings while Beads is read.
     const ask = route === 'ask' ? { by: r.by && new Date(r.by).toISOString(), cost: r.cost, rule: r.rule } : { rule: old?.rule }
     // Withdrawing or raising the question again also ends an earlier approval.
@@ -1095,6 +1114,7 @@ export class Chief {
         : old?.route === 'review' ? old.rounds : this.reviews(project).filter((x) => x.body.subject === i!.id).length,
       criteria: i && criteria(i),
       generation: this.generation,
+      lessons: lessons.length ? lessons.map((x) => x.id) : undefined,
       answer: route === 'proceed' || route === 'withdraw' ? (reply?.ref ?? old?.answer) : undefined,
     }
     let result: Choice
