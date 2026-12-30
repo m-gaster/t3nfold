@@ -623,8 +623,7 @@ try {
   const uncover = async () => { await page.keyboard.press('Escape'); await page.locator('dialog:not(.inboxPanel)').waitFor({ state: 'detached' }) }
   await uncover()
   await size(390, 844)
-  await page.locator('.inboxPanel .row').first().click()
-  await page.locator('.mobilePreview .read').waitFor()
+  await page.locator('.mobilePreview .read').waitFor() // resizing keeps the selected task
   await page.keyboard.press('c')
   await page.locator('dialog.chat').waitFor()
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))

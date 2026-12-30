@@ -12,13 +12,11 @@ nav{gap:20px}.inbox,.more,.icon{min-height:40px}.more,.icon{min-width:40px;borde
 .more:hover,.icon:hover,.quiet:hover,.item:hover{background:#30452b0b}
 .inbox:hover,.link:hover{text-decoration:underline;text-underline-offset:5px}
 main{text-align:center;display:grid;place-items:center;min-height:calc(100svh - clamp(74px,10svh,106px));padding:40px 22px 24svh}
-.focus{max-width:890px;animation:arrive .35s ease-out}
 @keyframes arrive{from{opacity:.12;transform:translateY(3px)}to{opacity:1;transform:none}}
 .label{justify-content:center;gap:10px;font-size:.93rem;letter-spacing:.035em;color:#526455;margin-bottom:22px}
 .label span{color:#7d8a7b}
 h1,h2{font-family:var(--serif);font-weight:400;text-wrap:balance}
 h1{font-size:clamp(2.5rem,4.38vw,4.35rem);line-height:1.13;letter-spacing:-.046em}
-.focus p{max-width:520px;margin:22px auto 0;color:var(--sub);font-size:clamp(1.05rem,1.37vw,1.22rem);line-height:1.63;letter-spacing:-.012em;text-wrap:balance}
 .actions{justify-content:center;gap:12px;margin-top:35px;flex-wrap:wrap}
 .primary,.outline,.quiet{min-height:46px;padding:0 27px;border-radius:50px}
 .primary{color:#fffefa;background:var(--green)}.primary:hover{background:#173928}
@@ -49,22 +47,10 @@ textarea{flex:1;min-width:0;background:transparent;outline:0;resize:none;line-he
 .query{width:100%;padding:13px}button:disabled{opacity:.45;cursor:default}
 summary{cursor:pointer;font-size:.95rem}details{padding:13px 0;border-block:1px solid var(--line)}
 @media(max-aspect-ratio:1/1){.landscape{height:32svh;background-size:max(100%,160vw) 100%;background-position:49% bottom}main{padding-bottom:23svh}}
-@media(max-width:600px){.wordmark{font-size:1.42rem;gap:6px}.wordmark svg{width:29px}nav{gap:11px}h1{font-size:clamp(2.1rem,9.6vw,2.7rem)}.focus p{font-size:1.02rem;line-height:1.55}.label{margin-bottom:17px}.actions{gap:7px;margin-top:26px}.primary,.outline,.quiet{padding:0 19px;font-size:.93rem}.quiet{padding:0 10px}dialog{padding:18px 19px 24px}.tabs{gap:14px}.item{padding:14px 5px}.prompts{gap:10px}.prompts .link{font-size:.84rem}h2{font-size:1.55rem}}
-@media(max-height:610px){main{padding:16px 20px 12svh}.label{margin-bottom:10px}.actions{margin-top:20px}.focus p{margin-top:12px}.landscape{opacity:.48}h1{font-size:2.2rem}}
+@media(max-width:600px){.wordmark{font-size:1.42rem;gap:6px}.wordmark svg{width:29px}nav{gap:11px}h1{font-size:clamp(2.1rem,9.6vw,2.7rem)}.label{margin-bottom:17px}.actions{gap:7px;margin-top:26px}.primary,.outline,.quiet{padding:0 19px;font-size:.93rem}.quiet{padding:0 10px}dialog{padding:18px 19px 24px}.tabs{gap:14px}.item{padding:14px 5px}.prompts{gap:10px}.prompts .link{font-size:.84rem}h2{font-size:1.55rem}}
+@media(max-height:610px){main{padding:16px 20px 12svh}.label{margin-bottom:10px}.actions{margin-top:20px}.landscape{opacity:.48}h1{font-size:2.2rem}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
-/* The context note floats over the lake, keeping the decision stationary. */
-.peek{position:relative;width:fit-content;margin:14px auto -38px}
-.peekbutton{font-size:.91rem;min-height:38px;gap:6px;color:#526455;padding-inline:12px;border-radius:20px}
-.peekbutton svg{transform:rotate(90deg)}
-.peekbutton[aria-expanded=true] svg{transform:rotate(-90deg)}
-.peekbutton:hover,.peekbutton[aria-expanded=true]{color:var(--ink);background:#30452b09}
-#recap{position:absolute;left:50%;transform:translateX(-50%);z-index:2;width:min(490px,90vw);padding:6px 0 16px}
-.summary{background:#fffdf9fa;border-radius:17px;border:1px solid #263d2a16;text-align:left;box-shadow:0 10px 40px #2c493017;padding:17px 22px;animation:arrive .16s ease-out}
-.summary p{margin:0 0 10px;text-wrap:pretty;font-size:1rem;line-height:1.55;color:#394e41}
-.summary .link{min-height:28px;font-weight:550;gap:4px}
-@media(min-height:660px){main:has(.peek){padding-bottom:29svh}}
-@media(max-height:700px){.summary{padding:12px 17px}.summary p{font-size:.94rem;line-height:1.45;margin-bottom:4px}}
 body:has(dialog[open]){overflow:hidden}
 dialog.inboxPanel{width:100vw;height:100dvh;max-width:none;max-height:none;padding:0;border:0;border-radius:0;overflow:hidden}
 dialog.inboxPanel[open]{display:flex;flex-direction:column}
@@ -137,7 +123,6 @@ dialog.inboxPanel[open]{display:flex;flex-direction:column}
 /* Rules use the same paper and ink as the inbox. */
 .autonomyNav{min-height:40px}
 .autonomyNav:hover{text-decoration:underline;text-underline-offset:5px}
-.summary .miniReview{font-size:.92rem;border-top:1px solid var(--line);margin:10px 0 4px;padding-top:9px}
 .summary .detailLink{display:inline-block}
 .summary>button.link{margin-right:18px}
 dialog.policy{width:min(650px,95vw);padding:0;max-height:92dvh;overflow:hidden}
@@ -287,17 +272,10 @@ h1,.read h3,.row strong,.fact,.details,#vQuestion,#vTranscript{overflow-wrap:any
 .decision strong{display:inline;color:var(--ink)}.details .decision{margin:0}.assurance+.types{border-top:0}.policyBody section+section{border-top:1px solid #253d3115}.policyBody section h3{margin-top:14px}.policyBody .decision{margin:6px 0 14px}
 .decision small{color:var(--sub);font-size:.86rem}
 @media(max-width:600px){.mode{max-width:62%;padding-inline:8px 4px;font-size:.86rem}}
-@media(max-width:430px){.focus .actions{gap:4px}.focus .primary,.focus .outline{padding:0 13px}.focus .quiet{padding:0 8px}}
-.focus h1.long{font-size:clamp(2rem,3.35vw,3.3rem);max-width:820px}
-main:has(.focus){padding-bottom:20svh}
 
 .pauseNotice{background:#f6eedb;padding:10px clamp(18px,4vw,30px);flex:none}
-.focus p.briefing,.focus p.recommend{max-width:655px;white-space:pre-line;text-wrap:pretty}
-.focus p.recommend{font-weight:500;color:var(--green);font-size:1.04rem;margin-top:14px}
 .tabs{overflow-x:auto;flex-shrink:0}
 .tabs button{white-space:nowrap}
-.moreEvidence{margin-top:15px;text-decoration:underline;text-underline-offset:4px}
-.focus:has(.briefing) h1.long{font-size:clamp(2rem,3.3vw,3.3rem);max-width:760px;margin:auto}
 
 .projectPicker:after{content:"";position:absolute;right:17px;top:41px;width:7px;height:7px;border:solid var(--sub);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);pointer-events:none}
 .projectPicker input{padding-right:36px}
