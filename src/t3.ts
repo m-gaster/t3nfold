@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -42,6 +43,29 @@ type Row = {
   lineage?: { relationshipToParent?: string; rootThreadId?: string; parentThreadId?: string }
   activityRunStatus?: string
   latestRunCompletedAt?: string
+}
+
+export function canonical(path: string) {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return path // A missing folder has no other name.
+  }
+}
+/** Every checkout registered with the repository at `cwd`. Git lists the main one first. */
+export function worktrees(cwd: string) {
+  return execFileSync('git', ['worktree', 'list', '--porcelain', '-z'], {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  })
+    .split('\0\0')
+    .filter(Boolean)
+    .map((record) => {
+      const fields = record.split('\0')
+      return {
+        path: canonical(fields[0].slice('worktree '.length)),
+        branch: fields.find((f) => f.startsWith('branch '))?.slice('branch refs/heads/'.length) ?? '',
+      }
+    })
 }
 
 // T3's “Last user message” sidebar order ignores agent updates and settling.
@@ -327,7 +351,11 @@ export class T3 implements Source {
   private refresh?: NodeJS.Timeout
   private sequence = 0
   changed = () => {}
-  constructor(private home: string) {}
+  private roots?: string[]
+  /** `roots` limits the list to the projects that own these checkouts. */
+  constructor(private home: string, roots?: string[]) {
+    this.roots = roots?.map((root) => worktrees(root)[0].path)
+  }
   private async get(path: string) {
     const token = readFileSync(join(this.home, 'session'), 'utf8').trim()
     const r = await fetch(this.origin + path, {
@@ -454,7 +482,9 @@ export class T3 implements Source {
     }
     this.sequence = shell.snapshotSequence
     this.environmentId = env.environmentId
-    const projects = sidebarProjects(shell.projects, shell.threads)
+    const projects = sidebarProjects(shell.projects, shell.threads).filter(
+      (p) => !this.roots || this.roots.includes(canonical(p.workspaceRoot)),
+    )
     const index = new Map(projects.map((p) => [p.id, p]))
     const threads = shell.threads
       .filter(
