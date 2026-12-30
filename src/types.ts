@@ -24,6 +24,8 @@ export type Action =
   | { type: 'delegate'; text: string; proposal?: string }
   | { type: 'stop' }
   | { type: 'settle' }
+export type ModelSelection = { instanceId?: string; model: string }
+export type ModelGroup = { id: string; name: string; models: { id: string; name: string }[] }
 export type Thread = {
   id: string
   environmentId: string
@@ -43,7 +45,9 @@ export type Thread = {
   parentId?: string
   rootId?: string
   planReady?: boolean
-  launch?: { modelSelection: { model: string }; runtimeMode: string }
+  launch?: { modelSelection: ModelSelection; runtimeMode: string }
+  /** Pinned or marked to stay open in T3. */
+  keep?: boolean
   settled: boolean
   pending: Pending[]
   messages: Message[]

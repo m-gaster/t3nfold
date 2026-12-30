@@ -47,6 +47,7 @@ export function check(task: Task, a: any): Action {
   }
   throw Error('Relay did not understand that action.')
 }
+const settledKey = (t: Task) => JSON.stringify(['settled', t.id, t.runId])
 export class Observer {
   version = randomUUID()
   online = false
@@ -289,12 +290,57 @@ export class Observer {
       this.active.delete(task.id)
     }
   }
+  /** Settles finished chats in T3, once per run, so one you reopen stays open. T3 refuses if there is a newer run. */
+  private async tidy() {
+    if (!this.index.canAct || !this.source.act) return
+    const prefs = this.store.prefs()
+    // Choose before sending: each settlement makes the project's analysis out of date.
+    const finished = [...this.tasks.values()].filter(
+      (t) =>
+        !t.settled &&
+        !t.keep &&
+        t.status === 'idle' &&
+        !t.pending.length &&
+        !this.active.has(t.id) &&
+        !(Date.parse(prefs.later[t.id]) > Date.now()) &&
+        !this.store.decision(settledKey(t)) &&
+        (prefs.reviewed?.[t.id] === t.revision ||
+          (modeFor(prefs.supervision, t) !== 'manual' &&
+            (this.store.decision(requestKey(t))?.action === 'Reviewed' ||
+              (t.judgment &&
+                !t.analysis &&
+                ['completed', 'update'].includes(t.state) &&
+                this.store.get('analysis/' + t.projectId, '') === this.key(t.projectId))))),
+    )
+    let settled = false
+    for (const t of finished) {
+      try {
+        await this.source.act(t, { type: 'settle' }, randomUUID())
+      } catch {
+        continue // T3 refused or did not confirm. The next check decides again.
+      }
+      settled = true
+      this.store.record(settledKey(t), {
+        id: t.id,
+        title: t.title,
+        at: new Date().toISOString(),
+        mode: modeFor(prefs.supervision, t),
+        action: 'Settled',
+        reason: prefs.reviewed?.[t.id] === t.revision ? 'You marked it reviewed.' : 'Finished, with nothing waiting for you.',
+      })
+    }
+    return settled
+  }
   /** Starts an independent thread. `id` becomes the thread's own id. */
-  async launch(projectId: string, text: string, id: string) {
+  async launch(projectId: string, text: string, id: string, model?: { instanceId: string; model: string }) {
     const start = this.index.projects.find((p) => p.id === projectId)?.start
     if (!start || !this.source.act || !this.online || !this.index.canAct)
       throw Error('t3nfold cannot start a chat in this project right now.')
-    await this.source.act(start, { type: 'delegate', text }, id)
+    if (model && ![model.instanceId, model.model].every((x) => typeof x === 'string' && x)) throw Error('Choose a model again.')
+    const target = model
+      ? { ...start, launch: { ...start.launch!, modelSelection: { instanceId: model.instanceId, model: model.model } } }
+      : start
+    await this.source.act(target, { type: 'delegate', text }, id)
     await this.sync()
   }
   private key(project: string, all: Omit<Thread, 'messages'>[] = [...this.tasks.values()]) {
@@ -306,7 +352,7 @@ export class Observer {
     return createHash('sha256')
       .update(
         JSON.stringify([
-          3,
+          4,
           !!this.index.canAct,
           this.lead?.name,
           this.analyst?.name,
@@ -461,6 +507,7 @@ export class Observer {
       this.online = !failed
       if (!failed) this.index.lastSync = new Date().toISOString()
       this.store.set('index', this.index)
+      if (!failed && (await this.tidy())) this.again = true
       void this.infer()
       void this.supervise()
     } catch {

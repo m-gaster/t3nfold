@@ -63,6 +63,7 @@ createServer(async (req, res) => {
         res.setHeader('X-Relay-Version', observer.version)
         return end(200, observer.snapshot())
       }
+      if (path === '/api/models') return end(200, await source.models())
       if (path === '/api/memory')
         return end(200, await memory.search(url.searchParams.get('q') ?? ''))
       if (path === '/api/memory/context')
@@ -96,7 +97,7 @@ createServer(async (req, res) => {
         const text = typeof data.text === 'string' && data.text.trim()
         if (!(path === '/api/new' ? text : task) || !/^[\w-]{36}$/.test(data.command)) return end(404, null)
         try {
-          if (path === '/api/new') await observer.launch(data.project, text, data.command)
+          if (path === '/api/new') await observer.launch(data.project, text, data.command, data.model)
           else await observer.act(task!, check(task!, data.action), data.command)
         } catch (e) {
           return end(e instanceof Rejected ? 409 : 502, { error: (e as Error).message })

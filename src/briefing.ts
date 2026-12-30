@@ -22,6 +22,8 @@ work, or a question the owner only wanted answered. If a thread's mode is superv
 concrete, worthwhile investigation or fix the owner did not request, such as an unrelated test failure found along the way,
 when nothing in the thread needs the owner. Next must then describe it as separate work for a new thread, and why must say
 it was not requested. In manual mode never use agent for unrequested work. Uncertain for incomplete evidence.
+Completed and update chats are settled in T3 and leave the owner's list. Use them only if nothing in the thread waits for
+the owner: no unanswered question, choice, or finished work that still needs their go-ahead.
 Write as if the owner has forgotten the project. Short natural headline expressing the outcome or decision.
 Brief in plain language, as long as needed: restore the goal, explain the change and stakes, compare meaningful
 alternatives, distinguish reports from verification. Avoid quotations as headlines, fragments, unexplained labels,

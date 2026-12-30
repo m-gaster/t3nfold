@@ -238,7 +238,8 @@ test('AI reconciles threads before sending, caches results, and never acts on fa
   await o.sync()
   await o.infer()
   await o.supervise()
-  assert.deepEqual(sent, [{ type: 'reply', text: 'Run tests', when: 'next' }])
+  // The chat with work left gets a reply. The finished one is settled.
+  assert.deepEqual(sent, [{ type: 'reply', text: 'Run tests', when: 'next' }, { type: 'settle' }])
   assert.equal(o.tasks.get(thread.id)?.state, 'completed')
   assert.deepEqual(o.tasks.get(thread.id)?.judgment?.related, [other.id])
   await o.sync()
@@ -250,7 +251,50 @@ test('AI reconciles threads before sending, caches results, and never acts on fa
   await o.infer()
   await o.supervise()
   assert.equal(o.snapshot().tasks.filter((t) => t.analysis === 'failed').length, 2)
-  assert.equal(sent.length, 1)
+  assert.equal(sent.length, 2)
+})
+
+test('finished chats are settled once per run, and never while you want them open', async () => {
+  const { thread, store, source, sent, s } = setup()
+  thread.pending = []
+  let state = 'completed'
+  const analyst = {
+    name: 'test',
+    generate: async () => JSON.stringify({ items: [{
+      id: thread.id, state, objective: '', headline: 'Parser', brief: 'Done.', next: '', why: '', priority: 1, related: [],
+    }] }),
+  }
+  const o = new Observer(store, source, undefined, analyst)
+  const settled = async (change: Partial<Thread> = {}) => {
+    Object.assign(thread, change, { revision: thread.revision + '+' })
+    await o.sync()
+    await o.infer()
+    await o.sync()
+    return sent.splice(0).length
+  }
+  o.configure({ supervision: { ...s, mode: 'manual' } })
+  assert.equal(await settled({ runId: 'one' }), 0)
+  o.configure({ supervision: { ...s, mode: 'supervised' } })
+  assert.equal(await settled({ keep: true }), 0)
+  assert.equal(await settled({ keep: false, status: 'running' }), 0)
+  state = 'decision'
+  assert.equal(await settled({ status: 'idle' }), 0)
+  state = 'completed'
+  o.configure({ later: { [thread.id]: '2099-01-01' } })
+  assert.equal(await settled(), 0)
+  o.configure({ later: {} })
+  source.act = async () => { throw Error('T3 did not confirm this.') }
+  assert.equal(await settled(), 0)
+  source.act = async (_, a) => void sent.push(a)
+  assert.equal(await settled(), 1)
+  assert.equal(o.snapshot().history[0].action, 'Settled')
+  assert.equal(await settled(), 0) // reopened by hand after the same run
+  assert.equal(await settled({ runId: 'two' }), 1)
+  state = 'review'
+  assert.equal(await settled({ runId: 'three' }), 0)
+  o.configure({ reviewed: { [thread.id]: thread.revision } })
+  await o.sync()
+  assert.deepEqual(sent, [{ type: 'settle' }])
 })
 
 test('a previous merge in a report does not prevent routine follow-up verification', async () => {

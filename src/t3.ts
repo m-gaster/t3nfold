@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import type { Action, Thread, Message, Pending, Question, Target, Task } from './types.js'
+import type { Action, ModelGroup, Thread, Message, Pending, Question, Target, Task } from './types.js'
 import { summarize } from './intelligence.js'
 import type { History, MemoryHit } from './memory-types.js'
 import type { Source } from './sync.js'
@@ -22,6 +22,8 @@ type Row = {
   updatedAt: string
   status: string
   settledOverride?: string
+  pinnedAt?: string | null
+  autoSettleDisabledAt?: string | null
   archivedAt?: string
   deletedAt?: string
   branch?: string
@@ -122,6 +124,7 @@ export function normalize(r: Row, p: Project, environmentId: string): Thread {
             ? 'stopped'
             : 'unknown'
   const request = r.pendingRuntimeRequest
+  const keep = !!(r.pinnedAt || r.autoSettleDisabledAt)
   const revision = hash([
     6,
     process.env.RELAY_MODEL,
@@ -142,6 +145,7 @@ export function normalize(r: Row, p: Project, environmentId: string): Thread {
     r.runtimeMode,
     r.providerInstanceId,
     r.blockedOnThreadWait,
+    ...(keep ? ['keep'] : []),
     ...(r.lineage?.relationshipToParent === 'subagent' ? [r.lineage] : []),
   ])
   return {
@@ -160,6 +164,7 @@ export function normalize(r: Row, p: Project, environmentId: string): Thread {
     revision,
     status,
     settled: r.settledOverride === 'settled',
+    ...(keep && { keep }),
     runId: r.latestRunId,
     ...(r.lineage?.relationshipToParent === 'subagent' && {
       parentId: r.lineage.parentThreadId && environmentId + '/' + r.lineage.parentThreadId,
@@ -344,6 +349,15 @@ export class T3 implements Source {
     } finally {
       ws.close()
     }
+  }
+  /** The models T3 can start a chat with now. */
+  async models(): Promise<ModelGroup[]> {
+    const { providers } = await this.call<{ providers: {
+      instanceId: string; displayName: string; enabled: boolean; status: string; models: { slug: string; name: string }[]
+    }[] }>({ tag: 'server.getConfig', payload: {} })
+    return providers
+      .filter((p) => p.enabled && p.status !== 'error' && p.models.length)
+      .map((p) => ({ id: p.instanceId, name: p.displayName, models: p.models.map((m) => ({ id: m.slug, name: m.name })) }))
   }
   async search(query: string, projectIds: string[]): Promise<MemoryHit[]> {
     const { matches } = await this.call<{matches: {

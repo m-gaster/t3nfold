@@ -206,7 +206,7 @@ form.act{display:grid;gap:14px;padding:0;background:none;border:0}
 .act textarea:focus-visible{border-color:var(--green);outline:1px solid var(--green)}
 .act .muted,.act .note{margin:0}
 .field{display:grid;gap:6px;font-weight:550;position:relative}
-.projectPicker input{font:inherit;font-weight:400;color:inherit;width:100%;min-height:44px;padding:9px 12px;background:#fff;border:1px solid #32463940;border-radius:12px}
+.projectPicker input,.field select{font:inherit;font-weight:400;color:inherit;width:100%;min-height:44px;padding:9px 12px;background:#fff;border:1px solid #32463940;border-radius:12px}
 nav .newChat{min-height:40px;padding:0 18px 0 14px;gap:7px}
 @media(max-width:620px){nav .newChat{width:40px;padding:0}.newChat span{display:none}}
 @media(max-width:360px){.inbox svg{display:none}}

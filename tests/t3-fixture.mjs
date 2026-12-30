@@ -156,6 +156,12 @@ export async function startT3(home) {
           .map((m) => ({threadId:'ask', projectId:'p', messageId:m.id, messageCreatedAt:m.createdAt, source:m.role, snippet:m.text}))
         return send({_tag:'Exit', requestId:request.id, exit:{_tag:'Success', value:{matches}}})
       }
+      if (request.tag === 'server.getConfig')
+        return send({ _tag: 'Exit', requestId: request.id, exit: { _tag: 'Success', value: { providers: [
+          { instanceId: 'fixture', displayName: 'Fixture', enabled: true, status: 'ready', models: [
+            { slug: 'fixture-model', name: 'Fixture One' }, { slug: 'fixture-two', name: 'Fixture Two' }] },
+          { instanceId: 'off', displayName: 'Off', enabled: false, status: 'disabled', models: [{ slug: 'off', name: 'Off' }] },
+        ] } } })
       const error = apply(request)
       if (fixture.fail === 'drop') return socket.destroy()
       send({

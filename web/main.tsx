@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Action, Chat, Decision, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
+import type { Action, Chat, Decision, Mode, ModelGroup, ModelSelection, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
 import { MemorySearch } from './MemorySearch.js'
 import { converse, type Turn } from './voice.js'
 
@@ -170,8 +170,8 @@ function useSnapshot() {
     await post('/api/act', { id: task.id, action }, message)
   }
   // Returns the id of the thread it started.
-  const launch = async ({ id, start }: Project, text: string) =>
-    start!.environmentId + '/' + (await post('/api/new', { project: id, text }, 'Your chat has started.'))
+  const launch = async ({ id, start }: Project, text: string, model?: ModelSelection) =>
+    start!.environmentId + '/' + (await post('/api/new', { project: id, text, model }, 'Your chat has started.'))
   const notice = down
     ? 't3nfold is not responding.' + (snap ? ' Showing the last update.' : '')
     : unsaved
@@ -1425,7 +1425,7 @@ function NewChat({
   projects: Project[]
   threads: Snapshot['threads'] // most recently active first
   first?: string
-  start: (project: Project, text: string) => Promise<void>
+  start: (project: Project, text: string, model?: ModelSelection) => Promise<void>
   onClose: () => void
 }) {
   const [id, setId] = useState(first)
@@ -1437,6 +1437,16 @@ function NewChat({
   const projects = available.toSorted((a, b) => rank(a) - rank(b))
   const project = projects.find((p) => p.id === id) ?? projects[0]
   const launch = project?.start?.launch
+  const [groups, setGroups] = useState<ModelGroup[]>()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    api<ModelGroup[]>('/api/models').then(setGroups, () => setFailed(true))
+  }, [])
+  // Empty keeps the project's own model, with its settings such as effort.
+  const [choice, setChoice] = useState('')
+  const model: ModelSelection | undefined = choice ? JSON.parse(choice) : undefined
+  const usual = launch?.modelSelection
+  const usualName = groups?.find((g) => g.id === usual?.instanceId)?.models.find((m) => m.id === usual?.model)?.name ?? usual?.model
   return (
     <Dialog title="New chat" onClose={onClose}>
       {!project ? (
@@ -1448,10 +1458,24 @@ function NewChat({
           className="act"
           onSubmit={(e) => {
             e.preventDefault()
-            run(() => start(project, text))
+            run(() => start(project, text, model))
           }}
         >
           <ProjectPicker projects={projects} project={project} choose={setId} />
+          <label className="field">
+            Model
+            <select value={choice} onChange={(e) => setChoice(e.target.value)}>
+              <option value="">{usualName} (project default)</option>
+              {groups?.map((g) => (
+                <optgroup key={g.id} label={g.name}>
+                  {g.models.map((m) => (
+                    <option key={m.id} value={JSON.stringify({ instanceId: g.id, model: m.id })}>{m.name}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+            {failed && <small role="status">T3 did not list its other models. Reopen New chat to try again.</small>}
+          </label>
           <textarea
             data-autofocus
             rows={5}
@@ -1465,7 +1489,7 @@ function NewChat({
           />
           {launch && (
             <p className="muted">
-              Works in the project’s main folder with {launch.modelSelection.model}. The agent{' '}
+              Works in the project’s main folder. The agent{' '}
               {permissions[launch.runtimeMode] ?? 'uses “' + launch.runtimeMode + '” permissions'}.
             </p>
           )}
@@ -2472,8 +2496,8 @@ function App() {
           projects={snap.projects.filter((p) => p.start && !snap.prefs.excludedProjects.includes(p.id))}
           threads={snap.threads}
           first={panel.task?.projectId ?? task?.projectId ?? snap.threads[0]?.projectId}
-          start={async (project, text) => {
-            const id = await launch(project, text)
+          start={async (project, text, model) => {
+            const id = await launch(project, text, model)
             drafts.delete('new')
             setPanel((current) => current === panel ? undefined : current)
             setPaused(undefined)
