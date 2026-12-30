@@ -11,7 +11,7 @@ import { brief, moved, pin, verdict, type Answer, type Review } from './review.j
 import { modeFor } from './supervisor.js'
 import { Store, observes } from './store.js'
 import { canonical, redact, Rejected } from './t3.js'
-import type { Target, Thread, Message, Action } from './types.js'
+import type { Target, Task, Thread, Message, Action } from './types.js'
 import { Verification, type Receipt } from './verification.js'
 
 type Link = { project: string; issue: string; actor: string }
@@ -349,9 +349,49 @@ export class Chief {
       throw e
     }
   }
-  private async refresh() {
+  /**
+   * The conversation whose coverage can be recorded, or undefined if that is in any doubt. It reads only the store, so
+   * it also holds before T3 was first listed.
+   */
+  private watched() {
+    const { session } = this
+    const project = this.store.get('chief/project', '')
+    if (!session || !project || !this.links.some((l) => l.project === project)) return
+    const launch = this.deliveries.find((d) => d.origin === 'owner' && d.action.type === 'delegate' && d.target.id === session)
+    const task = this.store.get<Task | null>('task/' + session, null)
+    if (!launch || launch.rejected || launch.target.projectId !== project || (task && task.projectId !== project)) return
+    const prefs = this.store.prefs()
+    if (this.hidden(launch.target) || modeFor(prefs.supervision, launch.target) === 'manual' ||
+        [task?.parentId, task?.rootId].some((id) => id && prefs.excludedThreads.includes(id))) return
+    return { project, session, sent: !!launch.sent }
+  }
+  /** Saves the first sign of a gap, and later that the same part was confirmed. Settings can change during a read. */
+  private coverage(from: ReturnType<Chief['watched']>, gap: string | undefined, thread?: string) {
+    const now = this.watched()
+    if (!from || now?.session !== from.session || now.project !== from.project) return
+    const { project } = now
+    const marker = 'chief/gap/' + objectiveKey(project, undefined, thread)
+    const open = this.store.get(marker, '')
+    if (!open === !gap) return
+    const ref = open || randomUUID()
+    const kind = gap ? 'coverage gap' : 'coverage confirmed'
+    const text = gap ?? (thread ? 'The same Astra conversation was confirmed at this check.' : 'T3 access was confirmed at this check.')
+    this.transaction(() => {
+      if (this.memory.record({ project, thread, ref, kind, text, key: ref + '/' + kind })) this.store.set(marker, gap ? ref : '')
+    })
+  }
+  /** `watch` records what this one refresh finds out about coverage. */
+  private async refresh(watch?: ReturnType<Chief['watched']>) {
+    let listed = false
+    const conversation = (gap?: string) => {
+      if (listed && watch?.sent) this.coverage(watch, gap, watch.session)
+    }
     try {
-      await this.fleet.refresh()
+      await this.fleet.refresh(watch && ((ok) => {
+        listed = ok
+        this.coverage(watch, !ok ? 'T3 could not be listed at this check.'
+          : this.fleet.canAct ? undefined : 'T3 was listed without operate access at this check.')
+      }))
     } catch (e) {
       this.online = false
       throw e
@@ -362,6 +402,8 @@ export class Chief {
     const row = this.fleet.threads.find((t) => t.id === this.session)
     if (!row) {
       this.live = undefined
+      if (this.fleet.projects.some((p) => p.id === watch?.project))
+        conversation('The Astra conversation was missing from the T3 list at this check.')
       return
     }
     const launch = this.deliveries.find((d) => d.id === this.session.split('/')[1])!
@@ -372,7 +414,10 @@ export class Chief {
       this.lastError = error(e)
       return
     }
-    if (this.live?.revision !== row.revision) this.live = await this.fleet.read(row.id)
+    if (this.live?.revision !== row.revision)
+      this.live = await this.fleet.read(row.id, () => conversation('The Astra conversation could not be read at this check.'))
+    // A revision that moved during the read is confirmed by the next check, against its own destination.
+    if (this.live.id === row.id && this.live.revision === row.revision) conversation()
     this.observe(this.live)
   }
   private closureAncestry(thread: Thread) {
@@ -1846,7 +1891,7 @@ export class Chief {
     this.checking = true
     try {
       await this.serial(async () => {
-        await this.refresh()
+        await this.refresh(this.watched())
         const failures: string[] = []
         const gaps = new Map<string, Set<Gap>>()
         const gap = (project: string, kind: Gap) => gaps.set(project, (gaps.get(project) ?? new Set()).add(kind))

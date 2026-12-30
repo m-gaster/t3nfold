@@ -14,9 +14,13 @@ type MemoryRecord = {
 }
 
 /** Kinds that say who sent something. Only the service writes them, so Astra cannot create one with `remember`. */
-export const reserved = ['instruction', 'spoken', 'feedback', 'agent message']
+export const reserved = ['instruction', 'spoken', 'feedback', 'agent message', 'coverage gap', 'coverage confirmed']
 
 export type Entry = MemoryRecord & { id: number; at: string; reviewed: boolean }
+
+/** What the service itself saw of T3. The key separates these from anything saved under the same kind before it was reserved. */
+export const isCoverage = (row: MemoryRecord) =>
+  ['coverage gap', 'coverage confirmed'].includes(row.kind) && row.key === row.ref + '/' + row.kind
 
 const columns = 'id, at, reviewed, project, issue, thread, ref, kind, text, key'
 const inScope = `project in (select value from json_each(?))
@@ -126,7 +130,7 @@ export class ChiefMemory {
     const [allowed, hidden] = this.scope(projects).map((scope) => JSON.stringify(scope))
     return this.store.db.prepare(`
       select ${columns} from chief_memory where ${inScope}
-      and (thread is null or kind = 'verified' or exists (
+      and (thread is null or kind in ('verified', 'coverage gap', 'coverage confirmed') or exists (
         select 1 from json_each(?) where key = chief_memory.thread and value = chief_memory.project
       ))
       and kind not in ('response', 'feedback', 'agent message')
