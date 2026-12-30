@@ -163,7 +163,7 @@ try {
   await p.locator('.row').first().click()
   await shot('inbox-mobile')
   assert.ok(await inbox.evaluate((el) => el.scrollWidth <= el.clientWidth))
-  await actInInbox('Reply')
+  await actInInbox('Answer')
   await preview.getByLabel('Message to the agent').fill('Use the short name.')
   assert.equal(await p.locator('dialog:not(.inboxPanel)').count(), 0)
   assert.ok(await inbox.evaluate((el) => el.scrollWidth <= el.clientWidth))
@@ -171,9 +171,9 @@ try {
   await p.keyboard.press('Escape')
   await composerClosed()
   assert.ok(await inbox.isVisible())
-  await actInInbox('Reply')
+  await actInInbox('Answer')
   assert.equal(await composer.inputValue(), 'Use the short name.')
-  await actInInbox('Reply') // the same button closes it
+  await actInInbox('Answer') // the same button closes it
   await composerClosed()
   await actInInbox('Later (4h)')
   await inbox.locator('.row', { hasText: 'Rename the settings page' }).waitFor({ state: 'detached' })
@@ -483,6 +483,13 @@ try {
 
   // Reply. A lost confirmation retries with the same id, and a refusal keeps the text.
   await shows('Preferences or Settings')
+  assert.equal(await cook.count(), 0)
+  const beforeAnswer = t3.calls.length
+  await shot('plain-question')
+  await press('Answer')
+  await composer.waitFor()
+  assert.equal(t3.calls.length, beforeAnswer)
+  await key('Escape')
   await key('r')
   await p.keyboard.type('jl')
   assert.equal(await p.locator('main').getByLabel('Message to the agent').inputValue(), 'jl')
@@ -499,7 +506,8 @@ try {
   await shows('Preferences or Settings')
   await key('Meta+k')
   await p.locator('#query').fill('Rename the settings page')
-  await actInInbox('Reply')
+  await actInInbox('Answer')
+  assert.equal(await preview.getByRole('button', { name: 'Let agent cook' }).count(), 0)
   await composer.fill('Call it Settings.')
   await shot('inbox-reply')
   t3.fail = 'reject'
