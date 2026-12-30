@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -186,6 +186,10 @@ function simulateTracker(t: TestContext) {
   })
   t.mock.method(Beads.prototype, 'heartbeat', async (id: string, actor: string) => {
     await owned(id, actor)
+  })
+  t.mock.method(Beads.prototype, 'note', async (id: string, text: string) => {
+    const issue = await show(id)
+    issues.set(id, { ...issue, notes: issue.notes + '\n' + text })
   })
   t.mock.method(Beads.prototype, 'close', async (id: string, actor: string, evidence: string) => {
     const issue = await owned(id, actor)
@@ -474,6 +478,166 @@ test('a refused wake returns its events for delivery without duplicating the wor
   f.fleet.finish(leader)
   await chief.tick()
   assert.equal(f.fleet.calls.filter((c) => c.action.type === 'reply').length, 1)
+})
+
+type Round = {
+  issue: string
+  round: number
+  state: string
+  reason?: string
+  verdict?: string
+  model?: string
+  run?: string
+  thread?: string
+  disposed: boolean
+  disposition?: string
+  answer?: { text: string }
+}
+/** An issue under review with its design committed to the project. */
+async function reviewed(t: TestContext) {
+  const f = fixture(t)
+  const leader = await supervisor(f.chief)
+  const subject = await create(f.chief, 'Choose the export format')
+  const repo = f.chief.cwd
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim()
+  git('config', 'user.email', 'fixture@example.test')
+  git('config', 'user.name', 'Fixture')
+  const commit = (file: string, text: string) => {
+    writeFileSync(join(repo, file), text)
+    git('add', file)
+    git('commit', '-qm', text)
+    return git('rev-parse', 'HEAD')
+  }
+  const base = commit('README.md', 'Project')
+  commit('DESIGN.md', 'Write CSV')
+  const current = await generation(f.chief)
+  return {
+    ...f, leader, subject, base, current, commit,
+    propose: (chief: Chief, text: string, extra = {}) =>
+      chief.tool({
+        op: 'create', review: subject.id, text, evidence: ['The importer rejects quotes'],
+        base, path: 'DESIGN.md', ...extra,
+      }) as Promise<Issue>,
+    dispatch: (chief: Chief, issue: Issue) =>
+      chief.tool({ op: 'assign', issue: issue.id, model: 'fable', readOnly: true, generation: current }) as Promise<{
+        thread: string
+      }>,
+    rounds: (chief: Chief) => chief.tool({ op: 'reviews', issue: subject.id }) as Promise<Round[]>,
+    recommend: (chief: Chief) =>
+      chief.tool({
+        op: 'recommend', issue: subject.id, generation: current,
+        text: 'Use Parquet', effect: 'Replaced CSV', disagreement: 'None',
+      }) as Promise<{ recommendation: string }>,
+  }
+}
+
+test('a Fable objection leads to a tracked response, a revision and a separate second review', async (t) => {
+  const f = await reviewed(t)
+  assert.match((await f.recommend(f.chief)).recommendation, /Fable review: missing/)
+
+  const first = await f.propose(f.chief, 'Write CSV files.')
+  assert.match(first.description, /The independent check succeeds/)
+  assert.match(first.description, /git diff [a-f0-9]{40} [a-f0-9]{40} -- 'DESIGN.md'/)
+  await assert.rejects(assign(f.chief, first, f.current), /Assign a review to fable/)
+  const one = await f.dispatch(f.chief, first)
+  const sent = f.fleet.thread(one.thread).messages[0].text
+  assert.ok(sent.includes(first.description), 'Fable gets the tracked request')
+  assert.equal((await f.tracker.show(first.id)).status, 'in_progress')
+  assert.deepEqual((await f.rounds(f.chief)).map((r) => r.state), ['running'])
+  await assert.rejects(f.propose(f.chief, 'Parallel review'), /Finish and close/)
+  await assert.rejects(
+    f.chief.tool({ op: 'close', issue: first.id, text: 'Fine', generation: f.current }),
+    /running/,
+  )
+
+  const objection = 'Quoted fields break the importer.\nVERDICT: object'
+  f.fleet.message(one.thread, 'assistant', objection)
+  f.fleet.finish(one.thread)
+  f.fleet.finish(f.leader)
+  let chief = f.restart()
+  await chief.tick()
+  const wake = f.fleet.calls.at(-1)!
+  assert.equal(wake.target.id, f.leader)
+  assert.ok(wake.action.type === 'reply' && wake.action.text.includes(objection))
+  const [answered] = await f.rounds(chief)
+  assert.equal(answered.state, 'completed')
+  assert.equal(answered.verdict, 'object')
+  assert.equal(answered.model, 'fable')
+  assert.equal(answered.run, f.fleet.thread(one.thread).runId)
+  await assert.rejects(f.propose(chief, 'Skip the response'), /Finish and close/)
+  await assert.rejects(
+    chief.tool({ op: 'follow', issue: first.id, thread: one.thread, text: 'Look again', generation: f.current }),
+    /create another review/,
+  )
+
+  f.commit('README.md', 'Unrelated change')
+  assert.equal((await f.rounds(chief))[0].state, 'completed')
+  f.commit('DESIGN.md', 'Write Parquet')
+  assert.equal((await f.rounds(chief))[0].state, 'stale')
+  await chief.tool({
+    op: 'close', issue: first.id, text: 'Accepted. Parquet avoids quoting.', generation: f.current,
+  })
+  assert.match((await f.tracker.show(first.id)).notes!, /Accepted[\s\S]*stale[\s\S]*Verdict: object/)
+
+  const second = await f.propose(chief, 'Write Parquet files.')
+  assert.notEqual(second.id, first.id)
+  const two = await f.dispatch(chief, second)
+  assert.notEqual(two.thread, one.thread)
+  const rereview = f.fleet.thread(two.thread).messages[0].text
+  assert.ok(rereview.includes(objection) && rereview.includes('Accepted. Parquet avoids quoting.'))
+  f.fleet.message(two.thread, 'assistant', 'Resolved.\nVERDICT: agree')
+  f.fleet.finish(two.thread)
+  const { recommendation } = await f.recommend(chief)
+  assert.match(recommendation, /Fable review 1 .*stale[\s\S]*Fable review 2 .*completed[\s\S]*Response not yet/)
+  assert.ok((await f.tracker.show(f.subject.id)).notes!.includes(recommendation))
+
+  // The answer outlives its thread.
+  await chief.tool({ op: 'close', issue: second.id, text: 'Agreed.', generation: f.current })
+  f.fleet.remote.delete(two.thread)
+  chief = f.restart()
+  assert.deepEqual(
+    (await f.rounds(chief)).map((r) => [r.round, r.state, r.verdict, r.disposed]),
+    [[1, 'stale', 'object', true], [2, 'completed', 'agree', true]],
+  )
+  assert.equal(workerLaunches(f.fleet, f.leader).length, 2)
+})
+
+test('absent and failed reviews never count as completed', async (t) => {
+  const f = await reviewed(t)
+  const state = async () => {
+    const { state, reason, answer } = (await f.rounds(f.chief)).at(-1)!
+    assert.equal(answer, undefined)
+    return state + ': ' + reason
+  }
+  await assert.rejects(f.propose(f.chief, 'No evidence', { evidence: [] }), /evidence/)
+  await assert.rejects(f.propose(f.chief, 'No change', { base: 'HEAD' }), /No change/)
+  writeFileSync(join(f.chief.cwd, 'DESIGN.md'), 'Draft')
+  await assert.rejects(f.propose(f.chief, 'Uncommitted'), /Commit the work/)
+  f.commit('DESIGN.md', 'Write JSON')
+
+  const issue = await f.propose(f.chief, 'Write JSON.')
+  assert.match(await state(), /^missing: Not dispatched/)
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(f.dispatch(f.chief, issue), /before dispatch/)
+  assert.match(await state(), /^pending/)
+  await f.chief.tick()
+  const { thread } = (await f.rounds(f.chief))[0]
+  const worker = f.fleet.thread(thread!)
+  const text = 'I could not open the file.'
+  f.fleet.message(thread!, 'assistant', text)
+  f.fleet.finish(thread!)
+  assert.match(await state(), /^failed: The review finished without a verdict/)
+  const close = { op: 'close', issue: issue.id, text: 'Done', generation: f.current }
+  await assert.rejects(f.chief.tool(close), /failed/)
+  worker.messages.at(-1)!.text = text + '\nVERDICT: agree'
+  worker.model = 'opus'
+  assert.match(await state(), /^failed/)
+  worker.model = 'fable'
+  f.fleet.finish(thread!, 'stopped')
+  assert.match(await state(), /^failed: The review stopped/)
+  f.fleet.remote.delete(thread!)
+  assert.match(await state(), /^missing: The review thread is unavailable/)
+  assert.match((await f.recommend(f.chief)).recommendation, /Fable review 1 .*missing/)
 })
 
 test('stop remains available after switching to manual, limited to managed workers', async (t) => {

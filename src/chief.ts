@@ -4,6 +4,7 @@ import { Beads, type Issue } from './beads.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
 import type { Fleet } from './fleet.js'
+import { brief, moved, pin, verdict, type Answer, type Review } from './review.js'
 import { modeFor } from './supervisor.js'
 import { Store, observes } from './store.js'
 import { canonical, redact, Rejected } from './t3.js'
@@ -29,6 +30,20 @@ const required = (s?: string) => {
   return s.trim()
 }
 const identity = (t: Target, id: string) => t.environmentId + '/' + id
+/** One line for the record, so that an absent review cannot pass for a finished one. */
+const stamp = (r: {
+  issue: string; round: number; state: string; reason?: string; verdict?: string; disposed: boolean
+  model?: string; run?: string; thread?: string; url?: string; change?: Review['change']
+}) =>
+  [
+    `Fable review ${r.round} (${r.issue}): ${r.state}${r.reason ? ', ' + r.reason : ''}.`,
+    r.verdict && `Verdict: ${r.verdict}.`,
+    r.verdict && !r.disposed && 'Response not yet recorded.',
+    r.thread && [r.model, r.run, r.url ?? r.thread].filter(Boolean).join(' · '),
+    r.change && `Change ${r.change.base}..${r.change.head}${r.change.path ? ' ' + r.change.path : ''}`,
+  ]
+    .filter(Boolean)
+    .join(' ')
 const error = (e: unknown) => redact((e as Error).message)
 
 export class Chief {
@@ -54,6 +69,7 @@ export class Chief {
       create table if not exists deliveries(id text primary key, body text not null);
       create table if not exists links(project text, issue text, actor text, primary key(project,issue));
       create table if not exists events(key text primary key, project text, body text, delivery text);
+      create table if not exists reviews(project text, issue text, body text not null, primary key(project,issue));
     `)
   }
   private get session() {
@@ -351,6 +367,14 @@ export class Chief {
         this.lastError = error(e)
       }
     }
+    const reviews = new Map<Link, unknown[]>()
+    for (const l of links) {
+      const tracked = snapshots.get(l.project)
+      const i = tracked?.get(l.issue)
+      if (!tracked || !i || i.status === 'closed') continue
+      const rounds = await this.rounds(l.project, i, tracked)
+      if (rounds.length) reviews.set(l, rounds.map(({ request, answer, disposition, ...round }) => round))
+    }
     const issues = links.map((l) => {
       const i = snapshots.get(l.project)?.get(l.issue)
       if (!i) return { ...l, status: 'unavailable', error: 'Check tracker before acting' }
@@ -378,6 +402,7 @@ export class Chief {
         assignee: i.assignee,
         notes: i.notes,
         attempts,
+        reviews: reviews.get(l),
       }
     })
     const prefs = this.store.prefs()
@@ -429,6 +454,7 @@ export class Chief {
           },
         }
       }
+      if (op === 'reviews') return { result: await this.rounds(project, await bd.show(required(r.issue))) }
       if (op === 'summary') return { result: this.memory.summary(project, r.text) }
       if (op === 'remember')
         return {
@@ -480,8 +506,10 @@ export class Chief {
       }
       this.permitted({ ...source, id: this.session }, [r.title, r.text, r.argv?.join(' ')].join(' '))
       if (op === 'create' || op === 'enroll') {
-        const i =
-          op === 'create'
+        const review = op === 'create' && r.review ? await this.propose(project, r) : undefined
+        const i = review
+          ? await bd.create(review.task)
+          : op === 'create'
             ? await bd.create({
                 title: required(r.title),
                 description: required(r.text),
@@ -493,6 +521,7 @@ export class Chief {
         this.store.db
           .prepare('insert or ignore into links values(?,?,?)')
           .run(project, i.id, 't3nfold-' + randomUUID())
+        if (review) this.saveReview(project, i.id, review.body)
         this.memory.record({
           project,
           issue: i.id,
@@ -520,12 +549,42 @@ export class Chief {
       if (op === 'note') return { result: await bd.note(issue, required(r.text)) }
       if (r.generation !== this.generation)
         throw Error('Read status and honor the latest owner instruction before continuing.')
+      if (op === 'recommend') {
+        const rounds = await this.rounds(project, i)
+        const text = [
+          'Recommendation: ' + required(r.text),
+          'Effect of review: ' + required(r.effect),
+          'Unresolved disagreement: ' + required(r.disagreement),
+          ...(rounds.length ? rounds.map(stamp) : ['Fable review: missing. None is on record.']),
+        ].join('\n')
+        await bd.note(issue, text)
+        this.memory.record({ project, issue, thread: this.session, kind: 'recommendation', text })
+        return { result: { recommendation: text } }
+      }
+      const review = this.reviews(project).find((x) => x.issue === issue)?.body
+      if (review) {
+        const subject = await bd.show(review.subject)
+        const round = (await this.rounds(project, subject)).find((x) => x.issue === issue)!
+        if (op === 'close') {
+          if (!round.answer) throw Error(stamp(round))
+          const evidence = required(r.text) + '\n' + stamp({ ...round, disposed: true })
+          await bd.close(issue, link.actor, evidence)
+          this.memory.record({
+            project, issue, thread: round.thread, ref: round.answer.id, kind: 'review response', text: evidence,
+          })
+          this.consume(project, issue, 'closed')
+          return { result: { closed: issue, evidence } }
+        }
+        if (round.answer) throw Error('This round has its answer. Close it, then create another review.')
+        if (op === 'assign' && (r.model !== 'fable' || !r.readOnly))
+          throw Error('Assign a review to fable with readOnly.')
+      }
       if (op === 'assign') {
         if (latest && (!latest.sent || !row || (row.status !== 'error' && row.status !== 'stopped')))
           throw Error('Already assigned. Use follow or redirect on ' + latest.target.id)
         if (!['opus', 'sol', 'fable'].includes(required(r.model))) throw Error('Choose opus, sol or fable')
         if (!r.cwd && !r.readOnly) throw Error('Select an explicit worktree for implementation.')
-        const target = this.fleet.target(project, r.cwd || source.repo, r.model!)
+        const target = this.fleet.target(project, r.cwd || review?.cwd || source.repo, r.model!)
         if (r.cwd && canonical(target.cwd) === canonical(this.cwd) && !r.readOnly)
           throw Error('Use a separate checkout for edits or specify readOnly for investigation.')
         if (r.cwd && !r.readOnly) {
@@ -551,7 +610,7 @@ export class Chief {
           target.cwd +
           '. Do not delegate, merge or update Beads. Report evidence and remaining gaps.\n' +
           (r.readOnly ? 'Read-only investigation. Do not change any files.\n' : '') +
-          required(r.text)
+          (review ? await this.request(project, i, review) : required(r.text))
         const d: Delivery = {
           id,
           target,
@@ -658,6 +717,127 @@ export class Chief {
     }
   }
 
+  private reviews(project: string) {
+    return this.store.db
+      .prepare('select issue, body from reviews where project=? order by rowid')
+      .all(project)
+      .map((r) => ({ issue: String(r.issue), body: JSON.parse(String(r.body)) as Review }))
+  }
+  private saveReview(project: string, issue: string, body: Review) {
+    this.store.db
+      .prepare('insert into reviews values(?,?,?) on conflict(project,issue) do update set body=excluded.body')
+      .run(project, issue, JSON.stringify(body))
+  }
+  /** The next review task for an issue. */
+  private async propose(project: string, r: Request) {
+    const subject = await this.tracker(project).show(required(r.review))
+    if (!Array.isArray(r.evidence) || !r.evidence.length) throw Error('Cite the evidence to review')
+    if (r.path && !r.base) throw Error('Choose a base commit for this path')
+    const last = (await this.rounds(project, subject)).at(-1)
+    if (last && !last.disposed && (last.answer || ['pending', 'running', 'blocked'].includes(last.state)))
+      throw Error(`Finish and close review ${last.issue} first`)
+    const root = this.fleet.projects.find((p) => p.id === project)!.start!.repo
+    const { cwd } = this.fleet.target(project, r.cwd || root, 'fable')
+    const body: Review = {
+      subject: subject.id,
+      round: (last?.round ?? 0) + 1,
+      criteria: criteria(subject),
+      cwd,
+      change: r.base ? pin(cwd, r.base, r.path) : undefined,
+    }
+    const task = {
+      title: `Fable review ${body.round} of ${subject.id}: ${subject.title}`.slice(0, 500),
+      description: brief(body, required(r.text), r.evidence.map(required)),
+      acceptance: 'Fable gives a verdict on this exact version and Astra responds to it.',
+      next: 'Assign to fable with readOnly.',
+    }
+    return { body, task }
+  }
+  /** The tracked request, with earlier answers and Astra's responses. */
+  private async request(project: string, i: Issue, { subject, round }: Review) {
+    const rounds = await this.rounds(project, await this.tracker(project).show(subject))
+    const earlier = rounds.filter((x) => x.round < round && x.answer)
+    return [
+      i.description,
+      ...earlier.map(
+        (x) => `Round ${x.round} (${x.issue}):\n${x.request}\n\nAnswer:\n${x.answer!.text}\n\nAstra's response:\n${x.disposition}`,
+      ),
+      ...(earlier.length
+        ? ['Say which earlier objections are resolved, which still stand, and whether the responses hold up.']
+        : []),
+    ].join('\n\n')
+  }
+  /** Every review of an issue. State is derived on each read. Only the answer is kept. */
+  private async rounds(project: string, subject: Issue, tracked?: Map<string, Issue>) {
+    const reviews = this.reviews(project).filter((x) => x.body.subject === subject.id)
+    const issues = tracked ?? (await this.tracker(project).snapshot(reviews.map((x) => x.issue)))
+    const result = []
+    for (const { issue, body } of reviews) {
+      const i = issues.get(issue)
+      const { round, change, cwd } = body
+      const assessment = await this.assess(project, issue, body, subject)
+      const disposed = i?.status === 'closed'
+      result.push({
+        issue, round, change, cwd, ...assessment, disposed,
+        request: i?.description, disposition: disposed ? i.notes : undefined,
+      })
+    }
+    return result
+  }
+  private async assess(project: string, issue: string, review: Review, subject: Issue) {
+    const d = this.deliveries
+      .filter(
+        (d) =>
+          d.origin === 'worker' &&
+          d.action.type === 'delegate' &&
+          d.issue === issue &&
+          d.target.projectId === project,
+      )
+      .at(-1)
+    const found = this.fleet.threads.find((t) => t.id === d?.target.id)
+    const as = (state: string, reason?: string, answer?: Answer) => ({
+      state, reason, answer, verdict: answer?.verdict,
+      thread: answer?.thread ?? d?.target.id,
+      model: answer?.model ?? found?.model,
+      run: answer?.run ?? found?.runId,
+      url: found?.url,
+    })
+    if (!d) return as('missing', 'Not dispatched')
+    if (!observes(this.store.prefs(), d.target)) return as('missing', 'The review thread is excluded')
+    if (!review.answer) {
+      if (d.rejected) return as('failed', d.rejected)
+      if (!d.sent) return as('pending', 'Dispatch is not confirmed')
+      if (!found) return as('missing', 'The review thread is unavailable')
+      try {
+        this.fleet.assertTarget(found, d.target)
+      } catch (e) {
+        return as('failed', error(e))
+      }
+      if (found.pending.length) return as('blocked', found.pending[0].text)
+      if (found.status === 'running') return as('running')
+      if (!found.runId || found.status === 'unknown') return as('unknown', 'No confirmed run')
+      const full = await this.fleet.read(found.id)
+      this.observe(full, issue)
+      if (full.runId !== found.runId || full.status !== found.status) return as('running')
+      if (full.status !== 'idle') return as('failed', 'The review ' + full.status)
+      const last = full.messages.filter((m) => m.role === 'assistant').at(-1)
+      const decision = last && verdict(last.text)
+      if (!decision) return as('failed', 'The review finished without a verdict')
+      const { id, text } = last
+      review.answer = { id, text, thread: full.id, model: full.model, run: full.runId, verdict: decision }
+      this.transaction(() => {
+        this.saveReview(project, issue, review)
+        this.memory.record({
+          project, issue, thread: full.id, ref: id, kind: 'independent review', text, key: 'review/' + issue,
+        })
+      })
+    }
+    const stale =
+      review.criteria !== criteria(subject)
+        ? 'The criteria changed'
+        : review.change && moved(review.cwd, review.change)
+    return as(stale ? 'stale' : 'completed', stale, review.answer)
+  }
   private consume(project: string, issue: string, delivery: string) {
     const prefix = project + '/' + issue + '/'
     this.store.db
