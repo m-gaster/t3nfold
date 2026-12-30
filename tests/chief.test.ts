@@ -99,9 +99,14 @@ class SimulatedFleet implements Pick<
     if (action.type === 'delegate' || action.type === 'reply') {
       if (thread.status !== 'running') thread.runId = randomUUID()
       thread.status = 'running'
+      thread.settled = false
       this.message(target.id, 'user', action.text, id)
     } else if (action.type === 'stop') {
       this.finish(target.id, 'stopped')
+    } else if (action.type === 'settle') {
+      if (thread.runId !== target.runId) throw new Rejected('The thread received another run before settlement.')
+      thread.settled = true
+      thread.revision = randomUUID()
     } else {
       assert.fail('Unexpected action ' + action.type)
     }
@@ -1038,6 +1043,111 @@ test('a verdict counts only for the latest request, run and destination', async 
   const answered = await state()
   assert.deepEqual([answered.state, answered.verdict, answered.run], ['completed', 'object', run])
   assert.equal(reviews().length, 1)
+})
+
+test('closing an issue settles its chats once, and keeps those with other activity open', async (t) => {
+  const f = await reviewed(t)
+  const { fleet } = f
+  const settles = (thread: string) => fleet.calls.filter((c) => c.action.type === 'settle' && c.target.id === thread)
+  const answered = async (text: string) => {
+    const issue = await f.propose(f.chief, text)
+    const { thread } = await f.dispatch(f.chief, issue)
+    fleet.message(thread, 'assistant', 'VERDICT: agree')
+    fleet.finish(thread)
+    await f.rounds(f.chief)
+    return { issue, thread }
+  }
+  const close = async ({ issue }: { issue: Issue }, chief = f.chief) =>
+    ((await f.close(chief, issue, 'Accepted')) as { chats: { thread: string; state: string }[] }).chats
+
+  const plain = await answered('One')
+  const run = fleet.thread(plain.thread).runId
+  assert.deepEqual(await close(plain), [{ thread: plain.thread, state: 'settled' }])
+  assert.equal(settles(plain.thread)[0].target.runId, run)
+  await f.chief.tick()
+  assert.equal(settles(plain.thread).length, 1)
+
+  // A run after the answer is not what the closure relied on.
+  const continued = await answered('Two')
+  fleet.thread(continued.thread).runId = 'later'
+  assert.match((await close(continued))[0].state, /not settled after closure: it has a different run/)
+  assert.equal(settles(continued.thread).length, 0)
+
+  // A run that starts just before the request is refused by T3 itself.
+  const raced = await answered('Three')
+  const send = fleet.send.bind(fleet)
+  fleet.send = async (target, action, id) => {
+    if (action.type === 'settle') fleet.thread(target.id).runId = 'raced'
+    return send(target, action, id)
+  }
+  assert.match((await close(raced))[0].state, /another run before settlement/)
+  fleet.send = send
+  assert.equal(fleet.thread(raced.thread).settled, false)
+  await f.chief.tick()
+  assert.equal(settles(raced.thread).length, 1)
+  assert.match(f.chief.memory.recent([project], 100, 'delivery refused')[0].text, /not settled after closure/)
+
+  // An abandoned round settles too.
+  const issue = await f.propose(f.chief, 'Four')
+  const { thread } = await f.dispatch(f.chief, issue)
+  fleet.finish(thread)
+  const abandoned = (await f.chief.tool({
+    op: 'close', abandon: true, issue: issue.id, text: 'No verdict', generation: f.current,
+  })) as { chats: unknown }
+  assert.deepEqual(abandoned.chats, [{ thread, state: 'settled' }])
+
+  // The issue stays closed while an unconfirmed settlement waits, and a restart retries the same command.
+  for (const loss of ['before dispatch', 'after dispatch'] as const) {
+    const lost = await answered(loss)
+    fleet.send = async (target, action, id) => {
+      if (action.type === 'settle') fleet.loseNext = loss
+      return send(target, action, id)
+    }
+    assert.match((await close(lost))[0].state, /not confirmed/)
+    assert.ok(f.chief.view().check.gaps.includes('delivery'))
+    assert.equal((await f.tracker.show(lost.issue.id)).status, 'closed')
+    fleet.send = send
+    f.chief = f.restart()
+    await f.chief.tick()
+    assert.equal(fleet.thread(lost.thread).settled, true)
+    assert.equal(new Set(settles(lost.thread).map((c) => c.id)).size, 1)
+    assert.ok(!f.chief.view().check.gaps.includes('delivery'))
+  }
+  // An unconfirmed settlement gives way to a reply that arrives first.
+  const late = await answered('Late reply')
+  fleet.send = async (target, action, id) => {
+    if (action.type === 'settle') fleet.loseNext = 'before dispatch'
+    return send(target, action, id)
+  }
+  await close(late)
+  fleet.send = send
+  fleet.thread(late.thread).runId = 'reply'
+  await f.chief.tick()
+  assert.equal(fleet.thread(late.thread).settled, false)
+  assert.equal(settles(late.thread).length, 1)
+})
+
+test('closing settles replaced attempts, but not one the owner went on using', async (t) => {
+  const f = fixture(t)
+  await supervisor(f.chief)
+  const issue = await create(f.chief, 'Replace workers')
+  const current = await generation(f.chief)
+  const threads: string[] = []
+  for (let n = 0; n < 3; n++) {
+    const { thread } = await assign(f.chief, issue, current)
+    threads.push(thread)
+    if (n < 2) await f.chief.tool({ op: 'stop', thread, generation: current, text: 'Replace it' })
+    else f.fleet.finish(thread)
+  }
+  f.fleet.message(threads[0], 'user', 'Something else')
+  const receipt = (await f.chief.tool({
+    op: 'verify', issue: issue.id, generation: current, argv: [process.execPath, '-e', ''],
+  })) as { id: string }
+  const { chats } = (await f.chief.tool({
+    op: 'close', issue: issue.id, text: 'Done', receipt: receipt.id, generation: current,
+  })) as { chats: { state: string }[] }
+  assert.match(chats[0].state, /outside the assignment/)
+  assert.deepEqual(threads.map((id) => f.fleet.thread(id).settled), [false, true, true])
 })
 
 test('a stored answer stays inspectable after its thread changes, but cannot close normally', async (t) => {

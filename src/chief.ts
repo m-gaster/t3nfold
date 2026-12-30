@@ -20,7 +20,7 @@ type Delivery = {
   id: string
   target: Target
   action: Action
-  origin: 'owner' | 'agent' | 'event' | 'worker' | 'briefing'
+  origin: 'owner' | 'agent' | 'event' | 'worker' | 'briefing' | 'closure'
   issue?: string
   generation: number
   criteria?: string
@@ -271,6 +271,7 @@ export class Chief {
   }
   private async deliver(d: Delivery) {
     if (d.sent || d.rejected) return
+    if (d.action.type === 'settle') return this.settleChat(d)
     const { target: t, action: a, id } = d
     if (d.origin !== 'worker' && t.id !== this.session) {
       this.reject(d, 'Conversation replaced')
@@ -361,6 +362,54 @@ export class Chief {
       }
       throw e
     }
+  }
+  /** Settles one chat of a closed issue in T3, unless something happened there that the closure did not cover. */
+  private async settleChat(d: Delivery) {
+    const { target: t } = d
+    const open = (why: string) => this.reject(d, 'The T3 chat was not settled after closure: ' + why)
+    const found = this.fleet.threads.find((x) => x.id === t.id)
+    if (!found) return open('it is unavailable')
+    if (modeFor(this.store.prefs().supervision, t) === 'manual') return open('supervision is Manual')
+    try {
+      this.fleet.assertTarget(found, t)
+    } catch (e) {
+      return open(error(e))
+    }
+    const now = await this.fleet.read(t.id)
+    if (!now.settled) {
+      if (!t.runId || now.runId !== t.runId) return open('it has a different run')
+      if (now.status === 'running' || now.pending.length) return open('it is still active')
+      const asked = now.messages.findLast((m) => m.role === 'user')
+      if (asked && ![`automatic/${asked.id}`, `seen/${asked.id}`].some((key) => this.store.get(key, false)))
+        return open('it has a message from outside the assignment')
+      try {
+        await this.fleet.send(t, d.action, d.id)
+      } catch (e) {
+        if (e instanceof Rejected) return open(error(e))
+        throw e
+      }
+    }
+    d.sent = true
+    this.save(d)
+  }
+  /** Every chat assigned to a closed issue, with the run each had then. `run` is the one the closure relied on. */
+  private settlements(project: string, issue: string, thread?: string, run?: string) {
+    return this.deliveries.flatMap((x): Delivery[] => {
+      if (x.origin !== 'worker' || x.action.type !== 'delegate' || x.issue !== issue || x.target.projectId !== project) return []
+      const row = this.fleet.threads.find((t) => t.id === x.target.id)
+      if (!row || row.settled) return []
+      return [{
+        id: randomUUID(), origin: 'closure', action: { type: 'settle' }, issue, generation: this.generation,
+        target: { ...x.target, runId: row.id === thread ? run : row.runId },
+      }]
+    })
+  }
+  /** The issue is already closed, so a failure here is reported and never undoes that. Later checks retry it. */
+  private async settleChats(chats: Delivery[]) {
+    for (const d of chats) await this.deliver(d).catch(() => {})
+    return chats.map((d) => ({
+      thread: d.target.id, state: d.sent ? 'settled' : d.rejected ?? 'Settlement is not confirmed. t3nfold will retry it.',
+    }))
   }
   /**
    * The conversation whose coverage can be recorded, or undefined if that is in any doubt. It reads only the store, so
@@ -534,7 +583,7 @@ export class Chief {
       .filter((d) => d.origin === 'owner' && !d.spoken && !d.sent)
     const { excludedProjects } = this.store.prefs()
     const gaps = new Set([...this.gaps].flatMap(([id, found]) => (excludedProjects.includes(id) ? [] : [...found])))
-    if (deliveries.some((d) => ['worker', 'event'].includes(d.origin) && !d.sent && !d.rejected && !this.hidden(d.target)))
+    if (deliveries.some((d) => ['worker', 'event', 'closure'].includes(d.origin) && !d.sent && !d.rejected && !this.hidden(d.target)))
       gaps.add('delivery')
     const routine = this.routine(deliveries)
     const sentHere = new Map(deliveries.map((d) => [d.id, d]))
@@ -1475,7 +1524,9 @@ export class Chief {
           (round ? '\n' + stamp({ ...round, disposed: true }) : '')
         await bd.close(issue, link.actor, evidence)
         this.endRedirects([{ project, issue }])
+        const chats = this.settlements(project, issue, row.id, round?.run ?? row.runId)
         this.transaction(() => {
+          for (const d of chats) this.save(d)
           this.verification.recordClosure(receipt.id, row.id, redact(evidence), {
             explanation: redact(explanation),
             ...this.closureAncestry(row),
@@ -1486,7 +1537,7 @@ export class Chief {
           })
         })
         this.consume(project, issue, 'verified/' + receipt.id)
-        return { result: { closed: issue, evidence } }
+        return { result: { closed: issue, evidence, chats: await this.settleChats(chats) } }
       }
       throw Error('Unknown operation or missing arguments')
     })
@@ -1814,9 +1865,13 @@ export class Chief {
     review.abandoned ??= { state: round.state, reason: round.reason }
     this.saveReview(project, i.id, review)
     await bd.close(i.id, link.actor, evidence)
-    this.memory.record({ project, issue: i.id, thread: round.thread, kind: 'review abandoned', text: evidence })
+    const chats = this.settlements(project, i.id, round.thread, round.run)
+    this.transaction(() => {
+      for (const d of chats) this.save(d)
+      this.memory.record({ project, issue: i.id, thread: round.thread, kind: 'review abandoned', text: evidence })
+    })
     this.consume(project, i.id, 'closed')
-    return { closed: i.id, evidence }
+    return { closed: i.id, evidence, chats: await this.settleChats(chats) }
   }
   /** The tracked request, with earlier answers and Astra's responses. */
   private async request(project: string, i: Issue, { subject, round }: Review) {
@@ -1968,7 +2023,7 @@ export class Chief {
     const { project, issue, actor } = link
     const bd = this.tracker(project)
     const last = deliveries
-      .filter((d) => d.target.projectId === project && d.issue === issue && !d.rejected)
+      .filter((d) => d.origin !== 'closure' && d.target.projectId === project && d.issue === issue && !d.rejected)
       .at(-1)
     const key = project + '/' + issue + '/'
     const notice = (why: string, body: string, ref?: string) =>
