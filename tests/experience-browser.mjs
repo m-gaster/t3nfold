@@ -67,14 +67,25 @@ try {
     await page.screenshot({ path: join(shots, name + '.png') })
   }
   const size = (width, height) => page.setViewportSize({ width, height })
-  const card = page.locator('.chief .standing')
+  const card = page.locator('.chief .standing') // the whole list, in Status
+  const waiting = page.locator('.waiting') // the first request, with its controls
+  const line = page.locator('.exception button') // the one line that stays on the page
+  const side = page.locator('.astraSide')
+  const toggle = page.locator('.frameBar > button')
+  /** Opens a view of the workspace, as the owner does. */
+  const view = async (name) => {
+    if (!(await side.count())) await toggle.click()
+    await side.locator('.sideTabs').getByRole('button', { name }).click()
+    await page.locator(`.astraSide[aria-label=${name}]`).waitFor()
+  }
+  const menu = async (name) => { await page.getByLabel('Conversation menu').click(); await button(name).click() }
   const composer = page.getByLabel('Message to Astra')
   /** A fresh return in the same tab, without what was left there. */
   const load = async (hash = '') => {
-    await page.evaluate(() => sessionStorage.clear()).catch(() => {})
+    await page.evaluate(() => { sessionStorage.clear(); localStorage.clear() }).catch(() => {})
     await page.goto('about:blank')
     await page.goto(base + '/' + hash)
-    await page.locator(hash === '#focus' ? 'main h1' : '.standing strong').first().waitFor()
+    await page.locator(hash === '#focus' ? 'main h1' : '.frameBar > button').first().waitFor()
   }
   const button = (name, exact = true) => page.getByRole('button', { name, exact }).filter({ visible: true })
   const log = page.getByRole('log')
@@ -92,6 +103,7 @@ try {
       const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
       return { ok: r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight + 0.5 && r.right <= innerWidth + 0.5 && !!hit && (e.contains(hit) || hit.contains(e)), r: [r.x, r.y, r.right, r.bottom].map(Math.round) }
     })
+    if (!at.ok) await shot('unreachable')
     assert.ok(at.ok, name + ' at ' + JSON.stringify(page.viewportSize()) + ': ' + at.r)
   }
 
@@ -105,13 +117,15 @@ try {
 
   // The return to design for: 150 new records, 40 automated turns and nothing waiting. Astra opens first.
   const quiet = 'No requests in visible work'
-  for (const [name, w, h] of [['desktop', 1360, 850], ['phone', 390, 844]]) {
+  for (const [name, w, h] of [['desktop', 1440, 900], ['phone', 390, 844]]) {
     await size(w, h)
     await load()
-    await card.getByText(quiet + '.').waitFor()
-    // The quiet page gives no totals. They are in Evidence, with their capture time.
-    assert.doesNotMatch(await page.locator('.astraCard').innerText(), /record|150/)
-    assert.doesNotMatch(await page.locator('.cardLinks').innerText(), /\d+ new/)
+    await log.locator('article').first().waitFor()
+    // The quiet page says nothing about requests and gives no totals. They are in Evidence, with their capture time.
+    await page.waitForTimeout(300)
+    assert.equal(await line.count(), 0)
+    assert.equal(await side.count(), 0)
+    assert.doesNotMatch(await page.locator('.astraFrame').innerText(), /record|150/)
     assert.equal(await page.getByRole('alert').count(), 0)
     assert.equal(await log.locator('article').count(), 82)
     // The last exchange is on screen without a click, and one click away from anywhere else.
@@ -123,8 +137,12 @@ try {
     await button('Latest').click()
     assert.ok(await log.evaluate((l) => l.scrollHeight - l.scrollTop - l.clientHeight < 2))
     assert.equal(await button('Latest').count(), 0)
-    await button(/^Your last message/).click()
+    await menu(/^Your last message/)
     assert.deepEqual(await top(), ['m-owner-last', 0])
+    await view('Status')
+    await card.getByText(quiet + '.').waitFor()
+    assert.doesNotMatch(await side.innerText(), /record|150/)
+    await button('Close status').click()
   }
   assert.deepEqual(posts, [], 'returning sends nothing')
 
@@ -170,6 +188,9 @@ try {
     await page.locator('.inboxPanel .standing strong').filter({ hasText: exact }).waitFor()
     await shut()
     await button('Astra').click()
+    await line.locator('strong').filter({ hasText: exact }).waitFor()
+    if (!name.startsWith('refused')) await line.getByText(detail).waitFor()
+    await line.click()
     await card.locator('strong[role=status]').filter({ hasText: exact }).waitFor()
     await card.getByText(detail).waitFor()
     assert.equal(await page.getByText(quiet + '.', { exact: true }).count(), 0, name)
@@ -207,17 +228,18 @@ try {
   state = snapshot([task('w3')])
   chief.workers = { 'fixture/w3': 'app-3' }
   await load()
-  await card.getByText('Needs you.').waitFor()
-  await card.getByText('Astra’s worker on app-3').waitFor()
+  await line.getByText('Needs you.').waitFor()
+  await waiting.getByText('Astra’s worker on app-3').waitFor()
   await page.keyboard.press('i')
   await page.locator('.row', { hasText: 'Astra’s worker on app-3' }).waitFor()
   await shut()
-  assert.equal(await card.getByText('more after this').count(), 0)
+  assert.doesNotMatch(await line.innerText(), / more/)
+  assert.equal(await side.count(), 0, 'a request does not open the workspace')
   await shot('worker-desktop')
   await size(390, 844)
   await shot('worker-phone')
   await size(1360, 850)
-  await card.getByRole('button', { name: /^Approve/ }).click()
+  await waiting.getByRole('button', { name: /^Approve/ }).click()
   await page.waitForTimeout(300)
   const acted = posts.findLast((p) => p.path === '/api/act')
   assert.equal(acted.id, 'fixture/w3')
@@ -260,42 +282,32 @@ try {
   const end = button('End conversation')
   await composer.fill('A draft')
   const height = (s) => page.locator(s).evaluate((e) => Math.round(e.getBoundingClientRect().height))
-  const show = async (view) => { if (await button(view).count()) await button(view).first().click() }
   const measured = []
-  await button(/^Summary/).first().click()
+  await view('Summary')
   await button('Edit summary').click()
-  for (const [w, h] of sizes) for (const side of ['Summary', 'Decisions', 'Evidence']) {
+  for (const [w, h] of sizes) for (const name of ['Summary', 'Decisions', 'Evidence', 'Status']) {
     await size(w, h)
     await page.waitForTimeout(60)
-    const views = w < 900 && h < 750
-    if (views) await page.locator('.views button').nth(2).click()
-    await page.locator('.sideHead').getByRole('button', { name: side, exact: true }).click()
-    if (side === 'Evidence' && !(await page.locator('#chief-feedback').isVisible())) await page.getByText('Optional feedback', { exact: true }).click()
-    for (const [locator, name] of [[banner.getByRole('button', { name: 'Answer' }), 'Answer'], [composer, 'composer'], [button('Send'), 'Send'], [end, 'End'], [button('Close ' + side.toLowerCase()), 'Close']])
-      await reachable(locator, name + ' with ' + side)
+    await view(name)
+    if (name === 'Evidence' && !(await page.locator('#chief-feedback').isVisible())) await page.getByText('Optional feedback', { exact: true }).click()
+    for (const [locator, what] of [[banner.getByRole('button', { name: 'Answer' }), 'Answer'], [line, 'the request line'], [composer, 'composer'], [button('Send'), 'Send'], [end, 'End'], [toggle, 'Workspace'], [button('Close ' + name.toLowerCase()), 'Close']])
+      await reachable(locator, what + ' with ' + name)
     // The whole notice can be read, by scrolling it if needed.
     const fit = await notice.evaluate((e) => ({ w: e.scrollWidth - e.clientWidth, h: e.scrollHeight - e.clientHeight, y: getComputedStyle(e).overflowY }))
     assert.ok(fit.w <= 0 && (fit.h <= 0 || fit.y === 'auto'), 'notice at ' + [w, h] + JSON.stringify(fit))
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), 'page scroll at ' + [w, h])
-    const row = { size: w + '×' + h, side, panel: await height('.astraSide'), notice: await height('.chiefTalk') }
-    await shot(`panel-${side}-${w}x${h}`)
-    if (views) {
-      await button('Status').click()
-      row.status = await height('.astraCard')
-      if (side === 'Summary') await shot(`status-${w}x${h}`)
-      await button('Conversation').click()
-      row.conversation = await height('.messages')
-      await clear(w + '×' + h)
-      if (side === 'Summary') await shot(`talk-${w}x${h}`)
-      assert.ok(Math.min(row.panel, row.status, row.conversation) >= 130, JSON.stringify(row))
-    } else {
-      row.conversation = await height('.messages')
-      await clear(w + '×' + h)
-      assert.ok(row.conversation >= 160, JSON.stringify(row))
-    }
+    const row = { size: w + '×' + h, side: name, panel: await height('.astraSide'), notice: await height('.chiefTalk') }
+    await shot(`panel-${name}-${w}x${h}`)
+    // Wide, the conversation is beside it. Narrow, it is one press away.
+    if (w < 900 && !(await log.isVisible())) await button('Close ' + name.toLowerCase()).click()
+    row.waiting = await waiting.isVisible() ? await height('.waiting') : 0
+    row.conversation = await height('.messages')
+    await clear(w + '×' + h)
+    if (name === 'Summary') await shot(`talk-${w}x${h}`)
+    assert.ok(Math.min(row.panel, row.conversation) >= (w < 900 && h < 750 ? 130 : 160), JSON.stringify(row))
     measured.push(row)
   }
-  console.table(measured.filter((r) => r.side === 'Evidence'))
+  console.table(measured.filter((r) => ['Evidence', 'Status'].includes(r.side)))
 
   // Answering from the banner reaches the question at every size.
   for (const [w, h] of sizes) {
@@ -308,24 +320,32 @@ try {
     const sendAnswer = page.getByRole('button', { name: 'Send answer' })
     await sendAnswer.scrollIntoViewIfNeeded()
     await reachable(sendAnswer, 'Send answer')
+    assert.equal(await field.count(), 1, 'one place to answer')
   }
   assert.equal(await page.evaluate(() => window.talks), 1, 'panels and resizing keep the same conversation')
   assert.equal(await composer.inputValue(), 'A draft')
   await size(1360, 850)
 
   // Resizing while typing keeps the text, cursor, panel, place in the conversation and Talk.
-  await button(/^Evidence/).first().click()
+  if (await side.count()) await page.keyboard.press('Escape')
   await size(390, 844)
   await log.evaluate((l) => l.scrollTo(0, l.querySelector('#m-a10').offsetTop))
   await composer.focus()
   await composer.evaluate((e) => e.setSelectionRange(3, 3))
   await page.waitForTimeout(100)
   const reading = (await top())[0]
+  await size(1360, 850)
+  await view('Evidence')
+  await composer.focus()
+  await size(390, 844)
   for (const [w, h] of [[390, 500], [844, 390], [390, 844]]) await size(w, h), await page.waitForTimeout(120)
-  assert.equal((await top())[0], reading)
   assert.ok(await page.locator('.astraSide[aria-label=Evidence]').isVisible())
   assert.deepEqual(await composer.evaluate((e) => [e === document.activeElement, e.value, e.selectionStart]), [true, 'A draft', 3])
   assert.equal(await end.count(), 1)
+  await page.keyboard.press('Escape')
+  await side.waitFor({ state: 'detached' })
+  await page.waitForTimeout(100)
+  assert.equal((await top())[0], reading)
 
   // Leaving Astra, or covering it, ends Talk. Words that did not arrive stay on the card.
   chief.unconfirmed = [{ text: 'Hold the second worker', sent: false }]
@@ -339,9 +359,9 @@ try {
   chief.asks = []
   await button('Astra').click()
   assert.equal(await button('Talk').count(), 1)
-  await card.getByText('“Hold the second worker” will not be sent again.').waitFor()
+  await waiting.getByText('“Hold the second worker” will not be sent again.').waitFor()
   await page.reload()
-  await card.getByText('“Hold the second worker” will not be sent again.').waitFor()
+  await waiting.getByText('“Hold the second worker” will not be sent again.').waitFor()
   await banner.waitFor({ state: 'detached' })
 
   // Every draft survives a reload, and a retry reuses its command.
@@ -350,7 +370,7 @@ try {
   await load()
   await composer.fill('Look at app-3 again.')
   await page.getByLabel('Answer: ' + ask().text).fill('Keep the old order.')
-  await button(/^Evidence/).click()
+  await view('Evidence')
   await page.getByText('Optional feedback', { exact: true }).click()
   await page.locator('#chief-feedback').fill('Fewer updates.')
   drop = true
@@ -372,7 +392,7 @@ try {
   reset()
   chief.feedback = undefined
   await load()
-  await button(/^Evidence/).click()
+  await view('Evidence')
   const objective = (id) => page.locator('.objective').filter({ has: page.locator('.objectiveHead', { hasText: `(${id})` }) })
   const row = objective('app-0')
   assert.equal(await page.locator('.objectiveHead', { hasText: 'Export range' }).count(), 2)
@@ -394,7 +414,7 @@ try {
   const newer = page.getByText(/^Newer activity: 3 records since this capture, the last .+\. Not included below\.$/)
   await newer.waitFor()
   await button('Mark 150 new records reviewed').waitFor()
-  assert.doesNotMatch(await page.locator('.astraCard').innerText(), /record|150/)
+  assert.doesNotMatch(await page.locator('.astraFrame').innerText(), /record|150/)
   await shot('newer-desktop')
   await size(390, 844)
   await reachable(newer, 'newer activity')
@@ -409,9 +429,9 @@ try {
   await shot('evidence-closed-desktop')
   await row.locator('.objectiveHead').click()
   await page.getByText('Includes 143 not shown in closed rows and notes.', { exact: false }).waitFor()
-  const line = (name) => row.locator('tr', { has: page.getByRole('rowheader', { name }) }).locator('td')
-  assert.deepEqual(await line('Worker’s claim').allInnerTexts(), ['Export passes. · 902', 'Worker outcome report for objective 0. ' + 'Mechanical detail. '.repeat(20).trim() + ' · 6 +1'])
-  assert.deepEqual(await line('Closure').allInnerTexts(), ['–', 'No closure receipt in this briefing'])
+  const cell = (name) => row.locator('tr', { has: page.getByRole('rowheader', { name }) }).locator('td')
+  assert.deepEqual(await cell('Worker’s claim').allInnerTexts(), ['Export passes. · 902', 'Worker outcome report for objective 0. ' + 'Mechanical detail. '.repeat(20).trim() + ' · 6 +1'])
+  assert.deepEqual(await cell('Closure').allInnerTexts(), ['–', 'No closure receipt in this briefing'])
   // A setup is always whole, and a note opens on request.
   assert.equal(await row.locator('#record-901 .sourceText').innerText(), setup)
   assert.equal(await row.locator('#record-8').count(), 0)
@@ -419,7 +439,7 @@ try {
   await row.locator('#record-8').waitFor()
   await shot('evidence-open-desktop')
   await row.getByRole('button', { name: 'Hide 3 notes' }).click()
-  await line('Independent check').getByRole('button').click()
+  await cell('Independent check').getByRole('button').click()
   const nowAt = (id) => page.locator('#record-' + id).evaluate((e) => Math.abs(e.getBoundingClientRect().top - e.closest('.sideBody').getBoundingClientRect().top) < 2)
   assert.ok(await nowAt(7))
   const opened = chief.briefing.id
@@ -430,13 +450,13 @@ try {
   await row.locator('.rowLinks').getByRole('button', { name: 'Test setup' }).click()
   assert.ok(await nowAt(901))
   await shot('evidence-setup-desktop')
-  const side = page.locator('.sideBody')
-  await side.evaluate((e) => e.scrollBy(0, 40))
+  const body = page.locator('.sideBody')
+  await body.evaluate((e) => e.scrollBy(0, 40))
   await page.waitForTimeout(100)
-  const scrolled = await side.evaluate((e) => e.scrollTop)
+  const scrolled = await body.evaluate((e) => e.scrollTop)
   await page.reload()
   await page.locator('#record-901').waitFor()
-  assert.equal(await side.evaluate((e) => e.scrollTop), scrolled)
+  assert.equal(await body.evaluate((e) => e.scrollTop), scrolled)
   await page.goBack()
   await page.waitForFunction((hash) => location.hash === hash, `#evidence/${opened}/${group}/7`)
   assert.ok(await nowAt(7))
@@ -453,10 +473,10 @@ try {
 
   // On a phone the columns stack. The place holds through another view and other window sizes.
   await size(390, 844)
-  await line('Worker’s claim').first().getByText('902').waitFor()
-  await side.evaluate((e) => e.scrollTo(0, 0))
+  await cell('Worker’s claim').first().getByText('902').waitFor()
+  await body.evaluate((e) => e.scrollTo(0, 0))
   await row.locator('.objectiveHead').evaluate((e) => e.scrollIntoView())
-  const closure = line('Closure').getByText('No closure receipt in this briefing')
+  const closure = cell('Closure').getByText('No closure receipt in this briefing')
   assert.ok(await closure.evaluate((e) => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= innerWidth))
   await shot('evidence-open-phone')
   await closure.evaluate((e) => e.scrollIntoView({ block: 'center' }))
@@ -464,11 +484,12 @@ try {
   await size(390, 500)
   await row.locator('table').evaluate((e) => e.scrollIntoView())
   await page.waitForTimeout(100)
-  const before = await side.evaluate((e) => e.scrollTop)
+  const before = await body.evaluate((e) => e.scrollTop)
   await shot('evidence-open-390x500')
-  await button('Conversation').click()
-  await button('Evidence').first().click()
-  assert.equal(await side.evaluate((e) => e.scrollTop), before)
+  await button('Close evidence').click()
+  assert.ok(await log.isVisible())
+  await view('Evidence')
+  assert.equal(await body.evaluate((e) => e.scrollTop), before)
   await size(1360, 850)
 
   // Reviewing one objective sends only its new records.
@@ -500,13 +521,15 @@ try {
       await reachable(locator, name + ' while redirecting')
     // Only the title may be cut short, never the issue ID.
     assert.ok(await page.locator('.aboutRest').evaluate((e) => e.getBoundingClientRect().left <= e.parentElement.getBoundingClientRect().right), 'issue ID at ' + [w, h])
-    if (await button('Conversation').count()) await button('Conversation').click()
+    if (await side.count()) await button('Close evidence').click()
     assert.ok(await height('.messages') >= (h === 380 ? 110 : w < 900 && h < 750 ? 130 : 160), 'conversation while redirecting at ' + [w, h, await height('.messages')])
     await clear('while redirecting')
     await shot(`redirect-${w}x${h}`)
   }
   await size(1360, 850)
   chief.asks = []
+  await view('Evidence')
+  await button('Pin').click()
   drop = true
   await button('Send').click()
   await page.locator('.writer [role=alert]').waitFor()
@@ -538,14 +561,14 @@ try {
   const at = async (hash) => {
     await page.goto('about:blank')
     await page.goto(base + '/' + hash)
-    await page.locator('.astraSide').waitFor()
+    await side.waitFor()
   }
   await at('#evidence/' + older.id)
   await page.getByText('This is an earlier briefing.', { exact: false }).waitFor()
   await page.getByText(/^Captured Jan 5, 2026/).waitFor()
   const texts = []
   for (const id of ['33333333-3333-4333-8333-333333333333', 'nonsense', '%E0%A4%A']) {
-    if (id.startsWith('%')) { await page.goto('about:blank'); await page.goto(base + '/#evidence/' + id); await card.waitFor(); continue }
+    if (id.startsWith('%')) { await page.goto('about:blank'); await page.goto(base + '/#evidence/' + id); await toggle.waitFor(); continue }
     await at('#evidence/' + id)
     await page.locator('.sideBody').getByText('Some recorded activity is unavailable.').waitFor()
     texts.push(await page.locator('.sideBody').innerText())
@@ -597,6 +620,166 @@ try {
   }
   console.log(`Grouping, on the same 40 automated turns: ${routine.length} qualified.`)
   console.table(reach)
+
+  // The workspace opens only when the owner opens it. Machine updates move neither the page nor the focus.
+  reset()
+  await size(1440, 900)
+  await load()
+  await log.locator('article').first().waitFor()
+  await composer.focus()
+  const still = () => page.evaluate(() => [document.querySelector('[role=log]').scrollTop, document.activeElement.getAttribute('aria-label')])
+  const calmly = await still()
+  const update = (id, text = 'A new finding. ' + id, change = {}) => ({ id, role: 'assistant', text, at: ago(0), ...change })
+  chief.asks = [ask()]
+  chief.information = [ask({ id: 'i1' })]
+  chief.messages = [...chief.messages, update('n1')]
+  chief.briefing = briefing({ id: '44444444-4444-4444-8444-444444444444' })
+  coverage = check({ gaps: ['tracker'] })
+  await line.getByText('A task tracker could not be read.').waitFor()
+  await log.locator('#m-n1').waitFor()
+  assert.equal(await side.count(), 0)
+  assert.deepEqual(await still(), calmly)
+  assert.equal(await waiting.evaluate((e) => e.scrollHeight >= e.clientHeight && e.clientHeight <= innerHeight * 0.4 + 1), true)
+
+  // Closing it returns to whatever opened it, by Escape, by its button or from another view.
+  const focusedOn = (locator, why) => locator.evaluate((e) => e === document.activeElement).then((ok) => assert.ok(ok, why))
+  await line.click()
+  await card.getByText('Needs you.').waitFor()
+  assert.equal(await waiting.count(), 0, 'its controls are in one place')
+  await page.keyboard.press('Escape')
+  await side.waitFor({ state: 'detached' })
+  await focusedOn(line, 'Escape returns to the request line')
+  await toggle.click()
+  await side.locator('.sideTabs').getByRole('button', { name: 'Decisions' }).click()
+  await button('Close decisions').click()
+  await focusedOn(toggle, 'Close returns to Workspace')
+  await menu('Get briefing')
+  await page.locator('.astraSide[aria-label=Evidence]').waitFor()
+  await page.waitForTimeout(200)
+  await page.keyboard.press('Escape')
+  await side.waitFor({ state: 'detached' })
+  await focusedOn(toggle, 'an opener that is gone gives way to Workspace')
+  await page.getByLabel('Conversation menu').click()
+  await line.waitFor()
+  await page.keyboard.press('Escape')
+  await focusedOn(page.getByLabel('Conversation menu'), 'Escape closes the menu')
+  // An update leaves an open view where it is.
+  await view('Evidence')
+  await page.locator('.sideBody').evaluate((e) => e.scrollTo(0, 300))
+  await composer.focus()
+  chief.messages = [...chief.messages, update('n2')]
+  await log.locator('#m-n2').waitFor()
+  assert.equal(await page.locator('.sideBody').evaluate((e) => e.scrollTop), 300)
+  await focusedOn(composer, 'an update leaves the composer focused')
+
+  // Unpinned, it closes when a message is sent. Pinned, it stays, and opens again beside the conversation after a reload.
+  await composer.fill('Go on')
+  await composer.press('Enter')
+  await side.waitFor({ state: 'detached' })
+  await focusedOn(composer, 'sending keeps the composer')
+  await view('Evidence')
+  await button('Pin').click()
+  await composer.fill('Go on')
+  await button('Send').click()
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Message to Astra"]').value)
+  assert.equal(await side.getAttribute('aria-label'), 'Evidence')
+  await page.locator('.sideBody').evaluate((e) => e.scrollTo(0, 0))
+  await shot('needs-desktop')
+  await page.goto('about:blank')
+  await page.goto(base)
+  await page.locator('.astraSide[aria-label=Evidence]').waitFor()
+  // A narrow page opens on the conversation and offers the pinned view as one button.
+  await size(390, 844)
+  await page.goto('about:blank')
+  await page.goto(base)
+  await waiting.waitFor()
+  assert.equal(await side.count(), 0)
+  assert.ok(await log.isVisible())
+  assert.equal(await toggle.innerText(), 'Evidence')
+  coverage = check()
+  await line.getByText('A task tracker').waitFor({ state: 'detached' })
+  await shot('needs-phone')
+  // With Talk on in a very short window, End conversation stays beside the open workspace.
+  await size(390, 500)
+  await talk()
+  await toggle.click()
+  await page.locator('.astraSide[aria-label=Evidence]').waitFor()
+  for (const [locator, name] of [[end, 'End'], [notice, 'the Talk notice'], [composer, 'composer'], [button('Send'), 'Send'], [line, 'the request line'], [button('Close evidence'), 'Close']])
+    await reachable(locator, name + ' with the workspace open')
+  await shot('workspace-phone-short')
+  await page.keyboard.press('Escape')
+  await focusedOn(toggle, 'Escape returns to Workspace on a phone')
+  assert.equal(await end.count(), 1, 'closing the workspace leaves Talk on')
+  await end.click()
+
+  // What came while the owner was away, after leaving at the end of the conversation.
+  reset()
+  const old = (n, change) => ({ id: 'o' + n, role: 'assistant', text: `Earlier reply ${n}. ` + 'The export matches the documented range. '.repeat(6), at: ago(9000 - n), ...change })
+  chief.messages = [...Array.from({ length: 8 }, (_, n) => old(n)), old(8, { id: 'mine', role: 'user', text: 'Keep going while I am out.' })]
+  await size(1440, 900)
+  await load()
+  await log.locator('article').first().waitFor()
+  await page.waitForTimeout(100)
+  assert.equal(await page.locator('.since').count(), 0, 'a first visit has nothing to compare')
+  await page.goto('about:blank')
+  chief.messages = [...chief.messages, { id: 'w1', role: 'system', text: 'Worker activity received', at: ago(600) }, update('w2', 'Routine: update recorded.', { at: ago(590) }),
+    update('w3', 'The monthly export now matches the documented range. ' + 'I compared each month with the published totals. '.repeat(5), { at: ago(500) }),
+    update('w4', 'Next I will check the daily export.', { at: ago(400) })]
+  await page.goto(base)
+  const since = page.locator('.since')
+  await since.waitFor()
+  assert.equal(await since.evaluate((e) => e.nextElementSibling.id), 'm-w1')
+  assert.deepEqual(await log.locator('#m-w1, #m-w2, #m-w3').evaluateAll((all) => all.map((e) => e.getAttribute('aria-live'))), ['off', 'off', null], 'routine turns are not announced')
+  await shot('return-desktop')
+  // What arrives while the owner is here goes below, and the divider stays.
+  chief.messages = [...chief.messages, update('w5', 'The daily export matches too. '.repeat(60), { at: ago(-1) })]
+  await log.locator('#m-w5').waitFor()
+  assert.equal(await since.evaluate((e) => e.nextElementSibling.id), 'm-w1')
+  await log.evaluate((l) => l.scrollTo(0, l.scrollHeight))
+  await page.waitForTimeout(100)
+  // The same in a tab that was only hidden, with replies too long for the screen.
+  const hidden = (value) => page.evaluate((value) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => value })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, value)
+  await hidden(true)
+  chief.messages = [...chief.messages, update('w6', 'Routine: update recorded.'), update('w7', 'First of two. '.repeat(200)), update('w8', 'Second of two. '.repeat(200))]
+  await log.locator('#m-w8').waitFor()
+  await hidden(false)
+  await page.waitForFunction(() => document.querySelector('.since')?.nextElementSibling.id === 'm-w6')
+  await button('2 new replies').click()
+  assert.deepEqual(await top(), ['m-w7', 0])
+  await button('2 new replies').waitFor({ state: 'detached' })
+
+  // A message about an objective leads to that objective, and to the exchanges about it.
+  const g1 = JSON.stringify(['p', ['issue', 'app-1']])
+  chief.assigned = { [g1]: 'fixture/w1' }
+  chief.messages = [
+    { id: 'q1', role: 'user', text: 'Use the old order.', at: ago(300), run: 'r1', about: { issue: 'app-1', briefing: chief.briefing.id, group: g1 } },
+    update('q2', 'I told the worker to use the old order.', { run: 'r1' }), update('q3', 'Something else.', { run: 'r2' })]
+  await load()
+  await composer.fill('An unrelated thought')
+  const chip = log.getByRole('link', { name: 'About app-1' })
+  await chip.click()
+  const about1 = page.locator('.objective').filter({ hasText: '(app-1)' })
+  await about1.getByRole('button', { name: 'Show related messages' }).click()
+  await about1.getByText('This is not a complete history.').waitFor()
+  assert.deepEqual(await about1.locator('.related article').evaluateAll((all) => all.map((e) => e.id)), ['related-q1', 'related-q2'])
+  assert.equal(await composer.inputValue(), 'An unrelated thought')
+  assert.equal(await page.locator('.about').count(), 0)
+  await page.keyboard.press('Escape')
+  await focusedOn(chip, 'Escape returns to the message')
+  await view('Objectives')
+  await about1.getByText('A worker is assigned now.').waitFor()
+  await about1.getByText(/^At capture, .+: Open work unverified$/).waitFor()
+  await about1.getByText('Compare captured evidence').click()
+  await shot('objectives-desktop')
+  await about1.locator('tr', { hasText: 'Independent check' }).getByRole('button').click()
+  await page.locator('#record-17').waitFor()
+  assert.equal(await side.getAttribute('aria-label'), 'Evidence')
+  await view('Objectives')
+  await button('Redirect app-1').click()
+  await page.locator('.about', { hasText: 'app-1' }).waitFor()
 
   // Voice leads to Talk, with the microphone off until you press it.
   const talkButton = button('Talk')

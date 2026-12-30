@@ -70,8 +70,14 @@ try {
   }
   const panel = page.locator('main.chief')
   const box = panel.getByLabel('Message to Astra')
-  const status = panel.locator('.chiefStatus')
-  const says = (text) => status.filter({ hasText: text }).waitFor()
+  const line = panel.locator('.exception button')
+  /** The composer says what Astra does now. Only an exception has a line of its own. */
+  const says = (text) => panel.locator('.replyFoot small').filter({ hasText: text }).waitFor()
+  const ready = async () => { await says('Enter to send'); await line.waitFor({ state: 'detached' }) }
+  const view = async (name) => {
+    if (!(await panel.locator('.astraSide').count())) await panel.locator('.frameBar > button').click()
+    await panel.locator('.sideTabs').getByRole('button', { name }).click()
+  }
   const open = () => page.getByRole('button', { name: 'Astra', exact: true }).click()
   const leave = async () => { await page.getByRole('button', { name: 'Focus', exact: true }).click(); await panel.waitFor({ state: 'detached' }) }
 
@@ -81,7 +87,7 @@ try {
   await shot('chief-clear')
   await page.getByRole('button', { name: 'Give Astra an objective' }).click()
   await panel.getByText('What should Astra take on?').waitFor()
-  await says('Ready')
+  await ready()
   assert.ok(await box.evaluate((e) => e === document.activeElement))
   assert.equal(await panel.locator('a').count(), 0) // no link before the conversation exists
   await shot('chief-empty')
@@ -97,7 +103,6 @@ try {
   assert.equal(await box.inputValue(), 'Find out why the export test fails, then fix it.')
   await box.press('Enter')
   await panel.getByText('Your conversation appears here').waitFor()
-  await says('Connecting…')
   assert.equal(await box.inputValue(), '')
   assert.equal(posts.length, 2)
   assert.deepEqual(posts[0], posts[1])
@@ -115,12 +120,15 @@ try {
       { id: '5', role: 'assistant', text: 'The worker reported success, but one test still fails. I sent it back.', at: now },
     ],
   }
-  await says('Working')
+  await says('Astra is working.')
   assert.deepEqual(
     await panel.locator('article > strong').allInnerTexts(),
     ['You', 'Astra', 'Machine update', 'Machine update', 'Astra'],
   )
+  await panel.getByLabel('Conversation menu').click()
   assert.equal(await panel.getByRole('link', { name: 'Open in T3' }).getAttribute('href'), url)
+  await page.keyboard.press('Escape')
+  await panel.getByRole('link', { name: 'Open in T3' }).waitFor({ state: 'hidden' })
   assert.ok(await panel.getByText('END OF REPORT').isHidden())
   await shot('chief-running')
   await panel.locator('.chief-system summary').click()
@@ -219,7 +227,7 @@ try {
   assert.equal(await log.evaluate((e) => e.scrollTop), 0)
 
   // The summary can be edited. A change made meanwhile is shown before it is replaced.
-  await panel.getByRole('button', { name: 'Summary' }).click()
+  await view('Summary')
   await panel.getByText('Fix the CSV export. Keep the 30-day default.').waitFor()
   await panel.getByRole('button', { name: 'Edit summary' }).click()
   const summary = panel.getByRole('textbox', { name: 'Working summary' })
@@ -235,10 +243,10 @@ try {
 
   // A request that only T3 can answer.
   chief = { ...chief, pending: ['Allow git push origin csv-export?'] }
-  await says('Waiting for you')
-  // It is in the conversation and on the card.
+  await line.getByText('Needs you.').waitFor()
+  // It is in the conversation and above it.
   assert.equal(await panel.getByText('Allow git push origin csv-export?').count(), 2)
-  const ask = panel.locator('.astraCard .chief-ask')
+  const ask = panel.locator('.waiting .chief-ask')
   assert.equal(await ask.getByRole('link', { name: 'Answer in T3' }).getAttribute('href'), url)
   await log.evaluate((e) => e.scrollTo(0, e.scrollHeight))
   await shot('chief-waiting')
@@ -283,7 +291,7 @@ try {
   assert.deepEqual({ ...posts.at(-1), command: '' }, { text: 'Approved.', command: '', ask: 'a1', approve: true })
   chief = { ...chief, asks: [later] }
   await question.waitFor({ state: 'detached' })
-  await panel.getByRole('button', { name: 'Decisions · 1 to read' }).click()
+  await view('Decisions · 1 to read')
   await panel.getByText('The old API leaks memory.').waitFor()
   await panel.getByText('“Keep the 30-day default.”').waitFor()
   await shot('chief-briefing')
@@ -297,7 +305,8 @@ try {
 
   // Offline, with the server's own explanation.
   chief = { ...chief, online: false, status: 'unknown', error: 'T3 could not be reached.', pending: [] }
-  await says('T3 is offline')
+  await line.getByText('Cannot confirm requests in visible work.').waitFor()
+  await line.click()
   await panel.getByText('What the last check reported').click()
   await panel.getByText('T3 could not be reached.').waitFor()
   await shot('chief-offline')
@@ -308,7 +317,7 @@ try {
   await panel.getByRole('log').focus()
   await page.keyboard.press('i')
   await page.locator('.inboxPanel').getByRole('button', { name: 'Astra', exact: true }).click()
-  await says('Ready')
+  await ready()
   await page.goBack()
   await page.locator('.inboxPanel').waitFor()
   await page.goForward()

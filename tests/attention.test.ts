@@ -13,7 +13,7 @@ const task = (id: string, x = {}) => ({ id, url: id, pending: [], ...x }) as unk
 const at = (c: Partial<Supervision> = {}, i: Partial<Requests> = {}) => attention({ ...calm, ...c }, { ...empty, ...i })
 
 test('only a complete and recent reading with nothing waiting is quiet', () => {
-  assert.deepEqual(at(), { state: 'quiet', heading: 'No requests in visible work', first: undefined, astra: undefined, more: 0, outages: [], notes: [] })
+  assert.deepEqual(at(), { state: 'quiet', heading: 'No requests in visible work', items: [], beside: [], first: undefined, astra: undefined, more: 0, outages: [], notes: [] })
   // Work that is only worth reading does not block it.
   assert.equal(at({ information: [ask('i')] }, { later: [task('a')], agents: 2 }).state, 'quiet')
   assert.equal(at({ hasConversation: false, status: 'idle' }).state, 'quiet')
@@ -65,6 +65,7 @@ test('requests come before outages, in order of urgency, and one thread counts o
   }, { open: [task('astra'), task('w')] })
   assert.equal(all.state, 'needs')
   assert.equal(all.more, 5)
+  assert.deepEqual(all.items.map((x) => x.kind), ['ask', 'ask', 'astra', 'unsent', 'task', 'ask'])
   assert.deepEqual(all.outages, ['Astra cannot reach T3.'])
   assert.deepEqual(at({ online: false }, { online: false }).outages, ['T3 is offline.'])
   const order = (c: Partial<Supervision>) => at(c, { open: [task('w')] }).first
@@ -73,4 +74,15 @@ test('requests come before outages, in order of urgency, and one thread counts o
   assert.deepEqual(order({ asks: [asks[0]], pending: ['x'] }), { kind: 'astra', text: 'x' })
   assert.deepEqual(order({ asks: [asks[0]], unconfirmed: [{ text: 'y', sent: false }] }), { kind: 'unsent', text: 'y' })
   assert.deepEqual(order({ asks: [asks[0]], workers: { w: 'app-7' } }), { kind: 'task', task: task('w'), issue: 'app-7' })
+})
+
+test('the one line names an unconfirmed message first, then outages, lost history and holds', () => {
+  const { state, beside } = at({
+    asks: [ask('plain')], sends: [{ text: 'Go on', refused: false }], online: false, check: { gaps: [], incomplete: true },
+    held: [{ id: 'h', text: 'Name?', why: 'paused' }],
+  })
+  assert.equal(state, 'needs')
+  assert.deepEqual(beside, [
+    'Your message “Go on” is not confirmed yet. t3nfold is retrying it.', 'Astra cannot reach T3.', 'Some recorded activity is unavailable.', 'On hold: 1 question on paused work.',
+  ])
 })

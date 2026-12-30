@@ -43,8 +43,12 @@ export type First =
 export type Attention = {
   state: 'needs' | 'unknown' | 'held' | 'quiet'
   heading: string
+  /** Everything that waits, in order. */
+  items: First[]
   first?: First
   more: number
+  /** What stands beside the heading in one line: an unconfirmed message first, then what cannot be confirmed, lost history and holds. */
+  beside: string[]
   /** Each thing that cannot be confirmed now. It leaves when that thing is read again. */
   outages: string[]
   notes: string[]
@@ -76,6 +80,7 @@ export function attention(chief: Supervision | undefined, inbox: Requests | unde
   const outages: string[] = []
   const notes: string[] = []
   const held: string[] = []
+  const unsettled: string[] = []
   if (chief) {
     const { check, asks = [], sends = [], unconfirmed = [], workers = {} } = chief
     items.push(...asks.filter((a) => a.urgent).map((ask) => ({ kind: 'ask' as const, ask })))
@@ -94,9 +99,10 @@ export function attention(chief: Supervision | undefined, inbox: Requests | unde
     outages.push(...(check?.gaps ?? []).map((g) => gaps[g]))
     if (chief.online && older(check?.at, chief.now, 60)) outages.push('Astra’s work has not been checked in the last minute.')
     if (older(chief.inbox, chief.now, 90)) outages.push('The Inbox has not been read in the last 90 seconds.')
-    for (const s of sends) if (!s.refused) outages.push(`Your message “${s.text}” is not confirmed yet. t3nfold is retrying it.`)
+    for (const s of sends) if (!s.refused) unsettled.push(`Your message “${s.text}” is not confirmed yet. t3nfold is retrying it.`)
     for (const u of unconfirmed)
-      if (u.sent !== false) outages.push(`You said “${u.text}”. It may not have reached Astra and will not be sent again.`)
+      if (u.sent !== false) unsettled.push(`You said “${u.text}”. It may not have reached Astra and will not be sent again.`)
+    outages.push(...unsettled)
     const why = (x: string) => chief.held?.filter((h) => h.why === x).length ?? 0
     if (why('paused')) held.push(count(why('paused'), 'question') + ' on paused work')
     if (why('answered')) held.push(count(why('answered'), 'answer') + ' Astra has not recorded yet')
@@ -115,17 +121,19 @@ export function attention(chief: Supervision | undefined, inbox: Requests | unde
     if (inbox.later.length > waiting) notes.push(count(inbox.later.length - waiting, 'conversation') + ' saved for later')
     if (inbox.agents) notes.push(count(inbox.agents, 'suggestion') + ' for agent work')
   } else outages.push('The Inbox has not been read yet.')
-  if (held.length) notes.unshift('On hold: ' + held.join(', ') + '.')
+  const hold = held.length ? ['On hold: ' + held.join(', ') + '.'] : []
+  notes.unshift(...hold)
   // Lost history is not an outage. It stays, and no heading may read as complete beside it.
   const lost = !!chief?.check?.incomplete
   if (lost) notes.unshift(incomplete)
   const state = items.length ? 'needs' : outages.length ? 'unknown' : held.length ? 'held' : 'quiet'
   const [first] = items
   const own = items.filter((x) => x.kind !== 'task')
-  const unsettled = !!chief?.held?.length || !!chief?.sends?.length || !!chief?.unconfirmed?.length
+  const open = !!chief?.held?.length || !!chief?.sends?.length || !!chief?.unconfirmed?.length
   return {
-    state, first, astra: own.length ? count(own.length, 'request') + ' for you' : unsettled ? 'Something is on hold or not confirmed' : undefined,
+    state, items, first, astra: own.length ? count(own.length, 'request') + ' for you' : open ? 'Something is on hold or not confirmed' : undefined,
     more: Math.max(0, items.length - 1), outages, notes,
+    beside: [...new Set([...unsettled, ...outages, ...(lost ? [incomplete] : []), ...hold])],
     heading: {
       needs: first?.kind === 'unsent' ? 'A message did not reach Astra' : 'Needs you',
       unknown: 'Cannot confirm requests in visible work',

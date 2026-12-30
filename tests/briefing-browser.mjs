@@ -81,13 +81,21 @@ try {
   const composer = astra.getByLabel('Message to Astra')
   await composer.fill('Make the CSV export match the documented filter.')
   await composer.press('Enter')
-  await astra.locator('.cardLinks').getByRole('link', { name: 'Open in T3' }).waitFor()
+  const toggle = astra.locator('.frameBar > button')
+  const view = async (name) => {
+    if (!(await astra.locator('.astraSide').count())) await toggle.click()
+    await astra.locator('.sideTabs').getByRole('button', { name }).click()
+  }
+  await astra.getByLabel('Conversation menu').click()
+  await astra.locator('.menu').getByRole('link', { name: 'Open in T3' }).waitFor()
+  await page.keyboard.press('Escape')
   const session = fixture.calls.find((call) => call.tag === 'orchestration.launchThread').threadId
   const get = async () => (await page.request.get(base + '/api/chief')).json()
   const post = (data) => page.request.post(base + '/api/chief', { data, headers: { origin: base } })
   const getBriefing = async () => {
     const response = page.waitForResponse((r) => r.url().startsWith(base + '/api/chief') && r.request().method() === 'POST')
-    await astra.getByRole('button', { name: /^Get (a fresh )?briefing/ }).filter({ visible: true }).first().click()
+    if (!(await astra.locator('.astraSide[aria-label=Evidence]').count())) await view('Evidence')
+    await astra.getByRole('button', { name: 'Get a fresh briefing' }).click()
     const result = await response
     assert.equal(result.status(), 200)
     return (await result.json()).briefing
@@ -204,6 +212,7 @@ try {
     await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-closure-source.png') })
   }
 
+  await astra.getByRole('button', { name: 'Pin', exact: true }).click() // so it stays when the message is sent
   await astra.getByRole('button', { name: 'Discuss this briefing' }).click()
   assert.equal(await composer.inputValue(), `About briefing ${first.id}: `)
   await composer.fill((await composer.inputValue()) + 'Keep the monthly range and rerun the assertion.')
@@ -281,7 +290,7 @@ try {
     if (process.env.RELAY_SHOTS) await page.screenshot({ path: join(process.env.RELAY_SHOTS, name + '.png') })
   }
   await page.setViewportSize({ width: 1360, height: 1050 })
-  await astra.getByRole('button', { name: 'Evidence', exact: true }).click()
+  await view('Evidence')
   const claim = memory.record({ project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'event',
     key: 'p/csv/result/later', text: 'A later worker claims the new fixture passes.' })
   const second = await getBriefing()
@@ -381,8 +390,10 @@ try {
   const down = await getBriefing()
   await label('outage-check', outage)
   await label('closed-check', outage)
-  await astra.getByRole('button', { name: 'Close evidence' }).click()
-  const card = astra.locator('.astraCard')
+  const line = astra.locator('.exception button')
+  await line.getByText('A task tracker could not be read.').waitFor({ timeout: 25000 })
+  await view('Status')
+  const card = astra.locator('.astraSide')
   await card.getByText('A task tracker could not be read.', { exact: true }).waitFor({ timeout: 25000 })
   await card.getByText('Needs you.').waitFor() // a real request stays first, with the outage under it
   await card.getByText('What the last check reported').click()
@@ -392,6 +403,7 @@ try {
   await stop()
   await start()
   await page.reload()
+  await view('Status')
   await card.getByText('A task tracker could not be read.', { exact: true }).waitFor({ timeout: 25000 })
   await secret('after a restart')
 
@@ -431,11 +443,11 @@ try {
 
   // An issue missing from a tracker that can be read has its own words, and is not named.
   track('missing')
-  await card.getByText('A tracked issue is missing from its task tracker.', { exact: true }).waitFor({ timeout: 25000 })
-  assert.equal(await card.getByText('A task tracker could not be read.').count(), 0)
-  assert.doesNotMatch(await card.innerText(), /outage-check/)
+  await line.getByText('A tracked issue is missing from its task tracker.').waitFor({ timeout: 25000 })
+  assert.equal(await line.getByText('A task tracker could not be read.').count(), 0)
+  assert.doesNotMatch(await line.innerText(), /outage-check/)
   track('ok')
-  await card.getByText('A tracked issue is missing from its task tracker.').first().waitFor({ state: 'detached', timeout: 25000 })
+  await line.getByText('A tracked issue is missing from its task tracker.').waitFor({ state: 'detached', timeout: 25000 })
 
   // Work after the capture is told apart by its time.
   assert.equal(await astra.getByText('Newer activity:').count(), 0)

@@ -388,55 +388,63 @@ main:has(.focus){padding-bottom:20svh}
 .astraRow small{margin-top:3px}
 dialog .interrupt{width:auto;margin:0 0 8px}
 
-/* The Astra page fills the window, and each part scrolls by itself. */
+/* The Astra page fills the window: what needs you, the conversation and the composer. Each part scrolls by itself. */
 body:has(.astra){overflow:hidden}body:has(.astra) .landscape{opacity:.16}
 #root:has(>.astra){display:flex;flex-direction:column;height:100dvh}#root>.interrupt{flex:none}
 #root:has(>.astra)>header{flex:none;height:64px}
-main.astra{flex:1;min-height:0;width:min(780px,100%);margin:0 auto;padding:0 22px 14px;text-align:left;place-items:stretch;gap:0 32px;
- grid:'bar' auto 'card' minmax(0,auto) 'log' minmax(160px,1fr) 'writer' auto / minmax(0,1fr)}
-.astraBar{grid-area:bar;display:flex;align-items:center;gap:4px 24px;border-bottom:1px solid var(--line);min-height:44px}.astraBar .chiefStatus{flex:none}
-.astraCard{grid-area:card;min-height:0;max-height:56dvh;overflow:auto;overscroll-behavior:contain;padding-bottom:8px;border-bottom:1px solid var(--line)}
-.astraSide{grid-area:side;display:flex;flex-direction:column;min-height:0}
+main.astra{flex:1;min-height:0;width:min(764px,100%);margin:0 auto;padding:0 22px 14px;text-align:left;place-items:stretch;gap:0 32px;
+ grid:'frame' minmax(0,auto) 'log' minmax(180px,1fr) 'writer' auto / minmax(0,1fr)}
+.astraFrame{grid-area:frame;display:flex;flex-direction:column;min-height:0;border-bottom:1px solid var(--line)}
+.exception button{width:100%;min-height:44px;padding:8px 0;justify-content:space-between;text-align:left;font-weight:400;color:var(--sub);font-size:.92rem;line-height:1.45}
+.exception span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}.exception strong{color:var(--ink);font-weight:600}
+.exception button:hover strong{text-decoration:underline;text-underline-offset:4px}
+.waiting{flex:0 1 auto;min-height:0;max-height:40dvh;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#d6dbd2 transparent}
+.waiting article{margin-bottom:8px}.waiting>p{margin:0 0 8px;color:var(--sub);overflow-wrap:anywhere}.waiting:focus-visible,.sideBody:focus-visible{outline:2px solid #6b8a78;outline-offset:-2px}
+.frameBar{flex:none;display:flex;align-items:center;gap:20px;min-height:44px}.frameBar .chiefTalk{flex:1;min-width:0}.frameBar>.link{flex:none;min-height:40px;margin-left:auto}
+.astraSide{grid-area:side;display:flex;flex-direction:column;min-height:0;animation:arrive .16s ease-out}
 .astra .messages{grid-area:log;min-height:0}.astra .writer{grid-area:writer;position:relative}
-.sideHead{display:flex;align-items:center;gap:20px;flex:none;border-bottom:1px solid var(--line)}.sideHead .icon{margin-left:auto}
-.sideHead .link{min-height:40px;color:var(--sub);text-decoration:none}.astra .link.current{color:var(--ink);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:6px}
+.sideHead{display:flex;align-items:center;gap:12px;flex:none;border-bottom:1px solid var(--line)}.sideHead .pin{flex:none;min-height:40px;border-color:transparent}
+.sideTabs{display:flex;gap:18px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}.sideTabs .link{min-height:44px;flex:none;color:var(--sub);text-decoration:none}.sideTabs .current{color:var(--ink);box-shadow:inset 0 -2px var(--green)}
 .sideBody{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:10px 4px 10px 0}
-.cardLinks{display:flex;flex-wrap:wrap;gap:0 20px}.cardLinks>*{min-height:34px}
 .cause{border:0;padding:4px 0;color:var(--sub)}.cause p{white-space:pre-wrap;overflow-wrap:anywhere}
-.latest{min-height:40px;margin-left:auto;padding:0 8px;color:var(--green)}
-.views{display:none;grid-area:views}
+.since{display:flex;align-items:center;gap:14px;margin:4px 0 22px;color:var(--sub);font-size:.84rem}.since:before,.since:after{content:'';flex:1;height:1px;background:#253d3133}
+.astra .replyFoot small{flex:1}.replyFoot small.chiefStatus:before{flex:none}
+.latest{flex:none;margin-left:auto;min-height:40px;padding:0 8px;color:var(--green)}.fresh+.latest{margin-left:0}
+.menu{position:relative;flex:none;border:0;padding:0}.menu summary{display:grid;place-items:center;width:40px;height:40px;margin-left:-10px;list-style:none;color:var(--sub)}.menu summary::-webkit-details-marker{display:none}.menu summary svg{stroke-width:2.8}
+.menu>div{position:absolute;bottom:calc(100% + 6px);left:-10px;z-index:2;display:grid;justify-items:start;width:max-content;padding:6px 16px;border:1px solid var(--line);border-radius:14px;background:#fffdf8;box-shadow:0 8px 26px #23382f20;outline:0}.menu>div>*{min-height:40px}
+.related{margin:6px 0;padding-left:14px;border-left:2px solid var(--line)}.related article{margin:12px 0}
 @media(min-width:900px){
- main.astra[data-side]{width:min(1360px,100%);grid:'bar bar' auto 'card side' minmax(0,auto) 'log side' minmax(160px,1fr) 'writer side' auto / minmax(0,1fr) minmax(0,1fr)}
+ main.astra[data-side]{width:min(1360px,100%);grid:'frame side' minmax(0,auto) 'log side' minmax(180px,1fr) 'writer side' auto / minmax(0,1fr) minmax(0,1fr)}
  .astraSide{border-left:1px solid var(--line);padding-left:24px}
 }
-@media(max-width:899px){
- main.astra[data-side]{grid:'bar' auto 'card' auto 'side' minmax(0,1fr) 'log' minmax(160px,1fr) 'writer' auto / minmax(0,1fr)}
- .astraSide{border-bottom:1px solid var(--line)}
-}
 @media(max-width:899px) and (min-height:750px){
- /* The card gives way to an open panel. */
- .astra[data-side] .astraCard :is(.standing>:not(strong),.covers,.cause,.cardLinks>:not(:first-child)){display:none}
- .astra[data-side] .standing{padding:8px 0 0}
+ /* The workspace shares the height with the conversation, or takes its place when both do not fit. */
+ main.astra[data-side]{grid:'frame' minmax(0,auto) 'side' minmax(180px,1fr) 'log' minmax(180px,1fr) 'writer' auto / minmax(0,1fr)}
+ .astraSide{border-bottom:1px solid var(--line)}
+ main.astra[data-side][data-state=needs]{grid:'frame' minmax(0,auto) 'side' minmax(180px,1fr) 'writer' auto / minmax(0,1fr)}
+ main.astra[data-side][data-state=needs] :is(.messages,.latest){display:none}
 }
-@media(max-width:620px){main.astra{padding:0 18px 12px}.astraBar{flex-wrap:wrap;padding:4px 0}}
+@media(max-width:899px){.astra[data-side] .waiting{max-height:20dvh}}
+@media(max-width:620px){main.astra{padding:0 18px 12px}.sideHead{gap:6px}.sideTabs{gap:14px}.sideTabs .link{font-size:.86rem}.replyFoot:has(.fresh) small{display:none}}
 /* Short windows: a small phone, one on its side, or one with its keyboard open. */
 @media(max-height:749px){
  .interrupt{padding:2px 4px 2px 14px;gap:10px;margin:0 auto}.interrupt p{flex:1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:.9rem;line-height:1.25}.interrupt .primary{min-height:40px;padding:0 16px}
  #root:has(>.astra)>header{height:52px}
  .chief .reply{grid-template-columns:1fr auto;align-items:center;margin-top:6px;padding:5px 5px 5px 16px}.chief .reply textarea{min-height:1.5em;max-height:4.5em}.chief .replyFoot small{display:none}
- .astra .writer{padding:0;border:0}
+ .astra .writer{padding:0;border:0}.fresh+.latest{display:none}
 }
 @media(max-width:899px) and (max-height:749px){
- main.astra,main.astra[data-side]{padding-bottom:6px;grid:'bar' auto 'views' auto 'view' minmax(0,1fr) 'writer' auto / minmax(0,1fr)}
- .views{display:flex;gap:4px;min-height:44px}.views button{flex:1;border-bottom:2px solid transparent;color:var(--sub)}.views .current{color:var(--ink);border-color:var(--green)}
- .astraCard,.astraSide,.astra .messages{grid-area:view;max-height:none;border:0}
- .astra:not([data-view=status]) .astraCard,.astra:not([data-view=side]) .astraSide,.astra:not([data-view=talk]) :is(.messages,.latest){display:none}
+ main.astra,main.astra[data-side]{padding-bottom:6px;grid:'frame' minmax(0,auto) 'view' minmax(130px,1fr) 'writer' auto / minmax(0,1fr)}
+ .astraSide,.astra .messages{grid-area:view}
+ .astra[data-side] :is(.messages,.latest){display:none}
 }
 @media(max-height:599px){
  #root:has(>.astra)>header{height:44px}#root:has(>.astra) .wordmark{visibility:hidden}
- .astraBar{min-height:0;padding:0}.astraBar .chiefStatus{position:absolute;top:0;left:18px;height:44px;max-width:calc(100vw - 260px);overflow:hidden;white-space:nowrap}
- .chiefTalk{padding:2px 0}.chiefTalk span{max-height:2.8em}
+ .exception button{position:absolute;top:0;left:18px;width:auto;max-width:calc(100vw - 260px);height:44px;padding:0;line-height:1.2;font-size:.84rem}.exception svg{display:none}
+ .frameBar{min-height:0}.chiefTalk{padding:2px 0}.chiefTalk span{max-height:2.8em}
 }
+/* Too short for the question above the conversation. The line above and Answer both open it. */
+@media(max-height:449px){.waiting{display:none}}
 
 /* Evidence: a row for each objective, with what was reviewed before beside what is new. */
 .objective{padding:12px 0;border-top:1px solid var(--line);scroll-margin:8px}.objective:focus,.record:focus{outline:none}
@@ -451,7 +459,7 @@ main.astra{flex:1;min-height:0;width:min(780px,100%);margin:0 auto;padding:0 22p
 @media(max-height:749px) and (max-width:620px){
  .chief .reply:has(.about){grid-template-columns:minmax(0,1fr) auto auto;gap:0 8px}.reply:has(.about) .replyFoot{display:contents}
  .about{grid-area:1/1}.about .icon{min-height:28px;height:28px;margin-left:0}.reply:has(.about) .latest{grid-area:1/2/2/4;min-height:28px}
- .reply:has(.about) textarea{grid-area:2/1/3/3}.reply:has(.about) .primary{grid-area:2/3}
+ .reply:has(.about) textarea{grid-area:2/1/3/3}.reply:has(.about) .primary{grid-area:2/3}.reply:has(.about) .menu{display:none}
 }
 .objectiveBody{margin-top:8px;padding-left:14px;border-left:2px solid var(--line)}
 .objectiveBody table{width:100%;border-collapse:collapse;table-layout:fixed}.objectiveBody :is(th,td){padding:6px 8px 6px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-weight:500;overflow-wrap:anywhere}

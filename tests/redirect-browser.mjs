@@ -80,7 +80,9 @@ try {
     passed = await cited().then(({ generation }) => astra({ op: 'verify', issue: other.id, argv: [process.execPath, '-e', ''], generation }))
       .catch(async (e) => { if (i === 19) throw e; await page.waitForTimeout(1000) })
   assert.equal(passed.passed, true)
+  await page.getByLabel('Conversation menu').click()
   await press('Get briefing')
+  await press('Pin') // so the rows stay when a message is sent
   await row(target).waitFor()
   await row(other).getByText('Matching check passed').waitFor()
 
@@ -234,7 +236,7 @@ try {
   // The tracker stops answering, so the last complete check grows old. The page says so, and recovers by itself.
   await row(target).getByText('Stop at March.').waitFor()
   writeFileSync(hang, '')
-  const age = page.locator('.standing').getByText('Astra’s work has not been checked in the last minute.')
+  const age = page.locator('.exception').getByText('Astra’s work has not been checked in the last minute.')
   await age.waitFor({ timeout: 100000 })
   await shot('stale-supervision')
   rmSync(hang)

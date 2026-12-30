@@ -72,7 +72,10 @@ try {
   const row = (heading) => astra.locator('.objective').filter({ has: page.locator('.objectiveHead').getByText(heading, { exact: true }) })
   const brief = async () => {
     const response = page.waitForResponse((r) => r.url().startsWith(base + '/api/chief') && r.request().method() === 'POST')
-    await astra.getByRole('button', { name: /^Get (a fresh )?briefing/ }).filter({ visible: true }).first().click()
+    if (!(await astra.locator('.astraSide').count())) {
+      await astra.getByLabel('Conversation menu').click()
+      await astra.getByRole('button', { name: 'Get briefing' }).click()
+    } else await astra.getByRole('button', { name: 'Get a fresh briefing' }).click()
     const result = await response
     assert.equal(result.status(), 200)
     return (await result.json()).briefing

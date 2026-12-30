@@ -1,5 +1,6 @@
 import {
   createContext,
+  Fragment,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -13,10 +14,10 @@ import {
 import { createRoot } from 'react-dom/client'
 import type { BriefingEvidence, ChiefBriefingView } from '../src/chief-briefing.js'
 import type { Action, Chat, Decision, Message as Entry, Mode, ModelGroup, ModelSelection, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
-import type { RoutineTurn, Work } from '../src/routine.js'
+import { routineLine, type RoutineTurn, type Work } from '../src/routine.js'
 import { arrange, brief as inBrief, checks, compare, isNew, isRoutine, isSetup } from './evidence.js'
 import { verificationLabel } from './verification-label.js'
-import { attention as standingOf, incomplete, type Attention, type ChiefAsk, type Supervision as Supervising } from './attention.js'
+import { attention as standingOf, incomplete, type Attention, type ChiefAsk, type First, type Supervision as Supervising } from './attention.js'
 import { MemorySearch } from './MemorySearch.js'
 import { Rich } from './Rich.js'
 import { talkToAstra } from './chief-voice.js'
@@ -82,14 +83,14 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
 }
 // An unconfirmed action keeps its id, so T3 runs it once however often it is retried.
 // It lasts as long as the tab, like a draft, so a reload cannot send twice.
-function kept(name: string) {
+function kept(name: string, storage: 'sessionStorage' | 'localStorage' = 'sessionStorage') {
   let map = new Map<string, string>()
   try {
-    map = new Map(JSON.parse(sessionStorage.getItem(name) ?? '[]'))
+    map = new Map(JSON.parse(window[storage].getItem(name) ?? '[]'))
   } catch {}
   const save = () => {
     try {
-      sessionStorage.setItem(name, JSON.stringify([...map]))
+      window[storage].setItem(name, JSON.stringify([...map]))
     } catch {} // storage is full or off, so this page's memory has to do
   }
   return {
@@ -106,6 +107,7 @@ function kept(name: string) {
 }
 const attempts = kept('attempts')
 const drafts = kept('drafts')
+const lasting = kept('astra', 'localStorage') // the last message you saw, and the pinned view
 // One request at a time per key, so a late response cannot overwrite a newer change.
 const chains = new Map<string, Promise<unknown>>()
 function serial<T>(key: string, run: () => Promise<T>): Promise<T> {
@@ -252,6 +254,7 @@ const icons = {
   close: 'M6 6l12 12M6 18 18 6',
   right: 'M9 6l6 6-6 6',
   plus: 'M12 5v14M5 12h14',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
   send: 'M21 3 9 15M21 3l-6 18-5-7-7-5z',
   lock: 'M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2M8 10V7a4 4 0 0 1 8 0v3',
   inbox: 'M3 13 6 5h12l3 8v6H3z M3 13h5l2 3h4l2-3h5',
@@ -1055,23 +1058,17 @@ let earlier = '' // the briefing in the address, which can be older than the lat
 const chiefApi = (body?: ChiefPost | { summary: string } | { feedback: string; command: string } |
   { briefing: string } | { reviewBriefing: string; sources: number[] }) =>
   serial('chief', () => api<Chief>('/api/chief' + (earlier ? '?briefing=' + encodeURIComponent(earlier) : ''), body))
-const chiefStates: Record<string, string> = {
-  running: 'Working',
-  idle: 'Ready',
-  connecting: 'Connecting…',
-  error: 'Stopped by an error',
-  stopped: 'Stopped',
-  unknown: 'Status unknown',
-}
 const stamp = (iso: string) =>
   new Date(iso).toDateString() === new Date().toDateString()
     ? clock(iso)
     : new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 
-function ChiefEntry({ entry: { id, role, text, at, spoken, from, about, reports } }: { entry: Entry }) {
+const saysNothing = (text: string) => text.trim() === routineLine
+/** `prefix` tells a copy outside the conversation from the message itself. */
+function ChiefEntry({ entry: { id, role, text, at, spoken, from, about, reports }, prefix = 'm-' }: { entry: Entry; prefix?: string }) {
   const long = role === 'system' && (text.length > 240 || text.split('\n').length > 4)
   return (
-    <article className={'chief-' + role} id={'m-' + id}>
+    <article className={'chief-' + role} id={prefix + id} aria-live={saysNothing(text) || (role === 'system' && !from && !reports) ? 'off' : undefined}>
       <strong>{role === 'user' ? (spoken ? 'You, spoken' : 'You') : role === 'assistant' ? 'Astra' : from === 'agent' ? 'Agent evidence, not from you' : 'Machine update'}</strong>{' '}
       <time dateTime={at}>{stamp(at)}</time>
       {about && <a className="subject" href={'#evidence/' + [about.briefing, about.group].map(encodeURIComponent).join('/')}>About {about.issue}</a>}
@@ -1176,7 +1173,7 @@ function RoutineGroup({ turns, messages }: { turns: RoutineTurn[]; messages: Ent
     return n ? [`${n} ${n === 1 ? one : many}`] : []
   })
   return (
-    <details className="routine" id={'r-' + messages[0].id}>
+    <details className="routine" aria-live="off" id={'r-' + messages[0].id}>
       <summary>{plural(turns.length, 'routine update')}, {stamp(messages[0].at)} to {stamp(messages.at(-1)!.at)}: {counts.join(', ')}</summary>
       {turns.map((turn) => (
         <div key={turn.messages[0]}>
@@ -1435,20 +1432,20 @@ function ChiefTalk({ covered }: { covered: boolean }) {
   )
 }
 
-const panels = { evidence: 'Evidence', decisions: 'Decisions', summary: 'Summary' }
+const panels = { status: 'Status', evidence: 'Evidence', objectives: 'Objectives', decisions: 'Decisions', summary: 'Summary' }
 type Side = keyof typeof panels
 const beside = matchMedia('(min-width: 900px)')
 const place = 'chief/place' // the message at the top of the conversation, unless you left it at the end
 
-/** The messages in order, with neighbouring routine turns together. */
-function conversation({ messages, routine = [] }: Chief) {
+/** The messages in order, with neighbouring routine turns together. A group never runs across `cut`. */
+function conversation({ messages, routine = [] }: Chief, cut?: string) {
   const turns = new Map(routine.flatMap((turn) => turn.messages.map((id) => [id, turn])))
   const parts: (Entry | RoutineTurn[])[] = []
   for (const m of messages) {
     const turn = turns.get(m.id)
     const last = parts.at(-1)
     if (!turn) parts.push(m)
-    else if (!Array.isArray(last)) parts.push([turn])
+    else if (!Array.isArray(last) || (m.id === cut && !last.includes(turn))) parts.push([turn])
     else if (!last.includes(turn)) last.push(turn)
   }
   return parts
@@ -1472,34 +1469,84 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
   const [text, setText] = useState(drafts.get(draftOf(about)) ?? '')
   const { busy, run, alert } = useRequest()
   const { busy: capturing, run: capture, alert: captureAlert } = useRequest()
-  const [other, setOther] = useState<Side>()
+  const [pin, setPin] = useState(() => lasting.get('pin') as Side | undefined)
+  // A pinned view opens again only beside the conversation. A narrow page offers it instead.
+  const [other, setOther] = useState(beside.matches && !spot ? pin : undefined)
   const side = spot ? 'evidence' : other
-  // Only one of these shows in a short window. Everywhere else they are on screen together.
-  const [chosen, setView] = useState<'status' | 'talk' | 'side' | undefined>(spot && 'side')
-  const view = chosen ?? (standing.state === 'needs' ? 'status' : 'talk')
+  const left = useRef(spot) // where you were in Evidence
+  if (spot) left.current = spot
   const [away, setAway] = useState(false)
   const log = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const opener = useRef<HTMLElement>(null)
+  const dismissed = useRef(false)
   const atEnd = useRef(true)
   const opened = useRef(false)
   const asks = chief?.pending ?? []
-  const { first } = standing
+  const { first, items, beside: aside } = standing
   const mine = chief?.messages.findLast((m) => m.role === 'user')
-  const others = chief?.asks?.filter((a) => first?.kind !== 'ask' || a.id !== first.ask.id).length ?? 0
-  const show = (next?: Side) => {
-    look(next === 'evidence' ? (spot ?? { briefing: chief?.briefing?.id }) : undefined)
-    setOther(next === 'evidence' ? undefined : next)
-    setView(next ? 'side' : 'talk')
+  // What came while you were gone, up to the moment you returned.
+  const [back, setBack] = useState(() => ({ seen: lasting.get('seen'), at: Date.now() }))
+  const seenAt = chief?.messages.findIndex((m) => m.id === back.seen) ?? -1
+  const later = seenAt < 0 ? [] : chief!.messages.slice(seenAt + 1).filter((m) => Date.parse(m.at) <= back.at)
+  const cut = later[0]?.id
+  const replies = later.filter((m) => m.role === 'assistant' && !saysNothing(m.text))
+  const [met, setMet] = useState<string>() // the first new reply, once it was on screen
+  const keep = (next?: Side) => {
+    setPin(next)
+    if (next) lasting.set('pin', next)
+    else lasting.delete('pin')
   }
+  const show = (next?: Side) => {
+    const briefing = chief?.briefing?.id
+    look(next !== 'evidence' ? undefined : spot ?? (left.current?.briefing === briefing ? left.current : { briefing }))
+    setOther(next === 'evidence' ? undefined : next)
+    if (pin && next) keep(next)
+  }
+  const dismiss = () => {
+    dismissed.current = true
+    if (beside.matches) keep()
+    show()
+  }
+  useLayoutEffect(() => {
+    if (side || !dismissed.current) return
+    dismissed.current = false
+    opener.current?.focus({ preventScroll: true })
+    if (document.activeElement !== opener.current) toggle.current?.focus()
+  }, [side])
+  useEffect(() => {
+    if (!side || covered) return
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) dismiss()
+    }
+    document.addEventListener('keydown', key)
+    return () => document.removeEventListener('keydown', key)
+  }, [side, covered])
   const offset = (e: Element) => e.getBoundingClientRect().top - log.current!.getBoundingClientRect().top
+  /** The message, or the closed group it is in. */
+  const box = (id: string) => {
+    const e = document.getElementById(id)
+    return e?.closest<HTMLElement>('.routine') ?? e
+  }
+  /** Remembers the last message that was on screen, for your next return. */
+  const see = () => {
+    const l = log.current!
+    const all = chief?.messages ?? []
+    if (covered || document.hidden || !l.clientHeight || !all.length) return
+    const above = (id: string) => { const e = box('m-' + id); return !!e && offset(e) < l.clientHeight }
+    const was = all.findIndex((m) => m.id === lasting.get('seen'))
+    const now = was < 0 || atEnd.current ? all.length - 1 : all.findLastIndex((m) => above(m.id))
+    if (now > was) lasting.set('seen', all[now].id)
+    if (replies[0] && above(replies[0].id) && offset(box('m-' + replies[0].id)!) >= -1) setMet(replies[0].id)
+  }
   /** Puts the conversation back where it was after it appears, grows or changes size. */
   const settle = () => {
     const l = log.current!
     if (!l.clientHeight || !chief?.messages.length) return
     const end = () => { l.scrollTop = l.scrollHeight }
     const [id, past] = JSON.parse(drafts.get(place) ?? '[]') as [string?, number?]
-    const left = id ? document.getElementById(id) : null
-    let at = left?.closest<HTMLElement>('.routine') ?? left // grouped since you left
+    let at = id ? box(id) : null // it may have been grouped since you left
     if (!opened.current) {
       opened.current = true
       if (!at) {
@@ -1513,33 +1560,42 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
     if (atEnd.current || !at) end()
     else l.scrollTop += offset(at) + (past ?? 0)
     setAway(l.scrollHeight - l.scrollTop - l.clientHeight >= 40)
+    see()
   }
   const go = (to?: Entry) => {
     atEnd.current = !to
     if (to) drafts.set(place, JSON.stringify(['m-' + to.id, 0]))
     else drafts.delete(place)
-    setView('talk')
+    if (!log.current!.clientHeight) show() // the workspace has its place
     settle()
   }
-  const latest = useRef(settle)
-  latest.current = settle
+  const latest = useRef({ settle, see, side })
+  latest.current = { settle, see, side }
   useLayoutEffect(() => {
     if (!opened.current || atEnd.current) settle()
-  }, [chief?.messages.length, chief?.messages.at(-1)?.text, asks.length])
+  }, [chief?.messages.length, chief?.messages.at(-1)?.text, asks.length, cut])
   useEffect(() => {
-    const resize = new ResizeObserver(() => latest.current())
+    const resize = new ResizeObserver(() => latest.current.settle())
     resize.observe(log.current!)
-    return () => resize.disconnect()
+    const visible = () => {
+      if (document.hidden) return
+      setBack({ seen: lasting.get('seen'), at: Date.now() })
+      latest.current.see()
+    }
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      resize.disconnect()
+      document.removeEventListener('visibilitychange', visible)
+    }
   }, [])
+  useEffect(() => see(), [covered])
   useEffect(() => {
     if (!intent) return
-    if (intent === 'answer') {
-      setView('status')
-      if (!beside.matches) (setOther(undefined), look())
-    }
+    // A very short window has no room for the question above the conversation.
+    if (intent === 'answer' && !document.querySelector<HTMLElement>('.waiting')?.offsetParent) show('status')
     const timer = setTimeout(() => {
       // Talk appears once a typed message has started the conversation.
-      const field = intent === 'answer' ? document.querySelector<HTMLElement>('.astraCard .chief-ask textarea')
+      const field = intent === 'answer' ? document.querySelector<HTMLElement>('.astra :is(.waiting, .standing) .chief-ask textarea')
         : (intent === 'talk' && document.querySelector<HTMLElement>('.chiefTalk button')) || composer.current
       field?.scrollIntoView({ block: 'nearest' })
       field?.focus({ focusVisible: true } as FocusOptions) // shows where Voice led, also after a click
@@ -1561,13 +1617,14 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
       const [project] = about ? JSON.parse(about.group) : []
       const next = await tellChief(text, about && { about: { project, issue: about.issue, briefing: about.briefing, thread: about.thread } })
       go()
+      if (!pin || !beside.matches) show()
       put(next)
       drafts.delete(draftOf(about))
       if (about) aim()
       else setText('')
     })
   const brief = () => {
-    show('evidence')
+    if (side !== 'objectives') show('evidence')
     void capture(async () => {
       const key = 'chief/briefing'
       const id = attempts.get(key) ?? crypto.randomUUID()
@@ -1575,7 +1632,8 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
       try {
         const next = await chiefApi({ briefing: id })
         put(next)
-        look({ briefing: next.briefing?.id })
+        // It must not open again if you closed it meanwhile.
+        if (latest.current.side === 'evidence') look({ briefing: next.briefing?.id })
       } catch (e) {
         if ((e as Error).cause === 409) attempts.delete(key)
         throw e
@@ -1583,107 +1641,97 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
       attempts.delete(key)
     })
   }
-  const counts: Record<Side, string> = {
-    evidence: '', // totals belong beside their capture time
-    decisions: [others && others + (others === 1 ? ' question' : ' questions'), chief?.information?.length && chief.information.length + ' to read'].filter(Boolean).join(', '),
-    summary: '',
-  }
-  const tab = (name: Side) => (
-    <button key={name} className={'link' + (side === name ? ' current' : '')} aria-expanded={side === name}
-      onClick={() => show(side === name ? undefined : name)}>
-      {panels[name]}{counts[name] && ' · ' + counts[name]}
-    </button>
-  )
+  const others = chief?.asks?.filter((a) => first?.kind !== 'ask' || a.id !== first.ask.id).length ?? 0
+  const toDecide = [others && plural(others, 'question'), chief?.information?.length && chief.information.length + ' to read'].filter(Boolean).join(', ')
   const shown = !spot?.briefing || spot.briefing === chief?.briefing?.id ? chief?.briefing
     : spot.briefing === chief?.asked ? chief.opened : undefined
   const canBrief = !!(chief?.hasConversation || chief?.url)
+  const fresh = (
+    <>
+      {captureAlert}
+      {capturing ? <p role="status">Capturing a briefing…</p>
+        : canBrief && <button className="link" onClick={brief}>Get a fresh briefing</button>}
+    </>
+  )
+  const live = (briefing?: string) => (group: Group) =>
+    <Live group={group} briefing={briefing!} chief={chief!} redirect={aim} sending={busy} />
+  const item = (x: First) =>
+    x.kind === 'ask' ? <ChiefQuestion key={x.ask.id} ask={x.ask} put={put} />
+      : x.kind === 'astra' ? (
+        <article key={x.text} className="chief-ask">
+          <strong>Astra is waiting for you</strong>
+          <p>{x.text}</p>
+          {chief!.url && <a href={chief!.url} target="_blank" rel="noopener noreferrer" className="threadOpen">Answer in T3</a>}
+        </article>
+      ) : x.kind === 'unsent' ? <p key={x.text}>“{x.text}” will not be sent again.</p>
+      : (
+        <article key={x.task.id} className="standingTask">
+          <small>{x.task.project} · {x.issue ? 'Astra’s worker on ' + x.issue : x.task.title}</small>
+          <p><strong>{x.task.headline}</strong></p>
+          <p>{x.task.brief}</p>
+          {request(x.task)}
+        </article>
+      )
   return (
-    <main className="astra chief" aria-label="Astra" data-view={view} data-side={side}>
-      <div className="astraBar">
-        <span role="status" className={'chiefStatus' + (working ? ' working' : '')}>
-          {!chief
-            ? down
-              ? 'Unavailable'
-              : 'Connecting…'
-            : down
-              ? 'Not responding'
-              : !chief.online
-                ? 'T3 is offline'
-                : asks.length
-                  ? 'Waiting for you'
-                  : (chiefStates[chief.status] ?? (chief.status || 'Ready'))}
-        </span>
-        {chief?.hasConversation && <ChiefTalk covered={covered} />}
-      </div>
-      <div className="views" role="group" aria-label="Show">
-        {([['status', 'Status'], ['talk', 'Conversation'], ['side', panels[side ?? 'evidence']]] as const).map(([name, label]) => (
-          <button key={name} className={view === name ? 'current' : ''} aria-pressed={view === name}
-            onClick={() => (name === 'side' ? show(side ?? 'evidence') : setView(name))}>
-            {label}
-          </button>
-        ))}
-      </div>
-      <section className="astraCard" aria-label="Since you were away" tabIndex={0}>
-        <Standing standing={standing}>
-          {first?.kind === 'ask' && <ChiefQuestion key={first.ask.id} ask={first.ask} put={put} />}
-          {first?.kind === 'astra' && (
-            <article className="chief-ask">
-              <strong>Astra is waiting for you</strong>
-              <p>{first.text}</p>
-              {chief!.url && <a href={chief!.url} target="_blank" rel="noopener noreferrer" className="threadOpen">Answer in T3</a>}
-            </article>
-          )}
-          {first?.kind === 'unsent' && <p>“{first.text}” will not be sent again.</p>}
-          {first?.kind === 'task' && (
-            <article className="standingTask">
-              <small>{first.task.project} · {first.issue ? 'Astra’s worker on ' + first.issue : first.task.title}</small>
-              <p><strong>{first.task.headline}</strong></p>
-              <p>{first.task.brief}</p>
-              {request(first.task)}
-            </article>
-          )}
-        </Standing>
-        {chief?.error && (
-          <details className="cause">
-            <summary>What the last check reported</summary>
-            <p>{chief.error}</p>
-          </details>
-        )}
-        {chief?.check?.at && (
-          <p className="covers">
-            Checked {stamp(chief.check.at)}{chief.projects?.length ? ' · ' + chief.projects.join(', ') : ''}
-          </p>
-        )}
-        <div className="cardLinks">
-          {mine && <button className="link" onClick={() => go(mine)}>Your last message, {stamp(mine.at)}</button>}
-          {canBrief && <button className="link" disabled={capturing} onClick={brief}>Get briefing</button>}
-          {chief && (Object.keys(panels) as Side[]).filter((name) => name !== 'evidence' || chief.briefing).map(tab)}
-          {chief?.url && (
-            <a href={chief.url} target="_blank" rel="noopener noreferrer" className="threadOpen">
-              <Icon name="thread" size={16} />
-              Open in T3
-            </a>
+    <main className="astra chief" aria-label="Astra" data-side={side} data-state={standing.state}
+      onClickCapture={(e) => { if (!side) opener.current = (e.target as Element).closest<HTMLElement>('button,a') }}>
+      <div className="astraFrame">
+        <div className="exception" role="status">
+          {(chief || down) && (standing.state !== 'quiet' || aside.length > 0) && (
+            <button aria-expanded={side === 'status'} onClick={() => (side === 'status' ? dismiss() : show('status'))}>
+              <span><strong>{standing.heading}.</strong> {standing.more > 0 && standing.more + ' more. '}{aside.join(' ')}</span>
+              <Icon name="right" size={16} />
+            </button>
           )}
         </div>
-      </section>
+        {/* Status holds the same controls, so they are in one place at a time. */}
+        {first && side !== 'status' && <section className="waiting" aria-label="Waiting for you" tabIndex={0}>{item(first)}</section>}
+        <div className="frameBar">
+          {chief?.hasConversation && <ChiefTalk covered={covered} />}
+          {chief && (
+            <button ref={toggle} className="link" aria-expanded={!!side} onClick={() => (side ? dismiss() : show(pin ?? 'status'))}>
+              {pin && !side ? panels[pin] : 'Workspace'}
+            </button>
+          )}
+        </div>
+      </div>
       {side && chief && (
         <section className="astraSide" aria-label={panels[side]}>
           <div className="sideHead">
-            {(Object.keys(panels) as Side[]).map((name) => (
-              <button key={name} className={'link' + (side === name ? ' current' : '')} aria-pressed={side === name} onClick={() => show(name)}>
-                {panels[name]}
-              </button>
-            ))}
-            <button className="icon" aria-label={'Close ' + panels[side].toLowerCase()} onClick={() => show()}>
+            <div className="sideTabs">
+              {(Object.keys(panels) as Side[]).map((name) => (
+                <button key={name} className={'link' + (side === name ? ' current' : '')} aria-pressed={side === name} onClick={() => show(name)}>
+                  {panels[name]}{name === 'decisions' && toDecide && ' · ' + toDecide}
+                </button>
+              ))}
+            </div>
+            <button className="pin" aria-pressed={!!pin} title="Keep this open when you send a message or reload" onClick={() => keep(pin ? undefined : side)}>
+              {pin ? 'Pinned' : 'Pin'}
+            </button>
+            <button className="icon" aria-label={'Close ' + panels[side].toLowerCase()} onClick={dismiss}>
               <Icon name="close" />
             </button>
           </div>
           <div className="sideBody" tabIndex={0}>
+            {side === 'status' && (
+              <>
+                <Standing standing={{ ...standing, more: 0 }}>{items.map(item)}</Standing>
+                {chief.error && (
+                  <details className="cause">
+                    <summary>What the last check reported</summary>
+                    <p>{chief.error}</p>
+                  </details>
+                )}
+                {chief.check?.at && (
+                  <p className="covers">
+                    Checked {stamp(chief.check.at)}{chief.projects?.length ? ' · ' + chief.projects.join(', ') : ''}
+                  </p>
+                )}
+              </>
+            )}
             {side === 'evidence' && (
               <>
-                {captureAlert}
-                {capturing ? <p role="status">Capturing a briefing…</p>
-                  : canBrief && <button className="link" onClick={brief}>Get a fresh briefing</button>}
+                {fresh}
                 {!shown && spot?.briefing && !capturing && (
                   <p role="status">{spot.briefing === chief.asked ? incomplete : 'Opening the briefing…'}</p>
                 )}
@@ -1704,11 +1752,14 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
                     if (!plain.startsWith(prefix)) drafts.set('chief', prefix + plain)
                     aim()
                   }}
-                  directions={chief.directions ?? {}}
-                  assigned={chief.assigned ?? {}}
-                  redirect={aim}
-                  sending={busy}
+                  live={live(shown?.id)}
                 />
+              </>
+            )}
+            {side === 'objectives' && (
+              <>
+                {fresh}
+                <ChiefObjectives briefing={chief.briefing} assigned={chief.assigned} look={look} live={live(chief.briefing?.id)} />
               </>
             )}
             {side === 'decisions' && <ChiefDecisions chief={chief} put={put} shownAsk={first?.kind === 'ask' ? first.ask.id : undefined} />}
@@ -1730,6 +1781,7 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
           const top = [...l.children].find((c) => c.id && offset(c) + c.clientHeight > 1)
           if (atEnd.current || !top) drafts.delete(place)
           else drafts.set(place, JSON.stringify([top.id, -offset(top)]))
+          see()
         }}
       >
         {chief && !chief.messages.length && !asks.length && (
@@ -1744,9 +1796,15 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
             )}
           </div>
         )}
-        {chief && conversation(chief).map((part) => Array.isArray(part)
-          ? <RoutineGroup key={part[0].messages[0]} turns={part} messages={chief.messages.filter((m) => part.some((t) => t.messages.includes(m.id)))} />
-          : <ChiefEntry key={part.id} entry={part} />)}
+        {chief && conversation(chief, cut).map((part) => {
+          const ids = Array.isArray(part) ? part.flatMap((t) => t.messages) : [part.id]
+          return (
+            <Fragment key={ids[0]}>
+              {cut && ids.includes(cut) && <p className="since">Since you left</p>}
+              {Array.isArray(part) ? <RoutineGroup turns={part} messages={chief.messages.filter((m) => ids.includes(m.id))} /> : <ChiefEntry entry={part} />}
+            </Fragment>
+          )
+        })}
         {asks.map((ask, i) => (
           <article key={i} className="chief-ask">
             <strong>Astra is waiting for you</strong>
@@ -1795,15 +1853,39 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
             }}
           />
           <div className="replyFoot">
-            <small>
+            {canBrief && (
+              <details
+                className="menu"
+                onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Escape' || !e.currentTarget.open) return
+                  e.preventDefault() // the workspace stays
+                  e.currentTarget.open = false
+                  e.currentTarget.querySelector('summary')!.focus()
+                }}
+              >
+                <summary className="icon" aria-label="Conversation menu"><Icon name="more" /></summary>
+                <div tabIndex={-1} onClick={(e) => { e.currentTarget.closest('details')!.open = false }}>
+                  {mine && <button type="button" className="link" onClick={() => go(mine)}>Your last message, {stamp(mine.at)}</button>}
+                  <button type="button" className="link" disabled={capturing} onClick={brief}>Get briefing</button>
+                  {chief?.url && <a href={chief.url} target="_blank" rel="noopener noreferrer" className="threadOpen">Open in T3</a>}
+                </div>
+              </details>
+            )}
+            <small className={working && !busy ? 'chiefStatus working' : undefined}>
               {busy
                 ? 'Sending…'
-                : about
-                  ? recheck
-                  : working
-                    ? 'Astra is working. Your message steers its current work.'
-                    : 'Enter to send, Shift+Enter for a new line'}
+                : !chief
+                  ? down ? '' : 'Connecting…'
+                  : about
+                    ? recheck
+                    : working
+                      ? 'Astra is working. Your message steers its current work.'
+                      : 'Enter to send, Shift+Enter for a new line'}
             </small>
+            {replies.length > 0 && met !== replies[0].id && (
+              <button type="button" className="link latest fresh" onClick={() => go(replies[0])}>{replies.length} new {replies.length === 1 ? 'reply' : 'replies'}</button>
+            )}
             {away && <button type="button" className="link latest" onClick={() => go()}>Latest <span aria-hidden="true">↓</span></button>}
             <button className="primary" aria-label="Send" disabled={busy || !text.trim()}>
               <Icon name="send" />
@@ -1856,17 +1938,118 @@ function Direction({ told }: { told?: NonNullable<Chief['directions']>[string] }
   )
 }
 
-function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, look, directions, assigned, redirect, sending }: {
+type Group = ChiefBriefingView['groups'][number]
+
+/** Each cell links to its record. */
+function Comparison({ records, go }: { records: BriefingEvidence[]; go: (r: BriefingEvidence) => void }) {
+  const cell = (found: ReturnType<typeof compare>[number]['now'], none: string) => found ? (
+    <>
+      <button className="link" onClick={() => go(found.latest)}><span>{inBrief(found.latest)}</span> · {found.latest.id}</button>
+      {found.more > 0 && <small> +{found.more}</small>}
+    </>
+  ) : none
+  return (
+    <>
+      <table>
+        <thead><tr><td /><th scope="col">Reviewed before</th><th scope="col">New</th></tr></thead>
+        <tbody>
+          {compare(records).map(({ label, before, now }) => (
+            <tr key={label}>
+              <th scope="row">{label}</th>
+              <td data-column="Reviewed before">{cell(before, '–')}</td>
+              <td data-column="New">{cell(now, label === 'Closure' && !before ? 'No closure receipt in this briefing' : '–')}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <small>A dash means none in this briefing.</small>
+    </>
+  )
+}
+
+/** What is true of an objective now, beside what a briefing captured: your last direction, its worker and the messages about it. */
+function Live({ group, briefing, chief, redirect, sending }: {
+  group: Group
+  briefing: string
+  chief: Chief
+  redirect: (about: About) => void
+  sending: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const thread = group.isObjective && group.verification.state !== 'closed' ? chief.assigned?.[group.id] : undefined
+  const mine = chief.messages.filter((m) => m.role === 'user' && m.about?.group === group.id)
+  const runs = mine.map((m) => m.run)
+  return (
+    <>
+      <Direction told={chief.directions?.[group.id]} />
+      <div className="rowLinks">
+        {thread && (
+          <button className="link" disabled={sending} aria-label={'Redirect ' + group.objective} onClick={() => redirect({
+            briefing, group: group.id, issue: group.objective, thread, label: [group.title, group.project].filter(Boolean).join(' · '),
+          })}>Redirect</button>
+        )}
+        {mine.length > 0 && (
+          <button className="link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'} related messages</button>
+        )}
+      </div>
+      {open && (
+        <div className="related">
+          <p>Your messages about {group.objective} and Astra’s replies in the same turns. This is not a complete history.</p>
+          {chief.messages.filter((m) => mine.includes(m) || (m.role === 'assistant' && m.run && runs.includes(m.run)))
+            .map((m) => <ChiefEntry key={m.id} entry={m} prefix="related-" />)}
+        </div>
+      )}
+    </>
+  )
+}
+
+/** The work under way. Assignments and directions are current. Everything else is as captured. */
+function ChiefObjectives({ briefing, assigned = {}, look, live }: {
+  briefing?: ChiefBriefingView
+  assigned?: Chief['assigned']
+  look: (spot: Spot) => void
+  live: (group: Group) => ReactNode
+}) {
+  const groups = arrange(briefing?.groups.filter((g) => g.isObjective) ?? [])
+  const sources = new Map(briefing?.evidence.map((r) => [r.id, r]))
+  const newer = Object.keys(assigned).filter((id) => !groups.some((g) => g.id === id))
+  return (
+    <div className="briefingSources">
+      <p>{briefing ? `Assignments are current. Checks and evidence are as captured ${stamp(briefing.at)}.` : 'No briefing yet.'}</p>
+      {briefing?.scopeChanged && <p>This briefing is out of date. Get a fresh briefing.</p>}
+      {briefing && !groups.length && <p>No objectives in this briefing.</p>}
+      {newer.map((id) => <p key={id}><strong>{JSON.parse(id)[1][1]}</strong> has a worker now. It is not in this briefing.</p>)}
+      {groups.map((group) => {
+        const records = group.sources.map((id) => sources.get(id)!)
+        const url = records.find((r) => r.thread && r.thread === assigned[group.id])?.url
+        return (
+          <section className="objective" key={group.id} aria-label={group.objective}>
+            <h3>{group.title ? `${group.title} (${group.objective})` : group.objective} · {group.project}</h3>
+            {group.verification.state !== 'closed' && (
+              <p>{assigned[group.id] ? 'A worker is assigned now.' : 'No worker is assigned now.'}{' '}
+                {url && <a className="threadOpen" href={url} target="_blank" rel="noopener noreferrer">Its thread in T3</a>}</p>
+            )}
+            {live(group)}
+            <p>At capture, {stamp(briefing!.at)}: <strong>{verificationLabel(group.verification)}</strong></p>
+            <details>
+              <summary>Compare captured evidence</summary>
+              <div className="objectiveBody"><Comparison records={records} go={(r) => look({ briefing: briefing!.id, group: group.id, record: r.id })} /></div>
+            </details>
+          </section>
+        )
+      })}
+    </div>
+  )
+}
+
+function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, look, live }: {
   feedback?: string
   briefing?: ChiefBriefingView
   online: boolean
   put: (chief: Chief) => void
   discuss: (id: string) => void
   newer?: NonNullable<Supervising['check']>['newer']
-  directions: NonNullable<Chief['directions']>
-  assigned: Record<string, string>
-  redirect: (about: About) => void
-  sending: boolean
+  live: (group: Group) => ReactNode
   spot: Spot
   look: (spot: Spot) => void
 }) {
@@ -1930,12 +2113,6 @@ function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, 
           const threads = [...new Map(records.flatMap((r) => (r.url && r.thread ? [[r.thread, r.url]] : [])))]
           const setups = records.filter(isSetup)
           const go = (r: BriefingEvidence) => look({ briefing: briefing.id, group: group.id, record: r.id })
-          const cell = (found: ReturnType<typeof compare>[number]['now'], none: string) => found ? (
-            <>
-              <button className="link" onClick={() => go(found.latest)}><span>{inBrief(found.latest)}</span> · {found.latest.id}</button>
-              {found.more > 0 && <small> +{found.more}</small>}
-            </>
-          ) : none
           return (
             <section className="objective" key={group.id} id={'group-' + group.id} tabIndex={-1} aria-label={group.objective}>
               <button className="objectiveHead" aria-expanded={shown} onClick={() => {
@@ -1949,7 +2126,6 @@ function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, 
               {group.isObjective && <p>At capture, {stamp(briefing.at)}: <strong>{verificationLabel(group.verification)}</strong></p>}
               <p>Checks: {checks(records)}</p>
               <p>Records: {now.length} new{records.length > now.length && `, ${records.length - now.length} reviewed before`}.</p>
-              <Direction told={directions[group.id]} />
               <div className="rowLinks">
                 {threads.map(([id, url], i) => (
                   <a key={id} className="threadOpen" href={url} target="_blank" rel="noopener noreferrer">
@@ -1957,30 +2133,14 @@ function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, 
                   </a>
                 ))}
                 {setups.map((r) => <button key={r.id} className="link" onClick={() => go(r)}>Test setup{setups.length > 1 && ' ' + r.id}</button>)}
-                {group.isObjective && group.verification.state !== 'closed' && assigned[group.id] && (
-                  <button className="link" disabled={sending} aria-label={'Redirect ' + group.objective} onClick={() => redirect({
-                    briefing: briefing.id, group: group.id, issue: group.objective, thread: assigned[group.id], label: [group.title, group.project].filter(Boolean).join(' · '),
-                  })}>Redirect</button>
-                )}
               </div>
+              {live(group)}
               {shown && (
                 <div className="objectiveBody">
                   {group.asks.map((ask) => <p key={ask.thread + '/' + ask.id}>
                     {ask.text} <a className="threadOpen" href={ask.url} target="_blank" rel="noopener noreferrer">Open request in T3</a>
                   </p>)}
-                  <table>
-                    <thead><tr><td /><th scope="col">Reviewed before</th><th scope="col">New</th></tr></thead>
-                    <tbody>
-                      {compare(records).map(({ label, before, now }) => (
-                        <tr key={label}>
-                          <th scope="row">{label}</th>
-                          <td data-column="Reviewed before">{cell(before, '–')}</td>
-                          <td data-column="New">{cell(now, label === 'Closure' && !before ? 'No closure receipt in this briefing' : '–')}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  <small>A dash means none in this briefing.</small>
+                  <Comparison records={records} go={go} />
                   {records.filter((r) => notes || !routine.includes(r)).map((r) => <EvidenceRecord key={r.id} record={r} current={r.id === spot.record} />)}
                   {routine.length > 0 && (
                     <button className="link" aria-expanded={notes} onClick={() => toggle('notes ' + group.id)}>
