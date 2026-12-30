@@ -1035,16 +1035,19 @@ type Chief = Supervising & {
   routine?: RoutineTurn[]
   /** By objective: the owner's latest message about it, and what its worker was then told. */
   directions?: Record<string, { at?: string; state: Sent; given?: { state: Sent; text: string } }>
+  /** By objective: the thread of its present worker. */
+  assigned?: Record<string, string>
   information?: ChiefAsk[]
   instructions?: { project: string; issue?: string; ref: string; text: string }[]
   decisions?: { id: number; at: string; issue?: string; text: string }[]
 }
 type Sent = 'sent' | 'waiting' | 'refused'
 /** The objective that the composer's message is about. */
-type About = { briefing: string; group: string; label: string; issue: string }
+type About = { briefing: string; group: string; label: string; issue: string; thread?: string }
+type Chosen = { project: string; issue: string; briefing: string; thread?: string }
 const draftOf = (about?: About) => (about ? 'chief/about/' + about.group : 'chief')
 const recheck = 'Your message means earlier passing checks on all open work need checking again.'
-type ChiefPost = { text: string; command: string; ask?: string; approve?: boolean }
+type ChiefPost = { text: string; command: string; ask?: string; approve?: boolean; about?: Chosen }
 let earlier = '' // the briefing in the address, which can be older than the latest
 const chiefApi = (body?: ChiefPost | { summary: string } | { feedback: string; command: string } |
   { briefing: string } | { reviewBriefing: string; sources: number[] }) =>
@@ -1062,12 +1065,13 @@ const stamp = (iso: string) =>
     ? clock(iso)
     : new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 
-function ChiefEntry({ entry: { id, role, text, at, spoken } }: { entry: Entry }) {
+function ChiefEntry({ entry: { id, role, text, at, spoken, about, reports } }: { entry: Entry }) {
   const long = role === 'system' && (text.length > 240 || text.split('\n').length > 4)
   return (
     <article className={'chief-' + role} id={'m-' + id}>
       <strong>{role === 'user' ? (spoken ? 'You, spoken' : 'You') : role === 'assistant' ? 'Astra' : 'Machine update'}</strong>{' '}
       <time dateTime={at}>{stamp(at)}</time>
+      {about && <a className="subject" href={'#evidence/' + [about.briefing, about.group].map(encodeURIComponent).join('/')}>About {about.issue}</a>}
       {long ? (
         <details>
           <summary>{text.trim().split('\n')[0].slice(0, 140)}…</summary>
@@ -1076,6 +1080,13 @@ function ChiefEntry({ entry: { id, role, text, at, spoken } }: { entry: Entry })
       ) : (
         <p>{role === 'assistant' ? <Rich text={text} /> : text}</p>
       )}
+      {reports?.map((r) => (
+        <div key={r.id} className="claim">
+          <strong>Worker’s own claim{r.issue && ' · ' + r.issue}</strong>
+          <p>{r.text}</p>
+          {r.url && <a href={r.url} target="_blank" rel="noopener noreferrer" className="threadOpen">Open in T3</a>}
+        </div>
+      ))}
     </article>
   )
 }
@@ -1182,7 +1193,7 @@ function RoutineGroup({ turns, messages }: { turns: RoutineTurn[]; messages: Ent
   )
 }
 
-async function tellChief(text: string, answer: { ask?: string; approve?: boolean } = {}) {
+async function tellChief(text: string, answer: { ask?: string; approve?: boolean; about?: Chosen } = {}) {
   const key = 'chief/' + JSON.stringify([text, answer])
   const command = attempts.get(key) ?? crypto.randomUUID()
   attempts.set(key, command)
@@ -1543,7 +1554,7 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
   const send = () =>
     run(async () => {
       const [project] = about ? JSON.parse(about.group) : []
-      const next = await tellChief(about ? `About issue ${about.issue} in project ${project}, briefing ${about.briefing}:\n${text}` : text)
+      const next = await tellChief(text, about && { about: { project, issue: about.issue, briefing: about.briefing, thread: about.thread } })
       go()
       put(next)
       drafts.delete(draftOf(about))
@@ -1689,6 +1700,7 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
                     aim()
                   }}
                   directions={chief.directions ?? {}}
+                  assigned={chief.assigned ?? {}}
                   redirect={aim}
                   sending={busy}
                 />
@@ -1835,7 +1847,7 @@ function Direction({ told }: { told?: NonNullable<Chief['directions']>[string] }
   )
 }
 
-function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, look, directions, redirect, sending }: {
+function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, look, directions, assigned, redirect, sending }: {
   feedback?: string
   briefing?: ChiefBriefingView
   online: boolean
@@ -1843,6 +1855,7 @@ function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, 
   discuss: (id: string) => void
   newer?: NonNullable<Supervising['check']>['newer']
   directions: NonNullable<Chief['directions']>
+  assigned: Record<string, string>
   redirect: (about: About) => void
   sending: boolean
   spot: Spot
@@ -1936,7 +1949,7 @@ function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, 
                 {setups.map((r) => <button key={r.id} className="link" onClick={() => go(r)}>Test setup{setups.length > 1 && ' ' + r.id}</button>)}
                 {group.isObjective && group.verification.state !== 'closed' && (
                   <button className="link" disabled={sending} aria-label={'Redirect ' + group.objective} onClick={() => redirect({
-                    briefing: briefing.id, group: group.id, issue: group.objective, label: [group.title, group.project].filter(Boolean).join(' · '),
+                    briefing: briefing.id, group: group.id, issue: group.objective, thread: assigned[group.id], label: [group.title, group.project].filter(Boolean).join(' · '),
                   })}>Redirect</button>
                 )}
               </div>

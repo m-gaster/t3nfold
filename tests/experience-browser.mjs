@@ -476,6 +476,8 @@ try {
   await page.waitForTimeout(200)
   assert.deepEqual(posts.at(-1).sources, [11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
 
+  chief.assigned = { [JSON.stringify(['p', ['issue', 'app-1']])]: 'fixture/w1' }
+  await page.waitForTimeout(2200) // the next poll
   // Redirect puts a label on the composer. Each objective, and the plain message, keeps its own draft.
   await composer.fill('An unrelated thought')
   assert.equal(await objective('app-0').getByRole('button', { name: 'Redirect' }).count(), 0, 'closed work has nobody to redirect')
@@ -510,8 +512,8 @@ try {
   await button('Send').click()
   await page.locator('.about').waitFor({ state: 'detached' })
   assert.equal(await composer.inputValue(), 'An unrelated thought')
-  const [lost, redirected] = posts.filter((p) => p.text?.endsWith('Use the old order.'))
-  assert.equal(redirected.text, `About issue app-1 in project p, briefing ${opened}:\nUse the old order.`)
+  const [lost, redirected] = posts.filter((p) => p.text === 'Use the old order.')
+  assert.deepEqual(redirected.about, { project: 'p', issue: 'app-1', briefing: opened, thread: 'fixture/w1' })
   assert.equal(lost.command, redirected.command)
   // The row reports only what is recorded.
   const told = objective('app-1').locator('.direction')
@@ -569,18 +571,23 @@ try {
     assert.deepEqual(await top(), ['m-owner-last', 0])
     assert.equal(await log.locator('.routine').count(), 8)
     assert.equal(await log.getByText('I sent the worker a correction.').filter({ visible: true }).count(), 8)
-    assert.equal(await log.getByText('Routine: update recorded.').filter({ visible: true }).count(), 0)
+    assert.equal(await log.getByText('Routine: update recorded.').filter({ visible: true }).count(), 8)
+    // The fixed line cannot say that a report names no blocker, so an open report is on screen in full.
+    assert.equal(await log.getByText('BLOCKED: the schema for').filter({ visible: true }).count(), 8)
     const first = log.locator('.routine').first()
-    await first.getByText(/^4 routine updates, .+ to .+: 1 assignment, 1 follow-up, 4 worker claims, 1 check passed, 1 closure$/).waitFor()
+    await first.getByText(/^3 routine updates, .+ to .+: 3 worker claims, 3 checks passed, 3 closures$/).waitFor()
     await shot('grouped-closed-' + name)
     await first.locator('summary').click()
     assert.deepEqual(await first.locator('article').evaluateAll((all) => all.map((e) => [e.id.slice(2), e.querySelector('p').innerText])),
-      messages.slice(2, 10).map((m) => [m.id, m.text]))
-    assert.equal(await first.getByText('Worker’s own claim').count(), 4)
+      messages.slice(2, 8).map((m) => [m.id, m.text]))
+    assert.equal(await first.getByText('Worker’s own claim').count(), 3)
     assert.equal(await first.getByRole('link', { name: 'Open in T3' }).first().getAttribute('href'), 'https://app.t3.codes/threads/fixture/w0')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     await first.evaluate((e) => e.scrollIntoView())
     await shot('grouped-open-' + name)
+    await first.locator('summary').click()
+    await log.locator('.claim').first().evaluate((e) => e.closest('article').scrollIntoView())
+    await shot('open-report-' + name)
   }
   console.log(`Grouping, on the same 40 automated turns: ${routine.length} qualified.`)
   console.table(reach)

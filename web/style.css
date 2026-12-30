@@ -379,6 +379,8 @@ main:has(.focus){padding-bottom:20svh}
 .routine{margin:0 0 22px;padding:6px 0 6px 14px;border:0;border-left:2px solid #cdd5c9;color:var(--sub);font-size:.92rem}.routine summary{min-height:28px;line-height:1.5}
 .routine ul{margin:4px 0 14px;padding-left:18px}.routine li{margin:4px 0;overflow-wrap:anywhere}.routine li p{margin:0;font-size:inherit}
 
+.subject{margin-left:8px;font-size:.84rem;color:var(--green)}.chief .claim{margin:8px 0;font-size:.92rem}.chief .claim p{margin:2px 0;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+
 /* What waits for the owner */
 .standing{padding:12px 0;line-height:1.5}.standing>strong{font:400 1.35rem/1.25 var(--serif);letter-spacing:-.02em}
 .standing>p,.covers{margin:4px 0;color:var(--sub);font-size:.92rem;line-height:1.5;overflow-wrap:anywhere}
