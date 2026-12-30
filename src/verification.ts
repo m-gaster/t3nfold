@@ -144,8 +144,16 @@ export class Verification {
         output,
       ].filter(Boolean).join('\n'),
     }
-    if (thread) this.store.db.prepare('INSERT INTO verification_sources (id, thread) VALUES (?, ?)').run(id, thread)
-    this.store.db.prepare('UPDATE verification_runs SET receipt = ? WHERE id = ?').run(JSON.stringify(receipt), id)
+    // Keep the check pending until its outcome and provenance are durable together.
+    this.store.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (thread) this.store.db.prepare('INSERT INTO verification_sources (id, thread) VALUES (?, ?)').run(id, thread)
+      this.store.db.prepare('UPDATE verification_runs SET receipt = ? WHERE id = ?').run(JSON.stringify(receipt), id)
+      this.store.db.exec('COMMIT')
+    } catch (error) {
+      this.store.db.exec('ROLLBACK')
+      throw error
+    }
     return receipt
   }
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { once } from 'node:events'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -122,4 +123,30 @@ test('preserves literal arguments and rejects a passing command that changes the
   assert.equal(receipt.passed, false)
   assert.match(receipt.text, /Git contents changed during verification/)
   assert.throws(() => verification.require(subject, receipt.id), /failed/)
+})
+
+test('a competing writer delays verification without losing its receipt or thread', async (t) => {
+  const { database, subject, verification, check } = fixture(t)
+  const writer = spawn(process.execPath, ['--experimental-sqlite', '-e', `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1])
+    db.exec('BEGIN IMMEDIATE')
+    console.log('locked')
+    setTimeout(() => { db.exec('COMMIT'); db.close() }, 300)
+  `, database])
+  const ready = await Promise.race([once(writer.stdout, 'data'), once(writer, 'exit')])
+  assert.equal(String(ready[0]).trim(), 'locked')
+  const result = await verification.run(subject, check, 'worker-thread')
+  assert.equal(verification.source(result.id, subject.project, subject.issue)?.thread, 'worker-thread')
+  assert.throws(() => verification.require(subject, result.id), /Verification failed/)
+})
+
+test('a failed receipt write leaves no orphaned thread evidence', async (t) => {
+  const { database, subject, verification, check } = fixture(t)
+  const other = new Store(database)
+  t.after(() => other.db.close())
+  other.db.exec(`create trigger abort_receipt before update of receipt on verification_runs
+    begin select raise(abort, 'fixture write failure'); end`)
+  await assert.rejects(verification.run(subject, check, 'worker-thread'), /fixture write failure/)
+  assert.equal(other.db.prepare('select count(*) n from verification_sources').get()?.n, 0)
+  assert.equal(verification.latest(subject.project, subject.issue)?.receipt, null)
 })
