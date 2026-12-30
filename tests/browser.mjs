@@ -471,7 +471,7 @@ try {
   await shot('thread-history')
   await summary.click()
   assert.equal(await transcript.count(), 0)
-  await key('Escape')
+  await back()
   await preview.getByRole('button', { name: 'Answer', exact: true }).waitFor()
   await key('r')
   await press('Send answer')

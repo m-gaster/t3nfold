@@ -658,7 +658,7 @@ function Inbox({
       tools={workspace(shown)}
       onKeyDown={navigate}
     >
-      {tab === 'Search' ? (
+      {tab === 'Search' && (
         <input
           id="query" className="query"
           data-autofocus
@@ -675,7 +675,7 @@ function Inbox({
             if (e.key === 'Enter' && !e.nativeEvent.isComposing && visible[0]) view(itemId(visible[0]))
           }}
         />
-      ) : (
+      )}
         <div className="tabs">
           {(['Inbox', 'Agents', 'Updates', 'Running', 'Later', 'All'] as const).map((name) => (
             <button
@@ -691,7 +691,6 @@ function Inbox({
             <Icon name="search" />
           </button>
         </div>
-      )}
       {tab === 'Inbox' && !!visible.length && !!standing.outages.length &&
         <details className="coverage"><summary>{standing.outages[0]}</summary>
           {standing.outages.slice(1).map((s) => <p key={s}>{s}</p>)}</details>}
@@ -3361,7 +3360,7 @@ function App() {
     }
   }
   const globalKey = (e: KeyboardEvent) => {
-    if (panel?.kind !== 'inbox') onKey(e)
+    if (panel?.kind !== 'inbox' || e.target === document.body) onKey(e)
   }
   const keyRef = useRef(globalKey)
   keyRef.current = globalKey
