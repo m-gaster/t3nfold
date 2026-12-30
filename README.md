@@ -27,6 +27,10 @@ t3nfold reads the file on each request and shows the action buttons within 30 se
 
 Choose **New chat** (the plus on mobile) or press **N**. Type in **Project** to filter, then click a result or use the arrow keys and Enter. Enter your first message and choose **Start chat**. The conversation opens in the project’s main folder. Check the model and permissions shown before starting. The model comes from the project default or its latest chat, and permissions come from that chat. A project with no chats can use the latest available model and asks before acting.
 
+Use **⌘1–9** to choose a project, open an inbox or search result, or pick an answer, message delivery time or default supervision mode. The numbers follow the filtered list. Selecting an answer leaves it for you to send. Browsers that reserve these shortcuts for tab switching may intercept them.
+
+**Settle chat** in Focus or the inbox preview marks the conversation settled in T3. Finish or stop active work and answer pending requests first. T3 clears pins and snoozes, ends linked pull request watches and cancels queued automatic messages on settlement. Find the chat under **All** or by searching. Sending a reply reopens it.
+
 1. **Focus** holds the selected decision while other work changes. **Next item** moves on. **Later** puts it aside for four hours. Use **Inbox → Later** to bring it back early.
 2. **Inbox** lists priority items first, then the most recently active. It previews on hover or keyboard focus. Tap a row on narrow screens to preview. **Running** shows active work. **All** includes settled threads and uncertain updates.
 3. **Approve** and **Reject** decide the one request on screen. The headline summarizes what it allows and the box shows the exact text. **Answer** opens the agent's questions. **Reply** sends an instruction and starts an idle agent. For a running task, **Redirect** delivers it now or after the current turn, and **Stop** ends the run and holds queued messages. **Delegate** starts a new T3 thread with the same model, permissions and folder. It does not inherit the conversation. Replies appear in the new thread.

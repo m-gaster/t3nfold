@@ -285,3 +285,6 @@ main:has(.focus){padding-bottom:20svh}
 #project-options [role=option]{cursor:pointer}
 #project-options .highlight,#project-options [role=option]:hover{background:#e8efe7}
 #project-options [aria-selected=true]:after{content:"✓";float:right;color:var(--green)}
+.numberHint{display:inline-block;font:500 .78rem/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:.04em;border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:var(--sub);background:#fff9;white-space:nowrap}
+.row .byline{width:100%}.row .numberHint{margin-left:auto}
+#project-options .numberHint{margin-right:6px}

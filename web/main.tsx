@@ -240,6 +240,20 @@ const T3Link = ({
     </a>
   ) : null
 
+function NumberHint({ index }: { index: number }) {
+  return index < 9 ? <kbd className="numberHint" aria-hidden="true">⌘{index + 1}</kbd> : null
+}
+
+// Scope shortcuts to the current dialog. The displayed order includes any search filter.
+function pickNumber(e: KeyboardEvent) {
+  if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ||
+      !/^[1-9]$/.test(e.key)) return
+  const option = document.querySelectorAll<HTMLElement>('dialog[open] [data-numbered]')[Number(e.key) - 1]
+  if (!option) return
+  e.preventDefault()
+  option.click()
+}
+
 function Dialog({
   title,
   onClose,
@@ -449,6 +463,7 @@ function Inbox({
   isLater,
   select,
   discuss,
+  act,
   bringBack,
   onClose,
 }: {
@@ -459,6 +474,7 @@ function Inbox({
   isLater: (t: Task) => boolean
   select: (t: Task) => void
   discuss: (t: Task) => void
+  act?: Act
   bringBack: (t: Task) => void
   onClose: () => void
 }) {
@@ -526,6 +542,7 @@ function Inbox({
         <button className="outline" onClick={() => discuss(t)}>
           Discuss
         </button>
+        {act && <SettleChat task={t} act={act} />}
         {isLater(t) && (
           <button className="quiet" onClick={() => bringBack(t)}>
             Bring back
@@ -574,9 +591,10 @@ function Inbox({
       )}
       <div className={'split' + (visible.length ? '' : ' emptyList')}>
         <div id="results">
-          {visible.map((t) => (
+          {visible.map((t, i) => (
             <div className="entry" key={t.id}>
               <button
+                data-numbered
                 className={'row' + (t === shown ? ' viewing' : '')}
                 aria-current={t === shown || undefined}
                 aria-expanded={narrow ? t === shown : undefined}
@@ -598,7 +616,7 @@ function Inbox({
               >
                 <span className="byline">
                   {t.project} <span>·</span> {isLater(t) ? 'Later' : stateNames[t.state]} <span>·</span>{' '}
-                  {ago(t.updated)}
+                  {ago(t.updated)} <NumberHint index={i} />
                 </span>
                 <strong>{t.headline}</strong>
                 <span className="fact">{t.title}</span>
@@ -940,6 +958,22 @@ function useSend(act: Act, onDone?: () => void) {
   return { busy, send, alert }
 }
 
+function SettleChat({ task, act, onDone }: { task: Task; act: Act; onDone?: () => void }) {
+  const { busy, send, alert } = useSend(act, onDone)
+  if (task.settled) return null
+  const blocked = task.pending.length ? 'Respond to the pending request before settling.'
+    : task.status === 'running' ? 'Stop the agent or wait for it to finish before settling.' : ''
+  return (
+    <>
+      {alert}
+      <button className="link" disabled={busy || !!blocked} title={blocked || 'Mark this chat settled in T3'}
+        onClick={() => send(task, { type: 'settle' }, 'Chat settled in T3.')}>
+        {busy ? 'Settling…' : 'Settle chat'}
+      </button>
+    </>
+  )
+}
+
 function Primary({
   task,
   canAct,
@@ -1002,6 +1036,7 @@ function Answer({ task, act, onClose }: { task: Task; act: Act; onClose: () => v
   const { busy, send, alert } = useSend(act, onClose)
   const request = asked(task)?.request
   const items = task.pending.filter((p) => p.request === request && p.question)
+  const choices = items.flatMap((p) => p.question!.options)
   return (
     <Dialog title={items.length > 1 ? 'Answer the questions' : 'Answer the question'} onClose={onClose}>
       <form
@@ -1028,12 +1063,13 @@ function Answer({ task, act, onClose }: { task: Task; act: Act; onClose: () => v
             {q!.options.map((o) => (
               <label key={o.label} className="choice">
                 <input
+                  data-numbered
                   type={q!.multiSelect ? 'checkbox' : 'radio'}
                   name={'pick/' + q!.id}
                   value={o.value ?? o.label}
                 />
                 <span>
-                  {o.label}
+                  {o.label} <NumberHint index={choices.indexOf(o)} />
                   {o.description && <small>{o.description}</small>}
                 </span>
               </label>
@@ -1112,10 +1148,10 @@ function Compose({
                 ['now', 'Now, redirecting its current work'],
                 ['next', 'After it finishes its current turn'],
               ] as const
-            ).map(([value, label]) => (
+            ).map(([value, label], i) => (
               <label key={value} className="choice">
-                <input type="radio" name="when" checked={when === value} onChange={() => setWhen(value)} />
-                <span>{label}</span>
+                <input data-numbered type="radio" name="when" checked={when === value} onChange={() => setWhen(value)} />
+                <span>{label} <NumberHint index={i} /></span>
               </label>
             ))}
           </fieldset>
@@ -1151,7 +1187,7 @@ function ProjectPicker({ projects, project, choose }: {
   }, [open, active?.id])
   const pick = (p: Project) => {
     choose(p.id)
-    input.current?.blur()
+    input.current?.form?.querySelector('textarea')?.focus()
   }
   return (
     <div className="field projectPicker">
@@ -1176,11 +1212,11 @@ function ProjectPicker({ projects, project, choose }: {
         }}
       />
       <div id="project-options" role="listbox" aria-label="Projects" hidden={!open}>
-        {matches.map((p) => (
-          <div role="option" key={p.id} id={'project-' + p.id} aria-selected={project.id === p.id}
+        {matches.map((p, i) => (
+          <div data-numbered={open ? true : undefined} role="option" key={p.id} id={'project-' + p.id} aria-selected={project.id === p.id}
             className={p === active ? 'highlight' : ''}
             onMouseDown={(e) => e.preventDefault()} onClick={() => pick(p)}>
-            {p.name}
+            <NumberHint index={i} /> {p.name}
           </div>
         ))}
         {!matches.length && <div role="status">No matching projects</div>}
@@ -1383,16 +1419,17 @@ function Autonomy({
           <>
             <fieldset className="modes">
               <legend className="policyLead">Default mode for all projects</legend>
-              {modes.map((m) => (
+              {modes.map((m, i) => (
                 <label key={m} className="choice">
                   <input
                     type="radio"
+                    data-numbered
                     name="mode"
                     checked={draft.mode === m}
                     onChange={() => set({ mode: m })}
                   />
                   <span>
-                    <strong>{modeNames[m]}</strong>
+                    <strong>{modeNames[m]}</strong> <NumberHint index={i} />
                     <small>{modeNotes[m]}</small>
                   </span>
                 </label>
@@ -1523,6 +1560,7 @@ function Autonomy({
 
 const shortcuts = [
   ['New chat', 'N'],
+  ['Choose a numbered option', '⌘1–9'],
   ['Inbox', 'I'],
   ['Voice mode', 'V'],
   ['Reply or answer', 'R'],
@@ -1844,6 +1882,7 @@ function App() {
     : []
   const isLater = (t: Task) => Date.parse(prefs?.later[t.id] ?? '') > Date.now()
   const isOpen = (t: Task) =>
+    !t.settled &&
     attention.includes(t.state) &&
     !t.judgment?.agent &&
     (t.pending.length > 0 || prefs?.reviewed?.[t.id] !== t.revision) &&
@@ -1901,6 +1940,7 @@ function App() {
   }
   const onKey = (e: KeyboardEvent) => {
     if (e.isComposing || e.repeat || !snap) return
+    if (panel) pickNumber(e)
     const k = e.key.toLowerCase()
     if (panel && ['voice', 'autonomy', 'scope'].includes(panel.kind)) return
     if ((e.metaKey || e.ctrlKey) && k === 'k') {
@@ -2134,6 +2174,7 @@ function App() {
             <div className="also">
               {snap.canAct && (
                 <>
+                  <SettleChat task={task} act={act} onDone={() => setPicked(undefined)} />
                   {(asked(task) || task.planReady) && (
                     <button className="link" onClick={() => setPanel({ kind: 'reply', task })}>
                       Reply
@@ -2179,6 +2220,7 @@ function App() {
             select(t)
             setPanel({ kind: 'chat', task: t })
           }}
+          act={snap.canAct ? act : undefined}
           bringBack={bringBack}
           onClose={close}
         />
