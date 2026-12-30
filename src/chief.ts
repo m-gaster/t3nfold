@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
+import { Authority, routes, type Choice } from './authority.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
 import type { Fleet } from './fleet.js'
@@ -21,6 +22,8 @@ type Delivery = {
   generation: number
   criteria?: string
   readOnly?: boolean
+  /** The part of the text that asks for work, without the fixed assignment header. */
+  request?: string
   sent?: boolean
   rejected?: string
 }
@@ -45,11 +48,13 @@ const stamp = (r: {
   ]
     .filter(Boolean)
     .join(' ')
+const paused = (i: Issue) => `${i.id} is paused. Only an explicit owner instruction to resume it can restart this work.`
 const error = (e: unknown) => redact((e as Error).message)
 
 export class Chief {
   memory: ChiefMemory
   verification: Verification
+  authority: Authority
   socket: string
   private tail = Promise.resolve()
   private live?: Thread
@@ -65,6 +70,7 @@ export class Chief {
   ) {
     this.memory = new ChiefMemory(store)
     this.verification = new Verification(store)
+    this.authority = new Authority(store, this.memory)
     this.socket = join(home, 'chief.sock')
     store.db.exec(`
       create table if not exists deliveries(id text primary key, body text not null);
@@ -136,11 +142,12 @@ export class Chief {
       this.memory.record({ project, issue, thread, ref, key, kind: 'event', text: body })
     })
   }
-  private permitted(t: Target, text: string) {
+  /** Pass the issue so that an approval the owner gave for it counts. */
+  private permitted(t: Target, text: string, i?: Issue) {
     const p = this.store.prefs()
     if (!observes(p, t) || modeFor(p.supervision, t) === 'manual')
       throw Error('Manual or excluded. Owner intervention required.')
-    const rule = p.rules.always.find((r) => r.trim() && text.toLowerCase().includes(r.trim().toLowerCase()))
+    const rule = this.authority.rule(t.projectId, text, i && { id: i.id, criteria: criteria(i) })
     if (rule) throw Error('Always ask the owner about ' + rule)
   }
   private reject(d: Delivery, reason: string) {
@@ -149,6 +156,23 @@ export class Chief {
       this.save(d)
       if (d.origin === 'event')
         this.store.db.prepare('update events set delivery=null where delivery=?').run(d.id)
+      if (d.origin === 'worker')
+        this.store.db.prepare('insert or ignore into events values(?,?,?,null)').run(
+          'refused/' + d.id,
+          d.target.projectId,
+          redact(
+            d.action.type === 'stop'
+              ? `${d.issue} stop was not applied to ${d.target.id}: ${reason}. It may still be running. Inspect it and decide again.`
+              : `${d.issue} ${d.action.type} was not sent: ${reason}. Check the latest instructions before sending anything new.`,
+          ),
+        )
+      if (d.origin === 'owner') this.store.set('chief/mission', '')
+      // The owner's answer never arrived, so the question is open again.
+      const ask = d.origin === 'owner' && this.authority.answered(d.id)
+      if (ask) {
+        this.authority.save({ ...ask, answer: undefined })
+        if (ask.rule) this.authority.approve(ask, false)
+      }
       this.memory.record({
         project: d.target.projectId,
         thread: d.target.id,
@@ -159,6 +183,15 @@ export class Chief {
         ref: d.id,
       })
     })
+  }
+  /** Sends for a waiting caller, who sees a refusal directly and needs no wake about it. */
+  private async dispatch(d: Delivery) {
+    try {
+      await this.deliver(d)
+    } catch (e) {
+      this.settle('refused/' + d.id, d.id)
+      throw e
+    }
   }
   private async deliver(d: Delivery) {
     if (d.sent || d.rejected) return
@@ -207,11 +240,18 @@ export class Chief {
           (i.status === 'in_progress' && i.assignee === link.actor)
         )
       ) {
-        d.rejected = 'Assignment changed before delivery'
-        this.save(d)
+        this.reject(d, 'Assignment changed before delivery')
         throw Error(d.rejected)
       }
-      this.permitted(t, 'text' in a ? a.text : 'stop')
+      const subject = await this.subject(link.project, i)
+      try {
+        if (subject.status === 'deferred') throw Error(paused(subject))
+        if (a.type === 'delegate' && !d.readOnly) this.unheld(link.project, i.id)
+        this.permitted(t, criteria(subject) + '\n' + (d.request ?? ('text' in a ? a.text : '')), subject)
+      } catch (e) {
+        this.reject(d, error(e))
+        throw e
+      }
       if (i.status === 'open') await bd.claim(i.id, link.actor)
     }
     try {
@@ -278,6 +318,11 @@ export class Chief {
   }
   view() {
     const project = this.store.get('chief/project', '')
+    const now = Date.now()
+    const asks = this.authority.open
+      .filter((c) => c.route === 'ask')
+      .map((c) => ({ ...c, urgent: !!c.by && Date.parse(c.by) > now }))
+      .sort((a, b) => Number(b.urgent) - Number(a.urgent))
     const messages: Message[] = (this.live?.messages ?? []).map((m) => {
       const text = this.store.get('owner/' + m.id, '')
       if (text) return { ...m, text }
@@ -293,7 +338,21 @@ export class Chief {
       messages,
       error: this.lastError,
       summary: project ? this.memory.summary(project) : '',
+      asks,
+      information: this.authority.open.filter((c) => c.route === 'information'),
+      instructions: this.authority.instructions,
+      decisions: this.memory.recent(this.fleet.projects.map((p) => p.id), 20, 'decision'),
     }
+  }
+  /** The owner changed settings that Astra works under. Earlier plans must be checked against them. */
+  policy() {
+    if (!this.session) return
+    this.store.set('chief/generation', this.generation + 1)
+    this.event(
+      'policy/' + randomUUID(),
+      this.project,
+      'The owner changed the standing instructions, always-ask rules or autonomy. Read status and recheck current work.',
+    )
   }
   editSummary(text: string) {
     return this.serial(async () => {
@@ -304,7 +363,8 @@ export class Chief {
       this.memory.record({ project, kind: 'summary edit', text })
     })
   }
-  owner(text: string, id: string) {
+  /** `answer` names the ask this message settles. Only `approve` lifts an always-ask rule. */
+  owner(text: string, id: string, answer?: { ask: string; approve?: boolean }) {
     return this.serial(async () => {
       required(text)
       if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error('Expected a command UUID')
@@ -317,6 +377,9 @@ export class Chief {
         if (previous.rejected) throw Error(previous.rejected)
         return this.view()
       }
+      const ask = answer && this.authority.open.find((c) => c.route === 'ask' && c.id === answer.ask)
+      if (answer && !ask) throw new Rejected('This question has changed or was already settled.')
+      if (answer?.approve && !ask!.rule) throw new Rejected('This question does not take an approval.')
       const project = this.project
       const t = this.fleet.target(project, this.cwd, 'astra')
       const launch = !this.session || !this.live
@@ -329,10 +392,18 @@ export class Chief {
       )
         throw Error('First delivery is still pending')
       t.id = launch ? identity(t, id) : this.session
+      const guide = mission(this.socket)
       const context = launch
-        ? mission(this.socket) + '\n' + JSON.stringify(await this.context(project)) + '\n'
+        ? guide + '\n' + JSON.stringify(await this.context(project)) + '\n'
+        : this.store.get('chief/mission', '') === guide
+          ? ''
+          : 'Your operating guide changed. This version replaces the earlier one.\n' + guide + '\n'
+      const about = ask
+        ? `Answers "${ask.decision}"${ask.issue ? ' on ' + ask.issue : ''}: ${ask.text}\n` +
+          (answer!.approve ? `Approves "${ask.rule}" for ${ask.issue} with its current criteria only.\n` : '')
         : ''
-      const body = context + 'Owner instruction (generation ' + (this.generation + 1) + '):\n' + text
+      const body =
+        context + 'Owner instruction ' + id + ' (generation ' + (this.generation + 1) + '):\n' + about + text
       const d: Delivery = {
         id,
         target: t,
@@ -344,9 +415,12 @@ export class Chief {
         this.store.set('chief/session', t.id)
         this.store.set('chief/project', project)
         this.store.set('chief/generation', d.generation)
+        this.store.set('chief/mission', guide)
         this.store.set('owner/' + id, redact(text))
         this.store.set('seen/' + id, true)
-        this.memory.record({ project, thread: t.id, ref: id, key: id, kind: 'instruction', text })
+        this.memory.record({ project, thread: t.id, ref: id, key: id, issue: ask?.issue, kind: 'instruction', text })
+        if (ask) this.authority.save({ ...ask, answer: id })
+        if (answer?.approve) this.authority.approve(ask!, true)
         this.save(d)
       })
       await this.deliver(d)
@@ -412,7 +486,13 @@ export class Chief {
       project,
       projects: this.fleet.projects.map((p) => ({ id: p.id, name: p.name, root: p.start?.repo })),
       summary: this.memory.summary(project),
-      instructions: prefs.supervision.instructions,
+      instructions: { global: prefs.supervision.instructions, scoped: this.authority.instructions },
+      ownerMessages: this.memory
+        .recent(allowed, 8, 'instruction')
+        .flatMap((e) => (e.key === e.ref ? [{ owner: e.ref, at: e.at, issue: e.issue, text: e.text.slice(0, 600) }] : [])),
+      openDecisions: this.authority.open.map(({ criteria, ...c }) => ({
+        ...c, recheck: c.generation !== this.generation,
+      })),
       alwaysAsk: prefs.rules.always,
       issues: issues.filter((i) => i.status !== 'closed'),
       recent: this.memory.recent(allowed, 8).map((e) => ({ ...e, text: e.text.slice(-900) })),
@@ -502,11 +582,28 @@ export class Chief {
             text: r.text || op,
           })
         })
-        await this.deliver(d)
+        await this.dispatch(d)
+        if (d.target.runId) this.settle('obsolete/' + d.target.id + '/' + d.target.runId, id)
         return { result: { thread: r.thread, id } }
       }
-      this.permitted({ ...source, id: this.session }, [r.title, r.text, r.argv?.join(' ')].join(' '))
+      if (['decide', 'pause', 'resume', 'instruct', 'create', 'enroll'].includes(op)) this.current(r)
+      if (op === 'decide') return { result: await this.decide(project, r) }
+      if (op === 'pause') return { result: await this.pause(project, r) }
+      if (op === 'instruct') {
+        const [ref] = this.authority.cite(r.owner)
+        if (ref === 'global') throw Error('Cite the owner message you are quoting')
+        if (r.issue) await bd.show(r.issue)
+        const result = this.authority.instruct({ project, issue: r.issue, ref, text: r.text ?? '' }, r.replaces)
+        this.memory.record({ project, issue: r.issue, ref, kind: 'standing instruction', text: JSON.stringify(result) })
+        return { result }
+      }
+      // Tracking work is not doing it, so the always-ask rules apply at dispatch, where an approval can cover them.
+      const reviewed = op === 'create' && r.review ? await bd.show(r.review) : undefined
+      this.permitted({ ...source, id: this.session }, reviewed ? r.text ?? '' : '', reviewed)
+      if (op === 'resume') return { result: await this.resume(project, r) }
       if (op === 'create' || op === 'enroll') {
+        const owner = this.authority.cite(r.owner)
+        const reason = required(r.reason)
         const review = op === 'create' && r.review ? await this.propose(project, r) : undefined
         const i = review
           ? await bd.create(review.task)
@@ -528,10 +625,11 @@ export class Chief {
           issue: i.id,
           thread: this.session,
           kind: 'commitment',
-          text: criteria(i),
+          text: `${criteria(i)}\nReason: ${reason}\nOwner: ${this.authority.quote(owner)}`,
           key: 'commit/' + i.id,
         })
-        return { result: i }
+        const rule = this.authority.rule(project, criteria(i), { id: i.id, criteria: criteria(i) })
+        return { result: rule && !review ? { ...i, needsOwner: 'Always ask the owner about ' + rule } : i }
       }
       const previous = this.deliveries.filter(
         (d) => d.origin === 'worker' && !d.rejected && d.target.projectId === project,
@@ -540,6 +638,7 @@ export class Chief {
       const link = this.links.find((l) => l.issue === issue && l.project === project)
       if (!link) throw Error('Enroll this issue first')
       const i = await bd.show(issue)
+      const subject = await this.subject(project, i)
       if (op === 'close' && r.abandon) return { result: await this.abandon(project, i, link, r) }
       const latest = previous.filter((d) => d.issue === issue).at(-1)
       const row = this.fleet.threads.find((t) => t.id === latest?.target.id)
@@ -558,8 +657,8 @@ export class Chief {
         this.observe(fresh, issue)
       }
       if (op === 'note') return { result: await bd.note(issue, required(r.text)) }
-      if (r.generation !== this.generation)
-        throw Error('Read status and honor the latest owner instruction before continuing.')
+      this.current(r)
+      if (subject.status === 'deferred') throw Error(paused(subject))
       if (op === 'recommend') {
         const rounds = await this.rounds(project, i)
         const text = [
@@ -584,6 +683,9 @@ export class Chief {
           throw Error('Assign a review to fable with readOnly.')
       }
       if (op === 'assign') {
+        const owner = this.authority.cite(r.owner)
+        const reason = required(r.reason)
+        if (!r.readOnly) this.unheld(project, issue)
         if (latest && (!latest.sent || !replaceable))
           throw Error('Already assigned. Use follow or redirect on ' + latest.target.id)
         if (!['opus', 'sol', 'fable'].includes(required(r.model))) throw Error('Choose opus, sol or fable')
@@ -607,6 +709,7 @@ export class Chief {
         }
         const id = randomUUID()
         target.id = identity(target, id)
+        const request = review ? await this.request(project, i, review) : required(r.text)
         const text =
           'Assignment from Astra for ' +
           issue +
@@ -614,31 +717,38 @@ export class Chief {
           target.cwd +
           '. Do not delegate, merge or update Beads. Report evidence and remaining gaps.\n' +
           (r.readOnly ? 'Read-only investigation. Do not change any files.\n' : '') +
-          (review ? await this.request(project, i, review) : required(r.text))
+          request
         const d: Delivery = {
           id,
           target,
           origin: 'worker',
           action: { type: 'delegate', text },
           readOnly: r.readOnly === true,
+          // A review was checked when it was proposed. It quotes the rules and the goal.
+          request: review ? '' : request,
           issue,
           criteria: criteria(i),
           generation: this.generation,
         }
-        this.permitted(target, text)
+        this.permitted(target, criteria(subject) + '\n' + d.request, subject)
         if (i.status === 'open' && !(await bd.ready()).some((x) => x.id === issue))
           throw Error('Dependencies or blockers remain')
         this.transaction(() => {
           this.save(d)
           this.memory.record({ project, thread: target.id, issue, ref: id, kind: 'assignment', text })
+          this.memory.record({
+            project, thread: target.id, issue, ref: owner[0], kind: 'decision',
+            text: `assign: ${issue} to ${r.model}.\nReason: ${reason}\nOwner: ${this.authority.quote(owner)}`,
+          })
         })
-        await this.deliver(d)
+        await this.dispatch(d)
         this.consume(project, issue, id)
         return { result: { issue, thread: target.id, model: r.model, cwd: target.cwd } }
       }
       if (!latest || !row || !latest.sent || i.status !== 'in_progress' || link.actor !== i.assignee)
         throw Error('No current assignment owned by this supervisor')
-      this.permitted(row, r.text || op)
+      const wanted = { follow: r.text, redirect: r.text, verify: r.argv?.join(' ') }[op] ?? ''
+      this.permitted(row, criteria(subject) + '\n' + wanted, subject)
       if (['follow', 'redirect'].includes(op)) {
         if (row.id !== r.thread) throw Error('Use the current assignment thread')
         const id = randomUUID()
@@ -661,13 +771,13 @@ export class Chief {
           this.save(d)
           this.memory.record({ project, thread: row.id, issue, ref: id, kind: op, text: r.text || op })
         })
-        await this.deliver(d)
+        await this.dispatch(d)
         this.consume(project, issue, id)
         return { result: { thread: row.id, id } }
       }
       if (row.status !== 'idle' || row.pending.length || !row.runId)
         throw Error('Wait for the worker to finish')
-      const subject = {
+      const check = {
         project,
         issue,
         criteria: criteria(i),
@@ -675,9 +785,10 @@ export class Chief {
         attempt: latest.id + '/' + row.runId,
         cwd: row.cwd,
       }
-      if (op === 'verify' && Array.isArray(r.argv)) return { subject, thread: row.id }
+      if (op === 'verify' && Array.isArray(r.argv)) return { subject: check, thread: row.id }
       if (op === 'close') {
-        const receipt = this.verification.require(subject, required(r.receipt))
+        this.unheld(project, issue)
+        const receipt = this.verification.require(check, required(r.receipt))
         const evidence =
           required(r.text) +
           '\n' +
@@ -722,6 +833,114 @@ export class Chief {
     }
   }
 
+  private current(r: Request) {
+    if (r.generation !== this.generation)
+      throw Error('Read status and honor the latest owner instruction before continuing.')
+  }
+  /** The issue whose criteria, pause and approvals govern this work. For a review, that is what it reviews. */
+  private async subject(project: string, i: Issue) {
+    const review = this.reviews(project).find((x) => x.issue === i.id)?.body
+    return review ? this.tracker(project).show(review.subject) : i
+  }
+  private unheld(project: string, issue: string) {
+    const c = this.authority.hold(project, issue)
+    if (c) throw Error(`Settle "${c.decision}" first. It is waiting for ${c.route === 'ask' ? 'the owner' : 'review'}.`)
+  }
+  /** Records one decision and its route. Only the owner can clear a question of authority. */
+  private async decide(project: string, r: Request) {
+    const { route, evidence = [], owner = [] } = r
+    if (!route || !routes.includes(route)) throw Error('Choose a route: ' + routes.join(', '))
+    const decision = required(r.decision).toLowerCase().replace(/\s+/g, ' ')
+    const [text, reason] = [required(r.text), required(r.reason)]
+    const act = route === 'proceed' || route === 'review'
+    if (act || owner.length) this.authority.cite(owner)
+    const i = r.issue || act ? await this.tracker(project).show(required(r.issue)) : undefined
+    if (i && (act || route === 'ask')) {
+      if (i.status === 'closed') throw Error(i.id + ' is closed')
+      if (i.status === 'deferred') throw Error(paused(i))
+    }
+    const old = this.authority.find(project, i?.id, decision)
+    const answer = old?.answer ?? (old && this.authority.since(owner, old.entry))
+    if (route === 'withdraw' && !old) throw Error('No such decision')
+    if (route === 'ask' && old?.answer && old.route !== 'withdraw' && old.criteria === (i && criteria(i)))
+      throw Error('The owner already answered this in ' + old.answer)
+    if (act && old && ['ask', 'information'].includes(old.route) && !answer)
+      throw Error('This needs the owner. Cite a message sent after it was raised. A review cannot grant authority.')
+    if (route === 'proceed' && old?.route === 'review' && !answer) {
+      const round = (await this.rounds(project, i!))
+        .filter((x) => x.decision === decision && x.round > old.rounds!)
+        .at(-1)
+      if (!(round?.state === 'completed' && round.verdict === 'agree' && round.disposed)) {
+        const state = round ? stamp(round) : 'No Fable review of this decision is on record.'
+        if (old.irreversible) throw Error('This cannot be undone, so it waits for agreement or the owner. ' + state)
+        if (!r.disagreement?.trim()) throw Error('State the unresolved disagreement to proceed. ' + state)
+      }
+    }
+    if (route === 'ask') {
+      if (r.rule && !(i && this.store.prefs().rules.always.includes(r.rule)))
+        throw Error('Name an issue and the exact always-ask rule')
+      if (!r.by !== !r.cost?.trim() || (r.by && (!evidence.length || !(Date.parse(r.by) > Date.now()))))
+        throw Error('To interrupt the owner, give a future time in by, the cost of waiting, and evidence')
+    }
+    const ask = route === 'ask' ? { by: r.by && new Date(r.by).toISOString(), cost: r.cost, rule: r.rule } : {}
+    // Withdrawing or raising the question again also ends an earlier approval.
+    if (old?.rule && route !== 'proceed') this.authority.approve(old, false)
+    return this.authority.record({
+      project, issue: i?.id, decision, route, text, reason, owner, evidence: evidence.map(required), ...ask,
+      irreversible: r.irreversible === true || (old?.route === 'review' && old.irreversible) || undefined,
+      disagreement: r.disagreement,
+      rounds: route !== 'review' ? undefined
+        : old?.route === 'review' ? old.rounds : this.reviews(project).filter((x) => x.body.subject === i!.id).length,
+      criteria: i && criteria(i),
+      generation: this.generation,
+      answer: route === 'proceed' || route === 'withdraw' ? answer : undefined,
+    })
+  }
+  /** Beads holds the pause, so queued messages and reassignment stay blocked across restarts. Runs are stopped separately. */
+  private async pause(project: string, r: Request) {
+    const issue = required(r.issue)
+    const owner = this.authority.cite(r.owner)
+    const text = `Paused: ${required(r.text)}\nOwner: ${this.authority.quote(owner)}`
+    const link = this.links.find((l) => l.issue === issue && l.project === project)
+    if (!link) throw Error('Enroll this issue first')
+    const i = await this.tracker(project).show(issue)
+    if (i.status === 'closed') throw Error(issue + ' is closed')
+    if (i.assignee && i.assignee !== link.actor) throw Error(issue + ' is assigned to another actor')
+    if (i.status !== 'deferred') await this.tracker(project).move(i, 'deferred', text)
+    const family = [issue, ...this.reviews(project).filter((x) => x.body.subject === issue).map((x) => x.issue)]
+    const sends = this.deliveries.filter(
+      (d) => d.origin === 'worker' && d.target.projectId === project && family.includes(d.issue!),
+    )
+    for (const d of sends)
+      if (!d.sent && !d.rejected && d.action.type !== 'stop') {
+        this.reject(d, 'Paused by the owner')
+        this.settle('refused/' + d.id, 'paused')
+      }
+    const entry = this.memory.record({ project, issue, thread: this.session, ref: owner[0], kind: 'paused', text })
+    this.store.set('paused/' + project + '/' + issue, entry)
+    for (const c of this.authority.open)
+      if (c.project === project && c.issue === issue && c.route === 'ask')
+        this.authority.record({ ...c, route: 'withdraw', reason: 'The owner paused this work', generation: this.generation })
+    for (const id of family) this.consume(project, id, 'paused')
+    const running = this.fleet.threads.filter(
+      (t) => t.status === 'running' && sends.some((d) => d.sent && d.target.id === t.id),
+    )
+    return { paused: issue, running: running.map((t) => t.id) }
+  }
+  private async resume(project: string, r: Request) {
+    const issue = required(r.issue)
+    const owner = this.authority.cite(r.owner)
+    const i = await this.tracker(project).show(issue)
+    if (i.status !== 'deferred') throw Error(issue + ' is not paused')
+    if (!this.authority.since(owner, this.store.get('paused/' + project + '/' + issue, 0)))
+      throw Error('Cite an owner message sent after the pause')
+    const text = `Resumed: ${required(r.text)}\nOwner: ${this.authority.quote(owner)}`
+    const status = i.assignee ? 'in_progress' : 'open'
+    await this.tracker(project).move(i, status, text)
+    this.memory.record({ project, issue, thread: this.session, ref: owner[0], kind: 'resumed', text })
+    return { resumed: issue, status }
+  }
+
   private reviews(project: string) {
     return this.store.db
       .prepare('select issue, body from reviews where project=? order by rowid')
@@ -736,6 +955,10 @@ export class Chief {
   /** The next review task for an issue. */
   private async propose(project: string, r: Request) {
     const subject = await this.tracker(project).show(required(r.review))
+    if (subject.status === 'deferred') throw Error(paused(subject))
+    const decision = r.decision?.trim().toLowerCase().replace(/\s+/g, ' ')
+    if (decision && this.authority.find(project, subject.id, decision)?.route !== 'review')
+      throw Error('Decide to review this first')
     if (!Array.isArray(r.evidence) || !r.evidence.length) throw Error('Cite the evidence to review')
     if (r.path && !r.base) throw Error('Choose a base commit for this path')
     const rounds = await this.rounds(project, subject)
@@ -745,6 +968,7 @@ export class Chief {
     const { cwd } = this.fleet.target(project, r.cwd || root, 'fable')
     const body: Review = {
       subject: subject.id,
+      decision,
       round: rounds.length + 1,
       criteria: criteria(subject),
       cwd,
@@ -764,8 +988,7 @@ export class Chief {
     const review = this.reviews(project).find((x) => x.issue === i.id)?.body
     if (!review) throw Error('Only a review can be abandoned')
     const round = (await this.rounds(project, await bd.show(review.subject))).find((x) => x.issue === i.id)!
-    if (r.generation !== this.generation)
-      throw Error('Read status and honor the latest owner instruction before continuing.')
+    this.current(r)
     const thread = this.fleet.threads.find((t) => t.id === round.thread)
     if (round.state === 'pending' || thread?.status === 'running' || thread?.pending.length)
       throw Error('Wait for this review or stop it first. ' + stamp(round))
@@ -800,11 +1023,11 @@ export class Chief {
     const result = []
     for (const { issue, body } of reviews) {
       const i = issues.get(issue)
-      const { round, change, cwd } = body
+      const { round, change, cwd, decision } = body
       const disposed = i?.status === 'closed'
       const assessment = await this.assess(project, issue, body, subject, disposed)
       result.push({
-        issue, round, change, cwd, ...assessment, disposed,
+        issue, round, decision, change, cwd, ...assessment, disposed,
         request: i?.description, disposition: disposed ? i.notes : undefined,
       })
     }
@@ -892,10 +1115,35 @@ export class Chief {
     return as(stale ? 'stale' : 'completed', stale, review.answer)
   }
   private consume(project: string, issue: string, delivery: string) {
-    const prefix = project + '/' + issue + '/'
+    this.settle(project + '/' + issue + '/', delivery)
+  }
+  /** Marks events that no longer need to wake Astra. */
+  private settle(prefix: string, delivery: string) {
     this.store.db
       .prepare('update events set delivery=? where delivery is null and instr(key,?)=1')
       .run(delivery, prefix)
+  }
+  /** Runs that no longer belong to current work. Reported once per run and cause, never stopped automatically. */
+  private obsolete({ project, issue }: Link, i: Issue) {
+    const sent = this.deliveries.filter(
+      (d) => d.origin === 'worker' && d.sent && d.target.projectId === project && d.issue === issue,
+    )
+    const latest = sent.filter((d) => d.action.type === 'delegate').at(-1)
+    for (const t of this.fleet.threads) {
+      const last = sent.filter((d) => d.target.id === t.id).at(-1)
+      if (!last || t.status !== 'running') continue
+      const why =
+        i.status !== 'in_progress' ? `while the issue is ${i.status === 'deferred' ? 'paused' : i.status}`
+        : t.id !== latest?.target.id ? 'after it was replaced'
+        : last.action.type === 'stop' && last.target.runId !== t.runId && 'after it was stopped'
+      // The key leaves out the issue prefix, so closing or reassigning the issue does not hide this.
+      if (why)
+        this.event(
+          'obsolete/' + t.id + '/' + t.runId + '/' + why, project,
+          `${issue} has an old attempt running ${why}. The owner or a message queued in T3 may have restarted it. Inspect ${t.url} before you act.`,
+          issue, t.id,
+        )
+    }
   }
   private async reconcile(link: Link, ready: Set<string>, i: Issue) {
     const { project, issue, actor } = link
@@ -906,10 +1154,15 @@ export class Chief {
     const key = project + '/' + issue + '/'
     const notice = (why: string, body: string, ref?: string) =>
       this.event(key + why, project, issue + ' ' + body, issue, last?.target.id, ref)
+    this.obsolete(link, i)
     if (i.status === 'closed') {
       this.consume(project, issue, 'closed')
+      for (const c of this.authority.open)
+        if (c.project === project && c.issue === issue && c.route !== 'information')
+          this.authority.record({ ...c, route: 'withdraw', reason: 'The issue closed', generation: this.generation })
       return
     }
+    if (i.status === 'deferred') return
     if (i.due_at && Date.parse(i.due_at) <= Date.now())
       notice('due/' + i.due_at, 'is due. Check outstanding work.')
     if (ready.has(issue)) {
@@ -1018,7 +1271,15 @@ export class Chief {
           }
         }
         const pending = this.deliveries.filter((d) => !d.sent && !d.rejected)
-        for (const d of pending) await attempt(() => this.deliver(d))
+        for (const d of pending)
+          await attempt(async () => {
+            try {
+              await this.deliver(d)
+            } catch (e) {
+              // An obsolete send is dropped and reported to Astra. It is not a service failure.
+              if (!d.rejected || d.origin !== 'worker') throw e
+            }
+          })
         if (pending.length) await this.refresh()
         if (this.live) {
           for (const project of new Set(this.links.map((l) => l.project)))
@@ -1033,6 +1294,12 @@ export class Chief {
                 else failures.push('Tracker unavailable for ' + l.issue)
               }
             })
+          for (const c of this.authority.open)
+            if (c.by && Date.parse(c.by) <= Date.now())
+              this.event(
+                'expired/' + c.id, c.project,
+                `The owner has not answered "${c.decision}" and its deadline has passed. Reassess it.`, c.issue,
+              )
           await attempt(() => this.dispatchEvents())
         } else if (this.session)
           failures.push('Supervisor conversation missing. Send a message to resume from memory.')
