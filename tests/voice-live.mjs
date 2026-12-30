@@ -92,6 +92,24 @@ try {
   await p.getByText('Conversation ended').waitFor()
   await p.waitForTimeout(4000)
   assert.deepEqual(children(), [])
+  await p.evaluate(() => { window.input = null })
+  await p.getByRole('button', { name: 'Read aloud' }).click()
+  await p.getByText('Playback only · microphone off').waitFor({ timeout: 15000 })
+  assert.equal(await p.evaluate(() => window.input), null)
+  const audible = await p.evaluate(async () => {
+    const audio = new AudioContext()
+    const meter = audio.createAnalyser()
+    audio.createMediaStreamSource(document.querySelector('audio').srcObject).connect(meter)
+    const wave = new Float32Array(meter.fftSize)
+    for (const end = Date.now() + 12000; Date.now() < end; await new Promise((done) => setTimeout(done, 40))) {
+      meter.getFloatTimeDomainData(wave)
+      if (wave.some((x) => Math.abs(x) > 0.01)) return true
+    }
+    return false
+  })
+  console.log(await p.locator('#voiceStatus').innerText())
+  assert.ok(audible, 'no read-aloud audio')
+  await p.getByRole('button', { name: 'Stop playback' }).click()
   assert.equal(t3.calls.length, 0)
   console.log('PASS live conversation, clean stop, nothing sent to T3')
 } finally {

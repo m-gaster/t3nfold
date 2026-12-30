@@ -281,7 +281,6 @@ try {
   await press('Talk with Codex')
   await press('Read aloud')
   await p.getByText('Playback only · microphone off').waitFor()
-  assert.match(asked('thread/realtime/start').at(-1).params.transport.sdp, /a=recvonly/)
   await press('Stop playback')
   await over(5)
   await key('Escape')

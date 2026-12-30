@@ -41,10 +41,19 @@ export async function converse(
 ) {
   const peer = new RTCPeerConnection()
   let mic: MediaStream | undefined
+  let silence: AudioContext | undefined
   let turns: Turn[] = []
   try {
-    if (on.playback) peer.addTransceiver('audio', { direction: 'recvonly' })
-    else {
+    if (on.playback) {
+      // Realtime needs incoming audio frames to advance even when only reading aloud.
+      silence = new AudioContext()
+      const out = silence.createMediaStreamDestination()
+      const source = silence.createConstantSource()
+      source.offset.value = 0
+      source.connect(out)
+      source.start()
+      peer.addTrack(out.stream.getAudioTracks()[0], out.stream)
+    } else {
       mic = await microphone(true)
       signal.throwIfAborted()
       for (const track of mic.getTracks()) peer.addTrack(track, mic)
@@ -83,5 +92,6 @@ export async function converse(
   } finally {
     mic?.getTracks().forEach((track) => track.stop())
     peer.close()
+    void silence?.close()
   }
 }
