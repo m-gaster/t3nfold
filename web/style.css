@@ -385,6 +385,7 @@ main:has(.focus){padding-bottom:20svh}
 .standing{padding:12px 0;line-height:1.5}.standing>strong{font:400 1.35rem/1.25 var(--serif);letter-spacing:-.02em}
 .standing>p,.covers{margin:4px 0;color:var(--sub);font-size:.92rem;line-height:1.5;overflow-wrap:anywhere}
 .standingTask .actions,.standingTask .also{justify-content:flex-start;margin-top:12px}
+.standingTask .exact{margin-inline:0}
 .astraRow small{margin-top:3px}
 dialog .interrupt{width:auto;margin:0 0 8px}
 

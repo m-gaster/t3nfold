@@ -1500,7 +1500,7 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
   }
   const show = (next?: Side) => {
     const briefing = chief?.briefing?.id
-    look(next !== 'evidence' ? undefined : spot ?? (left.current?.briefing === briefing ? left.current : { briefing }))
+    look(next !== 'evidence' ? undefined : spot ?? ((left.current?.briefing === briefing && left.current) || { briefing }))
     setOther(next === 'evidence' ? undefined : next)
     if (pin && next) keep(next)
   }
