@@ -200,8 +200,8 @@ dialog.policy[open]{display:flex;flex-direction:column}
 .also .link:hover{text-decoration:underline}
 .failed{color:#8a2f1d}.actions .failed{width:100%;margin:0}
 form.act{display:grid;gap:14px;padding:0;background:none;border:0}
-.act fieldset{border:0;padding:0;margin:0;min-width:0}
-.act legend{font-weight:550;line-height:1.4;padding:0;margin-bottom:6px}
+:is(.act,.reply) fieldset{border:0;padding:0;margin:0;min-width:0}
+:is(.act,.reply) legend{font-weight:550;line-height:1.4;padding:0;margin-bottom:6px}
 .act textarea{width:100%;padding:11px 14px;background:#fff;border:1px solid #32463940;border-radius:12px}
 .act textarea:focus-visible{border-color:var(--green);outline:1px solid var(--green)}
 .act .muted,.act .note{margin:0}
@@ -310,3 +310,14 @@ main:has(.focus){padding-bottom:20svh}
 .numberHint{display:inline-block;font:500 .78rem/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:.04em;border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:var(--sub);background:#fff9;white-space:nowrap}
 .row .byline{width:100%}.row .numberHint{margin-left:auto}
 #project-options .numberHint{margin-right:6px}
+
+/* Replying in place, below the task it goes to. */
+.reply{display:grid;gap:8px;width:min(620px,calc(100vw - 44px));margin:22px auto 0;padding:14px 10px 10px 18px;border-radius:20px;text-align:left;box-shadow:0 8px 30px #2c493012;scroll-margin:20px;animation:arrive .16s ease-out}
+.read .reply{width:100%}
+.reply textarea{width:100%;padding:0;field-sizing:content;min-height:3.1em;max-height:30svh}
+.reply .choice{padding:4px 0}
+.reply .note{margin:0}
+.replyFoot{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.replyFoot small{color:var(--sub);font-size:.84rem}
+.replyFoot .primary{width:40px;min-height:40px;padding:0}
+.actions .primary[aria-expanded=true]{color:var(--green);background:transparent;box-shadow:inset 0 0 0 1px var(--green)}

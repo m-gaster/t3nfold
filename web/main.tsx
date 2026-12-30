@@ -255,12 +255,13 @@ function NumberHint({ index }: { index: number }) {
   return index < 9 ? <kbd className="numberHint" aria-hidden="true">⌘{index + 1}</kbd> : null
 }
 
-// Scope shortcuts to the topmost dialog, which comes last in the page. The displayed order includes any search filter.
+// Scope shortcuts to the reply being written, or else the topmost dialog, which comes last in the page.
+// The displayed order includes any search filter.
 function pickNumber(e: KeyboardEvent) {
   if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ||
       !/^[1-9]$/.test(e.key)) return
-  const dialog = [...document.querySelectorAll('dialog[open]')].at(-1)
-  const option = dialog?.querySelectorAll<HTMLElement>('[data-numbered]')[Number(e.key) - 1]
+  const scope = (e.target as HTMLElement).closest?.('.reply') ?? [...document.querySelectorAll('dialog[open]')].at(-1)
+  const option = scope?.querySelectorAll<HTMLElement>('[data-numbered]')[Number(e.key) - 1]
   if (!option) return
   e.preventDefault()
   option.click()
@@ -488,14 +489,15 @@ function Inbox({
   isOpen: (t: Task) => boolean
   isLater: (t: Task) => boolean
   select: (t: Task) => void
-  controls: (t: Task) => ReactNode
+  controls: (t: Task, replying: boolean, reply: SetReply) => ReactNode
   workspace: (shown?: Task) => ReactNode
-  shortcut: (e: KeyboardEvent, shown?: Task) => void
+  shortcut: (e: KeyboardEvent, shown?: Task, reply?: SetReply) => void
   notice: string
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
   const [viewed, setViewed] = useState('')
+  const [replying, setReplying] = useState('')
   const timer = useRef(0)
   const hovered = useRef('')
   const narrow = useNarrow()
@@ -503,9 +505,17 @@ function Inbox({
   const view = (id: string) => {
     clearTimeout(timer.current)
     setViewed(id)
+    if (id !== replying) setReplying('')
   }
+  const reply = (id: string) => (open: boolean) => {
+    clearTimeout(timer.current)
+    setReplying((now) => (open ? id : now === id ? '' : now))
+  }
+  useEffect(() => setReplying(''), [tab])
+  // A task stays listed while you write to it, even if a poll moves it to another tab.
   const visible = tasks.filter((t) =>
-    tab === 'Inbox'
+    t.id === replying ||
+    (tab === 'Inbox'
       ? isOpen(t)
       : tab === 'Agents'
         ? t.judgment?.agent && !isLater(t)
@@ -519,7 +529,7 @@ function Inbox({
                 [t.project, t.title, t.repo, t.branch, t.agent, t.headline, t.brief, stateNames[t.state]]
                   .join(' ')
                   .toLowerCase()
-                  .includes(query.trim().toLowerCase()),
+                  .includes(query.trim().toLowerCase())),
   )
   const shown = visible.find((t) => t.id === viewed) ?? (narrow ? undefined : visible[0])
   // Hold the visible task in place when a poll reorders the list.
@@ -533,8 +543,9 @@ function Inbox({
   const navigate = (e: Key<HTMLElement>) => {
     const letter = !e.nativeEvent.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.target instanceof HTMLInputElement)
     const down = e.key === 'ArrowDown' || (letter && e.key.toLowerCase() === 'j')
-    if (!down && e.key !== 'ArrowUp' && !(letter && e.key.toLowerCase() === 'k')) {
-      shortcut(e.nativeEvent, shown)
+    const writing = (e.target as HTMLElement).closest('.reply')
+    if (writing || (!down && e.key !== 'ArrowUp' && !(letter && e.key.toLowerCase() === 'k'))) {
+      shortcut(e.nativeEvent, shown, shown && reply(shown.id))
       return
     }
     if (e.key.startsWith('Arrow') && (e.target as HTMLElement).closest('.exact')) return // the arrows scroll it
@@ -566,7 +577,7 @@ function Inbox({
           <p>{t.tradeoff}</p>
         </>
       )}
-      {controls(t)}
+      {controls(t, t.id === replying, reply(t.id))}
     </div>
   )
   return (
@@ -621,8 +632,9 @@ function Inbox({
                 aria-current={t === shown || undefined}
                 aria-expanded={narrow ? t === shown : undefined}
                 // Movement, not entry: a dialog closing above the list must not change the preview.
+                // Neither must a stray pointer while a reply is being written.
                 onPointerMove={(e) => {
-                  if (narrow || e.pointerType !== 'mouse' || hovered.current === t.id) return
+                  if (narrow || replying || e.pointerType !== 'mouse' || hovered.current === t.id) return
                   hovered.current = t.id
                   clearTimeout(timer.current)
                   timer.current = window.setTimeout(setViewed, 140, t.id)
@@ -1008,11 +1020,15 @@ function Primary({
   canAct,
   act,
   open,
+  replying,
+  reply,
 }: {
   task: Task
   canAct: boolean
   act: Act
-  open: (kind: 'answer' | 'reply' | 'proposal') => void
+  open: (kind: 'answer' | 'proposal') => void
+  replying: boolean
+  reply: SetReply
 }) {
   const { busy, send, alert } = useSend(act)
   const ask = asked(task)
@@ -1043,7 +1059,11 @@ function Primary({
   return (
     <>
       {alert}
-      <button className="primary" onClick={() => open(ask ? 'answer' : 'reply')}>
+      <button
+        className="primary"
+        aria-expanded={ask ? undefined : replying}
+        onClick={() => (ask ? open('answer') : reply(!replying))}
+      >
         {ask ? 'Answer' : task.status === 'running' ? 'Redirect' : 'Reply'}
       </button>
       {task.status === 'running' && (
@@ -1069,6 +1089,8 @@ function TaskControls({
   isOpen,
   isLater,
   open,
+  replying,
+  reply,
   review,
   setLater,
   bringBack,
@@ -1081,6 +1103,8 @@ function TaskControls({
   isOpen: boolean
   isLater: boolean
   open: (kind: TaskPanel) => void
+  replying: boolean
+  reply: SetReply
   review: () => void
   setLater: () => void
   bringBack: () => void
@@ -1091,7 +1115,8 @@ function TaskControls({
     <>
       <Exact pending={asked(task)} />
       <div className="actions">
-        <Primary key={asked(task)?.id ?? task.state} task={task} canAct={canAct} act={act} open={open} />
+        <Primary key={asked(task)?.id ?? task.state} task={task} canAct={canAct} act={act} open={open}
+          replying={replying} reply={reply} />
         {isOpen ? (
           <>
             {task.judgment && !task.pending.length && (
@@ -1117,7 +1142,7 @@ function TaskControls({
           <>
             <SettleChat task={task} act={act} onDone={onSettled} />
             {(asked(task) || task.planReady) && (
-              <button className="link" onClick={() => open('reply')}>
+              <button className="link" aria-expanded={replying} onClick={() => reply(!replying)}>
                 Reply
               </button>
             )}
@@ -1131,7 +1156,90 @@ function TaskControls({
         </button>
         {!inT3(task, canAct) && <T3Link task={task} className="link" />}
       </div>
+      {canAct && replying && <Reply task={task} act={act} onClose={() => reply(false)} />}
     </>
+  )
+}
+
+type SetReply = (open: boolean) => void
+function Reply({ task, act, onClose }: { task: Task; act: Act; onClose: () => void }) {
+  const key = 'reply/' + task.id
+  const [text, setText] = useState(drafts.get(key) ?? '')
+  const [when, setWhen] = useState<'now' | 'next'>('now')
+  const opener = useRef(document.activeElement)
+  const box = useRef<HTMLTextAreaElement>(null)
+  const { busy, send, alert } = useSend(act, () => {
+    drafts.delete(key)
+    close()
+  })
+  const close = () => {
+    // Focus stays put if you have already moved on to something else.
+    // Disabling Send while it is busy drops focus to the page itself.
+    const at = document.activeElement
+    if (at === document.body || box.current?.form?.contains(at)) (opener.current as HTMLElement | null)?.focus()
+    onClose()
+  }
+  useLayoutEffect(() => {
+    const e = box.current!
+    e.focus()
+    e.setSelectionRange(e.value.length, e.value.length)
+    e.form!.scrollIntoView({ block: 'nearest' })
+  }, [])
+  return (
+    <form
+      className="reply"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!busy && text.trim()) send(task, { type: 'reply', text, when }, 'Sent to the agent.')
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || e.nativeEvent.isComposing) return
+        e.preventDefault() // closes the reply, not the Inbox around it
+        close()
+      }}
+    >
+      <textarea
+        ref={box}
+        rows={2}
+        aria-label="Message to the agent"
+        placeholder="Your reply or instruction"
+        value={text}
+        readOnly={busy}
+        onChange={(e) => {
+          setText(e.target.value)
+          drafts.set(key, e.target.value)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            e.currentTarget.form!.requestSubmit()
+          }
+        }}
+      />
+      {(task.status === 'running' || task.pending.length > 0) && (
+        <fieldset>
+          <legend>The agent is working. Deliver this:</legend>
+          {(
+            [
+              ['now', 'Now, redirecting its current work'],
+              ['next', 'After it finishes its current turn'],
+            ] as const
+          ).map(([value, label], i) => (
+            <label key={value} className="choice">
+              <input data-numbered type="radio" name="when" checked={when === value} onChange={() => setWhen(value)} />
+              <span>{label} <NumberHint index={i} /></span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {alert}
+      <div className="replyFoot">
+        <small>{busy ? 'Sending…' : 'Enter to send, Shift+Enter for a new line'}</small>
+        <button className="primary" aria-label="Send" disabled={busy || !text.trim()}>
+          <Icon name="send" />
+        </button>
+      </div>
+    </form>
   )
 }
 
@@ -1198,70 +1306,48 @@ function Answer({ task, act, onClose }: { task: Task; act: Act; onClose: () => v
 
 function Compose({
   task,
-  delegate,
   proposal,
   act,
   onClose,
 }: {
   task: Task
-  delegate: boolean
-  proposal?: boolean
+  proposal: boolean
   act: Act
   onClose: () => void
 }) {
-  const key = (proposal ? 'proposal/' + task.revision + '/' : delegate ? 'delegate/' : 'reply/') + task.id
+  const key = (proposal ? 'proposal/' + task.revision + '/' : 'delegate/') + task.id
   const [text, setText] = useState(drafts.get(key) ?? (proposal ? task.suggestion ?? '' : ''))
-  const [when, setWhen] = useState<'now' | 'next'>('now')
   const { busy, send, alert } = useSend(act, () => {
     drafts.delete(key)
     onClose()
   })
-  const running = task.status === 'running' || task.pending.length > 0
   return (
-    <Dialog title={delegate ? 'Delegate to a new agent' : 'Reply to the agent'} onClose={onClose}>
+    <Dialog title="Delegate to a new agent" onClose={onClose}>
       <form
         className="act"
         onSubmit={(e) => {
           e.preventDefault()
-          if (delegate) send(task, { type: 'delegate', text, proposal: proposal ? task.revision : undefined }, 'A new agent has started.')
-          else send(task, { type: 'reply', text, when }, 'Sent to the agent.')
+          send(task, { type: 'delegate', text, proposal: proposal ? task.revision : undefined }, 'A new agent has started.')
         }}
       >
         <p className="muted">
-          {delegate
-            ? `Starts a new T3 thread in ${task.project}, with the same model, permissions and folder as “${task.title}”. The original thread stays unchanged. Include any context the new agent needs. Its replies appear in the new thread.`
-            : task.title}
+          Starts a new T3 thread in {task.project}, with the same model, permissions and folder as “{task.title}”. The
+          original thread stays unchanged. Include any context the new agent needs. Its replies appear in the new thread.
         </p>
         <textarea
           data-autofocus
           rows={4}
-          aria-label={delegate ? 'Task for the new agent' : 'Message to the agent'}
-          placeholder={delegate ? 'Describe the task and what “done” means' : 'Your reply or instruction'}
+          aria-label="Task for the new agent"
+          placeholder="Describe the task and what “done” means"
           value={text}
           onChange={(e) => {
             setText(e.target.value)
             drafts.set(key, e.target.value)
           }}
         />
-        {!delegate && running && (
-          <fieldset>
-            <legend>The agent is working. Deliver this:</legend>
-            {(
-              [
-                ['now', 'Now, redirecting its current work'],
-                ['next', 'After it finishes its current turn'],
-              ] as const
-            ).map(([value, label], i) => (
-              <label key={value} className="choice">
-                <input data-numbered type="radio" name="when" checked={when === value} onChange={() => setWhen(value)} />
-                <span>{label} <NumberHint index={i} /></span>
-              </label>
-            ))}
-          </fieldset>
-        )}
         {alert}
         <button className="primary" disabled={busy || !text.trim()}>
-          {busy ? 'Sending…' : delegate ? 'Start new agent' : 'Send'}
+          {busy ? 'Sending…' : 'Start new agent'}
         </button>
       </form>
     </Dialog>
@@ -1329,12 +1415,14 @@ function ProjectPicker({ projects, project, choose }: {
 }
 
 function NewChat({
-  projects,
+  projects: available,
+  threads,
   first,
   start,
   onClose,
 }: {
   projects: Project[]
+  threads: Snapshot['threads'] // most recently active first
   first?: string
   start: (project: Project, text: string) => Promise<void>
   onClose: () => void
@@ -1342,6 +1430,10 @@ function NewChat({
   const [id, setId] = useState(first)
   const [text, setText] = useState(drafts.get('new') ?? '')
   const { busy, run, alert } = useRequest()
+  // Hold the order while this is open, so a poll cannot move the highlighted project.
+  const [recent] = useState(() => [...new Set(threads.map((t) => t.projectId))])
+  const rank = (p: Project) => (recent.includes(p.id) ? recent.indexOf(p.id) : recent.length)
+  const projects = available.toSorted((a, b) => rank(a) - rank(b))
   const project = projects.find((p) => p.id === id) ?? projects[0]
   const launch = project?.start?.launch
   return (
@@ -1946,7 +2038,7 @@ function Voice({
 
 // App
 
-type TaskPanel = 'context' | 'chat' | 'answer' | 'reply' | 'delegate' | 'proposal'
+type TaskPanel = 'context' | 'chat' | 'answer' | 'delegate' | 'proposal'
 type Panel =
   | { kind: 'inbox'; tab: Tab }
   // Keep the Inbox mounted on its current tab while another dialog is open.
@@ -1978,7 +2070,7 @@ function App() {
   const [panel, setPanel] = useState<Panel>()
   const [paused, setPaused] = useState<Task>()
   // `open` marks a pick from the queue. It gives way to the next one once T3 resolves it.
-  const [picked, setPicked] = useState<{ id: string; open: boolean; started?: boolean }>()
+  const [picked, setPicked] = useState<{ id: string; open: boolean; started?: boolean; replying?: boolean }>()
   const prefs = snap?.prefs
   const tasks = prefs
     ? snap.tasks.filter(
@@ -2001,7 +2093,11 @@ function App() {
   const found = tasks.find((t) => t.id === want.id)
   // A chat that just started can take a moment to reach t3nfold. Nothing else takes its place meanwhile.
   const starting = !!picked?.started && !found
-  const task = starting ? undefined : found && (isOpen(found) || !want.open) ? found : queue[0]
+  const task =
+    starting ? undefined : found && (isOpen(found) || !want.open || picked?.replying) ? found : queue[0]
+  // Moving to another task replaces the pick, which also closes the reply.
+  const reply = (id: string) => (open: boolean) =>
+    setPicked((now) => (now?.id === id ? { ...now, replying: open } : now))
   // Hold the visible task in place when a poll reorders the queue.
   useEffect(() => {
     if (task && task.id !== picked?.id) setPicked({ id: task.id, open: true })
@@ -2059,16 +2155,16 @@ function App() {
     if (next) select(next)
     else setPanel({ kind: 'inbox', tab: 'Inbox' })
   }
-  const onKey = (e: KeyboardEvent, now?: Task) => {
+  const onKey = (e: KeyboardEvent, now?: Task, reply?: SetReply) => {
     if (e.isComposing || e.repeat || !snap || e.defaultPrevented) return
-    if (panel) pickNumber(e)
+    pickNumber(e)
     const k = e.key.toLowerCase()
     if (panel && ['voice', 'autonomy', 'scope'].includes(panel.kind)) return
     if ((e.metaKey || e.ctrlKey) && k === 'k') {
       e.preventDefault()
       return setPanel({ kind: 'inbox', tab: 'Search' })
     }
-    if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).matches?.('input,textarea,select'))
+    if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest?.('input,textarea,select,.reply'))
       return
     if (panel && k === 'f') return setPanel(undefined)
     if (panel && panel.kind !== 'inbox') return
@@ -2082,10 +2178,20 @@ function App() {
       c: now && (() => setPanel({ kind: 'chat', task: now, over: inboxTab })),
       r:
         now && snap.canAct
-          ? () => setPanel({ kind: asked(now)?.question ? 'answer' : 'reply', task: now, over: inboxTab })
+          ? () => {
+              if (asked(now)?.question) return setPanel({ kind: 'answer', task: now, over: inboxTab })
+              reply?.(true)
+              document.querySelector<HTMLElement>((inboxTab ? '.read' : 'main') + ' .reply textarea')?.focus()
+            }
           : undefined,
       d: now && (() => setPanel({ kind: 'context', task: now, over: inboxTab })),
-      l: now && isOpen(now) ? () => setLater(now) : undefined,
+      l:
+        now && isOpen(now)
+          ? () => {
+              reply?.(false)
+              setLater(now)
+            }
+          : undefined,
       t: now && (() => document.querySelector<HTMLElement>(inboxTab ? '.read a[href]' : 'main a[href]')?.click()),
     }
     if (run[k]) {
@@ -2095,7 +2201,7 @@ function App() {
   }
   // The Inbox handles its own keys with the previewed task, independently of Focus.
   const globalKey = (e: KeyboardEvent) => {
-    if (panel?.kind !== 'inbox') onKey(e, paused ? undefined : task)
+    if (panel?.kind !== 'inbox') onKey(e, paused ? undefined : task, task && reply(task.id))
   }
   const keyRef = useRef(globalKey)
   keyRef.current = globalKey
@@ -2261,6 +2367,8 @@ function App() {
             <TaskControls
               {...shared(task)}
               open={(kind) => setPanel({ kind, task })}
+              replying={!!picked?.replying && picked.id === task.id}
+              reply={reply(task.id)}
               bringBack={() => bringBack(task)}
               onSettled={() => setPicked(undefined)}
             >
@@ -2302,12 +2410,18 @@ function App() {
           select={(t) => select(t)}
           workspace={(shown) => workspace(inboxTab, shown)}
           shortcut={onKey}
-          controls={(t) => {
+          controls={(t, replying, reply) => {
             const open = (kind: TaskPanel) => setPanel({ kind, task: t, over: inboxTab })
             return (
               <TaskControls
                 {...shared(t)}
+                setLater={() => {
+                  reply(false)
+                  setLater(t)
+                }}
                 open={open}
+                replying={replying}
+                reply={reply}
                 bringBack={() => {
                   if (paused?.id === t.id) setPaused(undefined)
                   savePrefs({ later: laterWithout(t.id) })
@@ -2346,13 +2460,14 @@ function App() {
         />
       )}
       {panel?.kind === 'answer' && <Answer task={panel.task} act={act} onClose={close} />}
-      {(panel?.kind === 'reply' || panel?.kind === 'delegate' || panel?.kind === 'proposal') && (
+      {(panel?.kind === 'delegate' || panel?.kind === 'proposal') && (
         <Compose task={panel.kind === 'proposal' ? panel.task : live(panel.task)}
-          proposal={panel.kind === 'proposal'} delegate={panel.kind !== 'reply'} act={act} onClose={close} />
+          proposal={panel.kind === 'proposal'} act={act} onClose={close} />
       )}
       {snap && panel?.kind === 'new' && (
         <NewChat
           projects={snap.projects.filter((p) => p.start && !snap.prefs.excludedProjects.includes(p.id))}
+          threads={snap.threads}
           first={panel.task?.projectId ?? task?.projectId ?? snap.threads[0]?.projectId}
           start={async (project, text) => {
             const id = await launch(project, text)

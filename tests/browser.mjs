@@ -92,6 +92,11 @@ try {
     await p.locator('dialog:not(.inboxPanel)').waitFor({ state: 'detached' })
     await inbox.waitFor()
   }
+  const composer = p.getByLabel('Message to the agent')
+  const composerClosed = async () => {
+    await composer.waitFor({ state: 'detached' })
+    assert.equal(await p.locator('dialog:not(.inboxPanel)').count(), 0)
+  }
   const shows = (text) => p.locator('main h1', { hasText: text }).waitFor()
 
   // Navigation, private discussion and deferral send nothing.
@@ -142,14 +147,17 @@ try {
   await shot('inbox-mobile')
   assert.ok(await inbox.evaluate((el) => el.scrollWidth <= el.clientWidth))
   await actInInbox('Reply')
-  await p.getByLabel('Message to the agent').fill('Use the short name.')
+  await preview.getByLabel('Message to the agent').fill('Use the short name.')
+  assert.equal(await p.locator('dialog:not(.inboxPanel)').count(), 0)
+  assert.ok(await inbox.evaluate((el) => el.scrollWidth <= el.clientWidth))
   await shot('inbox-reply-mobile')
   await p.keyboard.press('Escape')
-  await backInInbox()
+  await composerClosed()
+  assert.ok(await inbox.isVisible())
   await actInInbox('Reply')
-  assert.equal(await p.getByLabel('Message to the agent').inputValue(), 'Use the short name.')
-  await p.keyboard.press('Escape')
-  await backInInbox()
+  assert.equal(await composer.inputValue(), 'Use the short name.')
+  await actInInbox('Reply') // the same button closes it
+  await composerClosed()
   await actInInbox('Later (4h)')
   await inbox.locator('.row', { hasText: 'Rename the settings page' }).waitFor({ state: 'detached' })
   await press('Later')
@@ -161,6 +169,23 @@ try {
   await p.locator('.row').nth(1).hover()
   await p.waitForTimeout(250)
   assert.equal(await p.locator('.row').nth(1).getAttribute('aria-current'), 'true')
+  // The shortcut replies to the preview. Typing and a stray pointer keep that target.
+  await p.locator('.row').first().focus()
+  await key('r')
+  await p.keyboard.type(' jk')
+  await p.keyboard.press('ArrowDown')
+  await p.locator('.row').nth(2).hover()
+  await p.waitForTimeout(250)
+  assert.equal(await composer.inputValue(), 'Use the short name. jk')
+  assert.equal(await p.locator('.row').first().getAttribute('aria-current'), 'true')
+  await composer.press('Escape')
+  await composerClosed()
+  assert.ok(await inbox.isVisible())
+  // Moving to another row closes the reply.
+  await key('r')
+  await composer.waitFor()
+  await p.locator('.row').nth(1).focus()
+  await composerClosed()
   await key('Escape')
   await shows('push csv-export')
   await key('c')
@@ -437,12 +462,23 @@ try {
   // Reply. A lost confirmation retries with the same id, and a refusal keeps the text.
   await shows('Preferences or Settings')
   await key('r')
-  await p.getByLabel('Message to the agent').waitFor()
-  await key('Escape')
+  await p.keyboard.type('jl')
+  assert.equal(await p.locator('main').getByLabel('Message to the agent').inputValue(), 'jl')
+  assert.equal(await p.locator('dialog').count(), 0)
+  await shot('focus-reply')
+  // The task stays on screen while you write, even once it no longer needs you.
+  await post('/api/prefs', { later: { 'fixture/text': new Date(Date.now() + 3600000).toISOString() } })
+  await p.getByRole('button', { name: 'Bring back' }).waitFor()
+  assert.equal(await composer.inputValue(), 'jl')
+  await post('/api/prefs', { later: {} })
+  await p.getByRole('button', { name: 'Later (4h)' }).waitFor()
+  await composer.press('Escape')
+  await composerClosed()
+  await shows('Preferences or Settings')
   await key('Meta+k')
   await p.locator('#query').fill('Rename the settings page')
   await actInInbox('Reply')
-  await p.getByLabel('Message to the agent').fill('Call it Settings.')
+  await composer.fill('Call it Settings.')
   await shot('inbox-reply')
   t3.fail = 'reject'
   await press('Send')
@@ -453,7 +489,7 @@ try {
   await shot('unconfirmed')
   t3.fail = ''
   await press('Send')
-  await backInInbox()
+  await composerClosed()
   assert.equal(await p.locator('#query').inputValue(), 'Rename the settings page')
   await preview.getByRole('button', { name: 'Redirect' }).waitFor()
   await key('Escape')
@@ -476,7 +512,7 @@ try {
   await key('Meta+2')
   assert.ok(await p.getByLabel('After it finishes').isChecked())
   await p.keyboard.press('Escape')
-  await backInInbox()
+  await composerClosed()
   await actInInbox('Delegate')
   await p.getByLabel('Task for the new agent').waitFor()
   await p.keyboard.press('Escape')
@@ -486,10 +522,11 @@ try {
   assert.ok(await p.getByRole('button', { name: 'Settle chat' }).isDisabled())
   await shot('running')
   await press('Redirect')
-  await p.getByLabel('Message to the agent').fill('Cover Excel files too.')
+  await composer.fill('Cover Excel files too.')
   await key('Meta+2')
   assert.ok(await p.getByLabel('After it finishes').isChecked())
   await press('Send')
+  await composerClosed()
   await said('Sent to the agent')
   assert.equal(t3.calls.at(-1).dispatchMode.type, 'queue_after_active')
   await press('Delegate')
@@ -518,9 +555,11 @@ try {
   await shows('Settled: Update the import guide')
   assert.equal(await p.getByRole('button', { name: 'Settle chat' }).count(), 0)
   await press('Reply')
-  await p.getByLabel('Message to the agent').fill('Start again with section one.')
-  await press('Send')
+  await composer.fill('Start again with section one.')
+  await composer.press('Enter')
   await said('Sent to the agent')
+  await composerClosed()
+  assert.deepEqual([t3.calls.at(-1).threadId, t3.calls.at(-1).text], ['run', 'Start again with section one.'])
   await p.getByRole('button', { name: 'Stop', exact: true }).waitFor()
 
   assert.equal((await state()).tasks.find((t) => t.id === 'fixture/run').settled, false)
@@ -574,6 +613,16 @@ try {
   } finally {
     await dev.close()
   }
+
+  // The project with the latest chat activity comes first.
+  await p.reload()
+  await press('New chat')
+  await picker.click()
+  await p.getByRole('option').first().filter({ hasText: 'Documentation' }).waitFor()
+  await shot('project-order')
+  await key('Meta+1')
+  assert.equal(await picker.inputValue(), 'Documentation')
+  await key('Escape')
 
   // A read-only grant hides every action.
   t3.scopes = ['orchestration:read']
