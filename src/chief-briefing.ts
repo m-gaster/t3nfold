@@ -1,4 +1,4 @@
-import type { ChiefMemory, Entry } from './chief-memory.js'
+import { isCoverage, type ChiefMemory, type Entry } from './chief-memory.js'
 import type { Fleet } from './fleet.js'
 import type { Store } from './store.js'
 import { observes } from './store.js'
@@ -136,6 +136,10 @@ export class ChiefBriefings {
     // Reviewing a test setup does not make the staged report spontaneous, so it returns with new work on the same issue.
     const setups = sources.filter(({ row }) => row.reviewed && row.issue && row.kind === 'experiment' &&
       objectives.has(objectiveKey(row.project, row.issue))).map(({ row }) => row.id)
+    // A new recovery means little without the gap it ended, even one that was already reviewed.
+    const ended = changes.filter(({ row }) => row.kind === 'coverage confirmed' && isCoverage(row)).map(({ row }) => row)
+    const openings = sources.filter(({ row }) => row.reviewed && row.kind === 'coverage gap' && isCoverage(row) &&
+      ended.some((end) => end.ref === row.ref && end.project === row.project && end.thread === row.thread)).map(({ row }) => row.id)
     const asks: CapturedAsk[] = []
     for (const thread of scope.threads.values()) {
       if (thread.id !== session && !knownThreads.has(thread.id)) continue
@@ -148,7 +152,7 @@ export class ChiefBriefings {
     // the frozen account even when no other work has changed since review.
     const decisions: Record<number, OpenDecision> = {}
     const visible = new Map(sources.map(({ row }) => [row.id, row]))
-    const context = new Set([...setups, ...[...background.values()].flatMap((item) => Object.values(item))])
+    const context = new Set([...setups, ...openings, ...[...background.values()].flatMap((item) => Object.values(item))])
     for (const { entry, route } of open) {
       const row = visible.get(entry)
       if (!row || (route !== 'ask' && route !== 'information' && route !== 'review')) continue
@@ -282,7 +286,8 @@ export class ChiefBriefings {
       if (!group) {
         const title = thread && scope.threads.get(thread)?.title
         group = { id, project: scope.projects.get(project)!, isObjective: !!issue,
-          objective: issue ?? (thread === packet.session ? 'Astra conversation' : title ? redact(title) : 'Project activity'),
+          objective: issue ?? (thread === packet.session ? 'Astra conversation' : title ? redact(title)
+            : thread && !scope.threads.has(thread) ? 'Earlier Astra conversation' : 'Project activity'),
           sources: [], asks: [], verification: { state: 'unavailable' } }
         groups.set(id, group)
       }
@@ -371,7 +376,7 @@ export class ChiefBriefings {
           kind: 'closure',
         }]
       }
-      if (row.thread && !url) return []
+      if (row.thread && !url && !isCoverage(row)) return []
       const record = checked
         ? (checked.receipt.passed ? { kind: 'passed' as const, label: 'Independent check passed' }
           : { kind: 'failed' as const, label: 'Independent check failed' })
@@ -422,6 +427,7 @@ export class ChiefBriefings {
   }
 
   private noteKind(row: Entry): { kind: EvidenceKind; label: string } {
+    if (isCoverage(row)) return { kind: 'note', label: row.kind === 'coverage gap' ? 'Observed coverage gap' : 'Coverage confirmed' }
     if (row.kind === 'decision') return { kind: 'note', label: 'Decision record' }
     if (row.kind === 'delivery refused') return { kind: 'refusal', label: 'Delivery refusal' }
     if (row.kind === 'event' && row.key?.startsWith(row.project + '/' + row.issue + '/result/')) {
