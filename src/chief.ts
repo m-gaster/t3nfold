@@ -478,6 +478,29 @@ export class Chief {
         )
     }
   }
+  /** Voice polls twice a second. Read the conversation without rebuilding evidence or touching assignment history. */
+  voiceView() {
+    const now = Date.now()
+    const asks = this.authority.asks
+      .map((c) => ({ ...c, urgent: !!c.by && Date.parse(c.by) > now, late: !!c.by && Date.parse(c.by) <= now }))
+      .sort((a, b) => Number(b.urgent) - Number(a.urgent) || Number(b.late) - Number(a.late))
+    const messages: Message[] = (this.live?.messages ?? []).map((m) => {
+      if (m.role === 'assistant') return m
+      const text = this.store.get('owner/' + m.id, '')
+      if (text) return { ...m, text, ...(this.store.sender(m.id) === 'Spoken message' && { spoken: true }) }
+      const evidence = this.store.get('agent/' + m.id, '')
+      if (evidence) return { ...m, role: 'system', text: evidence, from: 'agent' }
+      if (this.store.get('automatic/' + m.id, false))
+        return { ...m, role: 'system', text: 'Worker activity received' }
+      return m
+    })
+    return {
+      status: this.live?.status ?? (this.session ? 'connecting' : 'idle'),
+      pending: this.live?.pending.map((p) => p.text),
+      messages,
+      asks,
+    }
+  }
   view() {
     const deliveries = this.deliveries
     const project = this.store.get('chief/project', '')
@@ -487,10 +510,6 @@ export class Chief {
       if (initial) briefing.indexed = this.store.get<number[]>('chief/pages/' + briefing.id, [])
         .filter((n) => n > initial).length + initial
     }
-    const now = Date.now()
-    const asks = this.authority.asks
-      .map((c) => ({ ...c, urgent: !!c.by && Date.parse(c.by) > now, late: !!c.by && Date.parse(c.by) <= now }))
-      .sort((a, b) => Number(b.urgent) - Number(a.urgent) || Number(b.late) - Number(a.late))
     const typed = deliveries
       .slice(deliveries.findLastIndex((d) => d.origin === 'owner' && d.sent) + 1)
       .filter((d) => d.origin === 'owner' && !d.spoken && !d.sent)
@@ -501,28 +520,22 @@ export class Chief {
     const routine = this.routine(deliveries)
     const sentHere = new Map(deliveries.map((d) => [d.id, d]))
     const folded = new Set(routine.flatMap((turn) => turn.messages))
-    const messages: Message[] = (this.live?.messages ?? []).map((m, i, all) => {
-      const text = this.store.get('owner/' + m.id, '')
+    const conversation = this.voiceView()
+    const messages: Message[] = conversation.messages.map((m, i, all) => {
       const d = sentHere.get(m.id)
-      if (d?.about && text && !excludedProjects.includes(d.about.project))
-        return { ...m, text, about: { issue: d.about.issue, briefing: d.about.briefing, group: objectiveKey(d.about.project, d.about.issue) } }
+      if (d?.about && m.role === 'user' && !excludedProjects.includes(d.about.project))
+        return { ...m, about: { issue: d.about.issue, briefing: d.about.briefing, group: objectiveKey(d.about.project, d.about.issue) } }
       // The fixed line does not say whether a report names a blocker, so the owner sees the report itself.
       if (d?.events && !folded.has(m.id) && all[i + 1]?.role === 'assistant' && all[i + 1].text.trim() === routineLine)
         return { ...m, role: 'system', text: 'Worker activity received', reports: this.briefings.records(d.events)
           .filter((r) => r.kind === 'report').map((r) => ({ id: r.row.id, issue: r.row.issue, text: r.text, url: r.url })) }
-      if (text) return { ...m, text, ...(this.store.sender(m.id) === 'Spoken message' && { spoken: true }) }
-      const evidence = this.store.get('agent/' + m.id, '')
-      if (evidence) return { ...m, role: 'system', text: evidence, from: 'agent' }
-      if (this.store.get('automatic/' + m.id, false))
-        return { ...m, role: 'system', text: 'Worker activity received' }
       return m
     })
     return {
+      ...conversation,
       online: this.online,
-      status: this.live?.status ?? (this.session ? 'connecting' : 'idle'),
       hasConversation: !!this.session,
       url: this.live?.url,
-      pending: this.live?.pending.map((p) => p.text),
       messages,
       routine,
       error: this.lastError,
@@ -553,7 +566,6 @@ export class Chief {
         .map(({ id, issue, text, route, answer }) => ({
           id, issue, text, why: route === 'review' ? 'review' : answer ? 'answered' : 'paused',
         })),
-      asks,
       information: this.authority.open.filter((c) => c.route === 'information'),
       instructions: this.authority.instructions,
       decisions: this.memory.recent(this.fleet.projects.map((p) => p.id), 20, 'decision'),

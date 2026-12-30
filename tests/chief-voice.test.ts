@@ -14,6 +14,7 @@ async function start(unconfirmed: { text: string; sent?: boolean }[] = []) {
   const chief = {
     unconfirmed: [] as { text: string; sent?: boolean }[], expired: 0,
     status: 'idle', fail: [] as Error[], deliveries: [] as { id: string; rejected?: string }[], briefings: [] as string[],
+    voiceView: () => chief.view(),
     view: () => ({ messages, status: chief.status, asks: [], online: true, unconfirmed: chief.unconfirmed, briefing: { groups: [] } }),
     spoken: async (text: string, id: string, cut?: string) => {
       sent.push({ text, id, cut })

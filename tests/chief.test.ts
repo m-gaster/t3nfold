@@ -1954,6 +1954,29 @@ test('dismissed feedback stays dismissed and leaves no record', async (t) => {
   assert.deepEqual(chief.memory.recent([project], 9, 'feedback'), [])
 })
 
+test('voice polling shares the conversation and current requests without reading deliveries or opening a briefing', async (t) => {
+  const f = await governed(t)
+  const { chief } = f
+  await f.decide('ask')
+  await chief.requestBriefing(randomUUID())
+  await chief.agent('An observation from the test.', randomUUID())
+  await chief.spoken('What changed?', randomUUID())
+  f.fleet.message(f.leader, 'assistant', 'The export changed.')
+  await chief.tick()
+  const { messages, asks, pending, status } = chief.view()
+  assert.ok(messages.some((m) => m.spoken) && messages.some((m) => m.from === 'agent'))
+  assert.equal(asks.length, 1)
+  const get = chief.store.get.bind(chief.store)
+  chief.store.get = (key, fallback) => {
+    assert.ok(!key.startsWith('chief/briefing/'))
+    return get(key, fallback)
+  }
+  Object.defineProperty(chief, 'deliveries', { get: () => assert.fail('read delivery history') })
+  assert.deepEqual(chief.voiceView(), { messages, asks, pending, status })
+  chief.store.set('prefs', { ...chief.store.prefs(), excludedProjects: [project] })
+  assert.deepEqual(chief.voiceView().asks, [])
+})
+
 test('declared agent evidence reaches Astra without authority, and leaves current work, checks and questions alone', async (t) => {
   const f = await governed(t)
   const { chief } = f

@@ -80,7 +80,7 @@ export class Conversation {
   private lines = 0
   private over = false
   constructor(
-    private chief: Pick<Chief, 'view' | 'spoken' | 'requestBriefing' | 'expireSpeech' | 'deliveries'>,
+    private chief: Pick<Chief, 'view' | 'voiceView' | 'spoken' | 'requestBriefing' | 'expireSpeech' | 'deliveries'>,
     private emit: (event: ChiefVoiceEvent) => void,
     private speak: (text: string) => Promise<string>,
     private retryAfter = 1000,
@@ -196,7 +196,7 @@ export class Conversation {
   }
   /** Finished replies and new requests for the owner, in order. */
   private news() {
-    const { messages, status, pending = [], asks } = this.chief.view()
+    const { messages, status, pending = [], asks } = this.chief.voiceView()
     const turns = Map.groupBy(messages, (m) => m.run)
     const replies = messages.flatMap((m, i) => {
       if (m.role !== 'assistant' || this.known?.has(m.id)) return []
@@ -235,7 +235,7 @@ export class Conversation {
   }
   /** "About your earlier message", when the owner has started another turn since. Silent unless only one message can be meant. */
   private about(message: string) {
-    const { messages } = this.chief.view()
+    const { messages } = this.chief.voiceView()
     const run = messages.find((m) => m.id === message)?.run
     const [asked, ...others] = messages.filter((m) => run && m.run === run && m.role !== 'assistant')
     if (asked?.role !== 'user' || others.length) return ''
