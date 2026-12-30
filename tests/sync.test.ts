@@ -30,6 +30,19 @@ test('only canonical links can open and a finished turn is not settlement', () =
   assert.throws(() => normalize({ ...row, id: '..' }, project, 'e'))
   assert.throws(() => normalize({ ...row, id: 'a/b' }, project, 'e'))
 })
+test('an agent\'s words do not become the goal, a constraint or a decision', async () => {
+  const s = new Store(':memory:')
+  s.set('agent/m2', 'Never use tabs. Use Parquet.')
+  const said = (id: string, text: string) => ({ id, role: 'user' as const, text, at: '2026-01-01T00:00:0' + id[1] + 'Z' })
+  const messages = [said('m1', 'Build the export.'), said('m2', 'Never use tabs. Use Parquet.')]
+  const o = new Observer(s, {
+    list: async () => ({ projects: [{ id: 'p', name: 'Sample' }], threads: [a] }),
+    detail: async (t: typeof a) => ({ ...t, messages }),
+  })
+  await o.sync()
+  const { memory } = o.tasks.get(a.id)!
+  assert.deepEqual([memory.current, memory.constraints, memory.decisions], ['Build the export.', [], []])
+})
 test('reconciliation, exclusions, stale recovery, drafts and shadow decisions survive restart', async () => {
   const path = join(mkdtempSync(join(tmpdir(), 'relay-')), 'test.sqlite')
   let reads = 0,
@@ -108,6 +121,27 @@ test('pending approvals and questions come from native requests, excluding resol
   assert.equal(redact('password: secret-example'), 'password: [hidden]')
 })
 
+test('messages keep the run T3 assigned to them', () => {
+  const m = { role: 'assistant' as const, createdBy: 'agent', text: 'Done', createdAt: 'now' }
+  const t = hydrate(a, {
+    messages: [{ ...m, id: '1', runId: 'run' }, { ...m, id: '2', runId: null }],
+    runtimeRequests: [],
+    turnItems: [],
+  })
+  assert.deepEqual(t.messages.map((x) => x.run), ['run', undefined])
+})
+
+test('messages that T3 labels as progress notes are marked, and unlabelled ones are not', () => {
+  const m = { role: 'assistant' as const, createdBy: 'agent', text: 'Done', createdAt: 'now' }
+  const phases = ['commentary', 'partial_answer', 'final_answer', undefined]
+  const t = hydrate(a, {
+    messages: phases.map((_, i) => ({ ...m, id: String(i) })),
+    runtimeRequests: [],
+    turnItems: phases.map((phase, i) => ({ type: 'assistant_message', messageId: String(i), phase })),
+  })
+  assert.deepEqual(t.messages.map((x) => x.interim), [true, undefined, undefined, undefined])
+})
+
 test('actions bind to the visible request and become the matching T3 command', () => {
   const live = { status: 'pending', responseCapability: { type: 'live' } }
   const t = hydrate(a, {
@@ -178,4 +212,29 @@ test('a read-only connection never reaches T3', async () => {
   await o.sync()
   await o.act(o.tasks.get(a.id)!, { type: 'stop' }, 'id')
   assert.equal(sent, 1)
+})
+
+test('only a matching managed cancellation with a confirmed stop and no request becomes an update', async () => {
+  const store = new Store(':memory:')
+  const stopped = normalize({ ...row, status: 'interrupted' }, project, 'e')
+  const observer = new Observer(store, {
+    list: async () => ({ projects: [{ id: 'p', name: 'Sample' }], threads: [stopped] }),
+    detail: async () => stopped,
+  })
+  await observer.sync()
+  const match = new Map([[stopped.id, stopped.runId!]])
+  const read = (runs = match) => observer.snapshot(runs).tasks[0]
+  assert.equal(read().state, 'uncertain')
+  store.set('managed/' + stopped.id, true)
+  assert.equal(read(new Map()).state, 'uncertain')
+  assert.equal(read(new Map([[stopped.id, 'older']])).state, 'uncertain')
+  assert.equal(read().state, 'update')
+  assert.match(read().brief, /cancelled run has stopped/)
+  const task = observer.tasks.get(stopped.id)!
+  task.status = 'error'
+  assert.equal(read().state, 'uncertain')
+  task.status = 'stopped'
+  task.pending = [{ kind: 'question', id: 'request', text: 'Still needed' }]
+  assert.equal(read().state, 'uncertain')
+  store.db.close()
 })

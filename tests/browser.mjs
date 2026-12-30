@@ -16,14 +16,15 @@ const home = mkdtempSync(join(tmpdir(), 'relay-qa-'))
 writeFileSync(join(home, 'session'), 'fixture')
 const shots = process.env.RELAY_SHOTS
 if (shots) mkdirSync(shots, { recursive: true })
-const base = 'http://127.0.0.1:4197'
+const port = process.env.RELAY_TEST_PORT || '4197' // another checkout may be testing on 4197
+const base = 'http://127.0.0.1:' + port
 const t3 = await startT3(home)
 const codex = await startCodex(home)
 let server, browser
 async function start() {
   // HOME points at the fixture, so this Relay cannot find the real T3.
   server = spawn(process.execPath, ['--experimental-sqlite', 'build/src/server.js'], {
-    env: { ...process.env, ...codex.env, HOME: home, RELAY_MODEL: '', RELAY_SUPERVISOR: '', RELAY_HOME: home, RELAY_PORT: '4197' },
+    env: { ...process.env, ...codex.env, T3NFOLD_ROOTS: undefined, HOME: home, RELAY_MODEL: '', RELAY_SUPERVISOR: '', RELAY_HOME: home, RELAY_PORT: port },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   await Promise.race([
@@ -54,7 +55,14 @@ try {
   const errors = []
   p.on('pageerror', (e) => errors.push(e.message))
   p.setDefaultTimeout(6000)
-  await p.goto(base)
+  // Opens Focus afresh. The address keeps the page, so a plain reload would stay in the Inbox.
+  // Drafts also outlast a reload.
+  const focus = async () => {
+    await p.goto(base + '/#focus')
+    await p.evaluate(() => sessionStorage.clear())
+    await p.reload()
+  }
+  await focus()
   const state = async () => await (await p.request.get(base + '/api/state')).json()
   for (let n = 0; n < 60 && !(await state()).online; n++) await p.waitForTimeout(200)
   const s = await state()
@@ -68,7 +76,7 @@ try {
   assert.equal((await post('/api/act', stale)).status(), 502)
   assert.equal((await post('/api/act', { ...stale, id: 'fixture/none' })).status(), 404)
   assert.equal(t3.calls.length, 0)
-  await p.reload()
+  await focus()
 
   const head = p.locator('main h1')
   const press = (name) => p.getByRole('button', { name, exact: true }).click()
@@ -97,12 +105,21 @@ try {
     await composer.waitFor({ state: 'detached' })
     assert.equal(await p.locator('dialog:not(.inboxPanel)').count(), 0)
   }
+  const cook = p.getByRole('button', { name: 'Let agent cook', exact: true })
+  const cooked = async (where) => {
+    await where.getByRole('button', { name: 'Redirect', exact: true }).waitFor()
+    const { threadId, type, text, deliveryIntent } = t3.calls.at(-1)
+    assert.deepEqual([type, deliveryIntent], ['message.dispatch', 'steer'])
+    assert.match(text, /^Continue the work already agreed .* current scope/)
+    return threadId
+  }
   const shows = (text) => p.locator('main h1', { hasText: text }).waitFor()
 
   // Navigation, private discussion and deferral send nothing.
   await shows('Run tests, then push csv-export if they pass?')
   assert.equal(await p.locator('main .exact').innerText(), 'npm test && git push origin csv-export')
   assert.equal(await p.locator('main a.link').getAttribute('target'), '_blank')
+  assert.equal(await cook.count(), 0) // a formal approval keeps its own buttons
   await shot('approve')
   await p.setViewportSize({ width: 390, height: 844 })
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
@@ -111,12 +128,12 @@ try {
   // Priority first, then the most recently active.
   const recent = ['Rename the settings page', 'Add date filters', 'Clean up old builds']
   await post('/api/prefs', { priority: ['fixture/approve'] })
-  await p.reload()
+  await focus()
   await shows('push csv-export')
   await key('i')
   assert.deepEqual(await p.locator('.row .fact').allInnerTexts(), ['Ship the CSV export', ...recent])
   await post('/api/prefs', { priority: [] })
-  await p.reload()
+  await focus()
   await shows('push csv-export')
   await key('i')
   assert.deepEqual(await p.locator('.row .fact').allInnerTexts(), [...recent, 'Ship the CSV export'])
@@ -263,7 +280,7 @@ try {
   await p.waitForTimeout(500)
   await stop()
   await start()
-  await p.reload()
+  await focus()
   await shows('delete files')
   await key('k')
   await key('c')
@@ -302,7 +319,7 @@ try {
   assert.equal(await nav.innerText(), 'Manual')
   await stop()
   await start()
-  await p.reload()
+  await focus()
   await shows('delete files')
   assert.deepEqual(await supervision(), {
     mode: 'manual',
@@ -363,7 +380,7 @@ try {
       },
     }),
   )
-  await p.reload()
+  await focus()
   await shows('delete files')
   assert.equal(await nav.innerText(), 'Supervised')
   await key('d')
@@ -388,7 +405,7 @@ try {
   await shot('autonomy-history')
   await key('Escape')
   await p.unroute('**/api/state*')
-  await p.reload()
+  await focus()
   await shows('delete files')
   assert.equal(t3.calls.length, 0)
 
@@ -418,6 +435,8 @@ try {
   await shows('Which date range')
   await key('i')
   await inbox.locator('.row', { hasText: 'Add date filters' }).focus()
+  await preview.getByRole('button', { name: 'Answer', exact: true }).waitFor()
+  assert.equal(await cook.count(), 0)
   await key('r')
   await press('Send answer')
   await p.getByText('Answer each question before sending.').waitFor()
@@ -444,8 +463,9 @@ try {
     action: 'Needs you', reason: 'Outside the requested rename.', suggestion,
   })
   db.db.close()
-  await p.reload()
+  await focus()
   const beforeReview = t3.calls.length
+  assert.equal(await cook.count(), 0)
   await press('Review suggested chat')
   assert.equal(await p.getByLabel('Task for the new agent').inputValue(), suggestion)
   await shot('suggested-chat')
@@ -500,7 +520,7 @@ try {
   assert.notEqual(refused.commandId, sent.commandId)
 
   // Redirect, delegate and stop running work
-  await head.filter({ hasText: 'inbox is clear' }).waitFor()
+  await head.filter({ hasText: 'No requests in visible work' }).waitFor()
   await key('i')
   await press('Running')
   await inbox.locator('.row', { hasText: 'Update the import guide' }).first().focus()
@@ -540,6 +560,33 @@ try {
   await said('Stopped')
   await shows('Stopped: Update the import guide')
   assert.equal(t3.calls.at(-1).type, 'thread.stop')
+  // Let agent cook: one click sends one visible instruction, from Focus and from the Inbox.
+  assert.match(await cook.getAttribute('title'), /Continue the work already agreed/)
+  await p.getByRole('button', { name: 'Reply', exact: true }).waitFor()
+  await p.setViewportSize({ width: 390, height: 844 })
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await shot('cook-mobile')
+  await p.setViewportSize({ width: 1360, height: 850 })
+  await shot('cook-focus')
+  const beforeCook = t3.calls.length
+  await cook.dblclick()
+  await said('Sent to the agent')
+  assert.equal(await cooked(p.locator('main')), 'run')
+  assert.equal(t3.calls.length, beforeCook + 1)
+  await press('Stop')
+  await said('Stopped')
+  await cook.waitFor()
+  await key('i')
+  await press('All') // stopping work yourself does not put it in the Inbox list
+  await inbox.locator('.row', { hasText: 'Update the import guide' }).first().focus()
+  await preview.getByRole('button', { name: 'Reply', exact: true }).waitFor()
+  await shot('cook-inbox')
+  await actInInbox('Let agent cook')
+  assert.equal(await cooked(preview), 'run')
+  await actInInbox('Stop')
+  await preview.getByRole('button', { name: 'Let agent cook' }).waitFor()
+  await key('Escape')
+  await shows('Stopped: Update the import guide')
   await shot('settle-chat')
   await p.context().clearCookies() // server restarts expire the session before an action
   await press('Settle chat')
@@ -547,7 +594,7 @@ try {
   assert.equal(t3.calls.at(-1).type, 'thread.settle')
   assert.equal(t3.calls.at(-1).threadId, 'run')
   assert.equal((await state()).tasks.find((t) => t.id === 'fixture/run').settled, true)
-  await shows('inbox is clear')
+  await shows('No requests in visible work')
   await key('Meta+k')
   await p.locator('#query').fill('Update the import guide')
   await p.locator('.row', { hasText: 'Settled:' }).waitFor()
@@ -599,7 +646,7 @@ try {
   await p.locator('main', { hasText: 'Review the setup guide' }).waitFor()
 
   // Exercise the real development proxy with both loopback addresses and the isolated T3.
-  process.env.RELAY_PORT = '4197'
+  process.env.RELAY_PORT = port
   const dev = await createServer({ server: { port: 0, hmr: false } })
   try {
     await dev.listen()
@@ -619,27 +666,43 @@ try {
     await dev.close()
   }
 
-  // The project with the latest chat activity comes first.
-  await p.reload()
+  // Project order wins over both thread updates and a priority pin.
+  t3.conflictingOrder()
+  await stop()
+  await start()
+  await focus()
+  await post('/api/prefs', { priority: ['fixture/old'] })
+  await p.waitForFunction(async () =>
+    (await (await fetch('/api/state')).json()).tasks.some((t) => t.id === 'fixture/old'))
+
+  await focus()
   await press('New chat')
   await picker.click()
   await p.getByRole('option').first().filter({ hasText: 'Documentation' }).waitFor()
-  await shot('project-order')
+  await shot('sidebar-projects')
   await key('Meta+1')
   assert.equal(await picker.inputValue(), 'Documentation')
+  await key('Escape')
+
+  await key('i')
+  await press('All')
+  const rows = await p.locator('.row .fact').allInnerTexts()
+  assert.deepEqual(rows.slice(0, 2), [launched.title, 'Tidy the sample data'])
+  await shot('sidebar-inbox')
   await key('Escape')
 
   // A read-only grant hides every action.
   t3.scopes = ['orchestration:read']
   await stop()
   await start()
-  await p.reload()
-  await shows('inbox is clear')
+  await focus()
+  await shows('Cannot confirm requests in visible work') // Astra needs operate access
+  await p.locator('main', { hasText: 'Astra cannot reach T3.' }).waitFor()
   await key('i')
   await press('Running')
   await p.locator('.row', { hasText: 'Update the import guide' }).first().click()
   await p.locator('main a.primary').waitFor()
-  for (const name of ['Reply', 'Redirect', 'Stop', 'Delegate', 'New chat', 'Settle chat'])
+  for (const name of ['Let agent cook', 'Reply', 'Redirect', 'Stop', 'Delegate', 'New chat', 'Settle chat'])
     assert.equal(await p.getByRole('button', { name, exact: true }).count(), 0)
   const count = t3.calls.length
   const id = 'fixture/run'
@@ -652,11 +715,11 @@ try {
   await p.locator('.row').first().click()
   await p.locator('.mobilePreview .read').waitFor()
   await preview.getByRole('link', { name: 'Open in T3' }).waitFor()
-  assert.equal(await preview.getByRole('button', { name: /^(Reply|Redirect|Stop|Delegate|Settle chat|Approve once|Reject|Answer)$/ }).count(), 0)
+  assert.equal(await preview.getByRole('button', { name: /^(Let agent cook|Reply|Redirect|Stop|Delegate|Settle chat|Approve once|Reject|Answer)$/ }).count(), 0)
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   assert.deepEqual(errors, [])
   console.log(
-    'PASS navigation, inbox actions, origin checks, private chat, spoken conversation, supervision settings and history, approve, reject, answer, reply, safe retry, redirect, delegate, stop, restart, read-only grant, mobile',
+    'PASS navigation, inbox actions, origin checks, private chat, spoken conversation, supervision settings and history, approve, reject, answer, reply, let agent cook, safe retry, redirect, delegate, stop, restart, read-only grant, mobile',
   )
 } finally {
   await browser?.close()

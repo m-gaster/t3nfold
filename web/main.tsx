@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -9,8 +11,15 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Action, Chat, Decision, Mode, ModelGroup, ModelSelection, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
+import type { BriefingEvidence, ChiefBriefingView } from '../src/chief-briefing.js'
+import type { Action, Chat, Decision, Message as Entry, Mode, ModelGroup, ModelSelection, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
+import type { RoutineTurn, Work } from '../src/routine.js'
+import { arrange, brief as inBrief, checks, compare, isNew, isRoutine, isSetup } from './evidence.js'
+import { verificationLabel } from './verification-label.js'
+import { attention as standingOf, incomplete, type Attention, type ChiefAsk, type Supervision as Supervising } from './attention.js'
 import { MemorySearch } from './MemorySearch.js'
+import { Rich } from './Rich.js'
+import { talkToAstra } from './chief-voice.js'
 import { converse, type Turn } from './voice.js'
 
 const stateNames: Record<State, string> = {
@@ -72,8 +81,31 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
   return res.json()
 }
 // An unconfirmed action keeps its id, so T3 runs it once however often it is retried.
-const attempts = new Map<string, string>()
-const drafts = new Map<string, string>()
+// It lasts as long as the tab, like a draft, so a reload cannot send twice.
+function kept(name: string) {
+  let map = new Map<string, string>()
+  try {
+    map = new Map(JSON.parse(sessionStorage.getItem(name) ?? '[]'))
+  } catch {}
+  const save = () => {
+    try {
+      sessionStorage.setItem(name, JSON.stringify([...map]))
+    } catch {} // storage is full or off, so this page's memory has to do
+  }
+  return {
+    get: (key: string) => map.get(key),
+    set(key: string, value: string) {
+      map.set(key, value)
+      save()
+    },
+    delete(key: string) {
+      map.delete(key)
+      save()
+    },
+  }
+}
+const attempts = kept('attempts')
+const drafts = kept('drafts')
 // One request at a time per key, so a late response cannot overwrite a newer change.
 const chains = new Map<string, Promise<unknown>>()
 function serial<T>(key: string, run: () => Promise<T>): Promise<T> {
@@ -86,11 +118,23 @@ const chatApi = (id: string, body?: { draft: string } | { question: string }) =>
     body ? api<Chat>('/api/chat', { id, ...body }) : api<Chat>('/api/chat?id=' + encodeURIComponent(id)),
   )
 
+/** Counts an answer that hangs the same as one that fails. */
+function useSilence() {
+  const heard = useRef(Date.now())
+  const [silent, setSilent] = useState(false)
+  useEffect(() => {
+    const timer = window.setInterval(() => setSilent(Date.now() - heard.current > 15000), 2500)
+    return () => clearInterval(timer)
+  }, [])
+  return [silent, () => { heard.current = Date.now(); setSilent(false) }] as const
+}
+
 type Act = (task: Task, action: Action, done: string) => Promise<void>
 type SavePrefs = (patch: Partial<Preferences>) => void
 function useSnapshot() {
   const [snap, setSnap] = useState<Snapshot>()
   const [down, setDown] = useState(false)
+  const [silent, heard] = useSilence()
   const [unsaved, setUnsaved] = useState(false)
   const [done, setDone] = useState('')
   const doneTimer = useRef(0)
@@ -120,6 +164,7 @@ function useSnapshot() {
           return state as Snapshot | null
         })
         if (s && before === writes.current) put(s)
+        heard()
         setDown(false)
       } catch {
         setDown(true)
@@ -172,14 +217,14 @@ function useSnapshot() {
   // Returns the id of the thread it started.
   const launch = async ({ id, start }: Project, text: string, model?: ModelSelection) =>
     start!.environmentId + '/' + (await post('/api/new', { project: id, text, model }, 'Your chat has started.'))
-  const notice = down
+  const notice = down || silent
     ? 't3nfold is not responding.' + (snap ? ' Showing the last update.' : '')
     : unsaved
       ? 'That change was not saved. Try again.'
       : snap && !snap.online
         ? 'T3 is offline.' + (snap.lastSync ? ' Last synced ' + clock(snap.lastSync) + '.' : '')
         : done
-  return { snap, notice, savePrefs, act, launch }
+  return { snap, down: down || silent, notice, savePrefs, act, launch }
 }
 
 // Small helpers and shared parts
@@ -202,6 +247,7 @@ const toggled = (list: string[], id: string) =>
 
 const icons = {
   search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5',
+  focus: 'M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16M12 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2',
   chat: 'M20 14a4 4 0 0 1-4 4H9l-5 3v-6a4 4 0 0 1-1-3V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v5Z',
   close: 'M6 6l12 12M6 18 18 6',
   right: 'M9 6l6 6-6 6',
@@ -268,6 +314,9 @@ function pickNumber(e: KeyboardEvent) {
   option.click()
 }
 
+/** The banner for a question with a deadline. Dialogs repeat it, because they cover the page. */
+const Banner = createContext<ReactNode>(null)
+
 function Dialog({
   title,
   tools,
@@ -308,6 +357,7 @@ function Dialog({
           </button>
         </div>
       )}
+      {useContext(Banner)}
       {children}
     </dialog>
   )
@@ -482,6 +532,9 @@ function Inbox({
   workspace,
   shortcut,
   notice,
+  standing,
+  workers,
+  astra,
   onClose,
 }: {
   tab: Tab
@@ -494,6 +547,10 @@ function Inbox({
   workspace: (shown?: Task) => ReactNode
   shortcut: (e: KeyboardEvent, shown?: Task, reply?: SetReply) => void
   notice: string
+  standing: Attention
+  /** The issue behind each of Astra's workers. */
+  workers: Record<string, string>
+  astra: () => void
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -623,6 +680,12 @@ function Inbox({
           </button>
         </div>
       )}
+      {tab === 'Inbox' && standing.astra && (
+        <button className="item astraRow" onClick={astra}>
+          <span><strong>Astra</strong><small>{standing.astra}</small></span>
+          <Icon name="right" />
+        </button>
+      )}
       <div className={'split' + (visible.length ? '' : ' emptyList')}>
         <div id="results">
           {visible.map((t, i) => (
@@ -655,7 +718,7 @@ function Inbox({
               >
                 <span className="byline">
                   {t.project} <span>·</span> {isLater(t) ? 'Later' : stateNames[t.state]} <span>·</span>{' '}
-                  {ago(t.updated)} <NumberHint index={i} />
+                  {ago(t.updated)} {workers[t.id] && <><span>·</span> Astra’s worker on {workers[t.id]} </>}<NumberHint index={i} />
                 </span>
                 <strong>{t.headline}</strong>
                 <span className="fact">{t.title}</span>
@@ -664,13 +727,13 @@ function Inbox({
             </div>
           ))}
           {!visible.length && (
-            <p className="empty">
+            <div className="empty">
               {tab === 'Search'
                 ? 'No matching tasks.'
                 : tab === 'Inbox'
-                  ? 'Your inbox is clear.'
+                  ? <Standing standing={standing} />
                   : 'Nothing here yet.'}
-            </p>
+            </div>
           )}
         </div>
         <section id="preview" aria-label="Decision preview">
@@ -957,6 +1020,995 @@ function Discussion({ task, context, onClose }: { task: Task; context: () => voi
   )
 }
 
+// Astra, the supervisor. One conversation, which T3 keeps running after this page closes.
+
+type Chief = Supervising & {
+  messages: Entry[]
+  error?: string
+  projects?: string[]
+  summary: string
+  briefing?: ChiefBriefingView
+  /** The earlier briefing this page asked for, if it can still be opened. */
+  asked?: string
+  opened?: ChiefBriefingView
+  feedback?: string
+  routine?: RoutineTurn[]
+  /** By objective: the owner's latest message about it, and what its worker was then told. */
+  directions?: Record<string, { at?: string; state: Sent; lost?: 'stopped' | 'closed' | 'replaced'; given?: { state: Sent; text: string } }>
+  /** By objective: the thread of its present worker. */
+  assigned?: Record<string, string>
+  information?: ChiefAsk[]
+  instructions?: { project: string; issue?: string; ref: string; text: string }[]
+  decisions?: { id: number; at: string; issue?: string; text: string }[]
+}
+type Sent = 'sent' | 'waiting' | 'refused'
+/** The objective that the composer's message is about. */
+type About = { briefing: string; group: string; label: string; issue: string; thread?: string }
+type Chosen = { project: string; issue: string; briefing: string; thread?: string }
+const draftOf = (about?: About) => (about ? 'chief/about/' + about.group : 'chief')
+const recheck = 'Your message means earlier passing checks on all open work need checking again.'
+type ChiefPost = { text: string; command: string; ask?: string; approve?: boolean; about?: Chosen }
+let earlier = '' // the briefing in the address, which can be older than the latest
+const chiefApi = (body?: ChiefPost | { summary: string } | { feedback: string; command: string } |
+  { briefing: string } | { reviewBriefing: string; sources: number[] }) =>
+  serial('chief', () => api<Chief>('/api/chief' + (earlier ? '?briefing=' + encodeURIComponent(earlier) : ''), body))
+const chiefStates: Record<string, string> = {
+  running: 'Working',
+  idle: 'Ready',
+  connecting: 'Connecting…',
+  error: 'Stopped by an error',
+  stopped: 'Stopped',
+  unknown: 'Status unknown',
+}
+const stamp = (iso: string) =>
+  new Date(iso).toDateString() === new Date().toDateString()
+    ? clock(iso)
+    : new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+
+function ChiefEntry({ entry: { id, role, text, at, spoken, from, about, reports } }: { entry: Entry }) {
+  const long = role === 'system' && (text.length > 240 || text.split('\n').length > 4)
+  return (
+    <article className={'chief-' + role} id={'m-' + id}>
+      <strong>{role === 'user' ? (spoken ? 'You, spoken' : 'You') : role === 'assistant' ? 'Astra' : from === 'agent' ? 'Agent evidence, not from you' : 'Machine update'}</strong>{' '}
+      <time dateTime={at}>{stamp(at)}</time>
+      {about && <a className="subject" href={'#evidence/' + [about.briefing, about.group].map(encodeURIComponent).join('/')}>About {about.issue}</a>}
+      {long ? (
+        <details>
+          <summary>{text.trim().split('\n')[0].slice(0, 140)}…</summary>
+          <p>{text}</p>
+        </details>
+      ) : (
+        <p>{role === 'assistant' ? <Rich text={text} /> : text}</p>
+      )}
+      {reports?.map((r) => (
+        <div key={r.id} className="claim">
+          <strong>Worker’s own claim{r.issue && ' · ' + r.issue}</strong>
+          <p>{r.text}</p>
+          {r.url && <a href={r.url} target="_blank" rel="noopener noreferrer" className="threadOpen">Open in T3</a>}
+        </div>
+      ))}
+    </article>
+  )
+}
+
+function ChiefSummary({ summary, put }: { summary: string; put: (c: Chief) => void }) {
+  const key = 'chief/summary'
+  const [text, setText] = useState(drafts.get(key)) // undefined unless you are editing
+  const { busy, run, alert } = useRequest()
+  const edit = (value: string) => {
+    setText(value)
+    drafts.set(key, value)
+  }
+  const stop = () => {
+    setText(undefined)
+    drafts.delete(key)
+  }
+  return (
+    <section className="chiefSummary">
+      {text === undefined ? (
+          <>
+            <p>{summary || 'Nothing here yet. Add anything Astra should keep in mind.'}</p>
+            <button
+              className="link"
+              onClick={() => {
+                drafts.set('chief/base', summary)
+                edit(summary)
+              }}
+            >
+              Edit summary
+            </button>
+          </>
+        ) : (
+          <form
+            className="act"
+            onSubmit={(e) => {
+              e.preventDefault()
+              run(async () => {
+                put(await chiefApi({ summary: text }))
+                stop()
+              })
+            }}
+          >
+            <textarea
+              autoFocus
+              rows={6}
+              aria-label="Working summary"
+              value={text}
+              readOnly={busy}
+              onChange={(e) => edit(e.target.value)}
+            />
+            {summary !== drafts.get('chief/base') && (
+              <p className="note" role="status">
+                The summary changed while you were editing. Saving replaces this version: “{summary}”
+              </p>
+            )}
+            {alert}
+            <div>
+              <button className="primary" disabled={busy}>
+                {busy ? 'Saving…' : 'Save summary'}
+              </button>
+              <button type="button" className="quiet" disabled={busy} onClick={stop}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+    </section>
+  )
+}
+
+// An unconfirmed message keeps its command, so sending it again cannot run it twice.
+const kinds: Record<Work['kind'], [string, string, string]> = {
+  assignment: ['assignment', 'assignments', 'Assignment'],
+  'follow-up': ['follow-up', 'follow-ups', 'Follow-up to the worker'],
+  report: ['worker claim', 'worker claims', 'Worker’s own claim'],
+  check: ['check passed', 'checks passed', 'Independent check passed'],
+  closure: ['closure', 'closures', 'Closure'],
+}
+/** Neighbouring routine turns as one line. Opening it shows every message as it was, and what was recorded. */
+function RoutineGroup({ turns, messages }: { turns: RoutineTurn[]; messages: Entry[] }) {
+  const records = turns.flatMap((t) => t.records)
+  const counts = Object.entries(kinds).flatMap(([kind, [one, many]]) => {
+    const n = records.filter((r) => r.kind === kind).length
+    return n ? [`${n} ${n === 1 ? one : many}`] : []
+  })
+  return (
+    <details className="routine" id={'r-' + messages[0].id}>
+      <summary>{plural(turns.length, 'routine update')}, {stamp(messages[0].at)} to {stamp(messages.at(-1)!.at)}: {counts.join(', ')}</summary>
+      {turns.map((turn) => (
+        <div key={turn.messages[0]}>
+          {messages.filter((m) => turn.messages.includes(m.id)).map((m) => <ChiefEntry key={m.id} entry={m} />)}
+          <ul>
+            {turn.records.map((r) => (
+              <li key={r.id}>
+                <strong>{kinds[r.kind][2]}</strong>{r.issue && ' · ' + r.issue}{' '}
+                {r.url && <a href={r.url} target="_blank" rel="noopener noreferrer" className="threadOpen">Open in T3</a>}
+                <p>{r.text}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </details>
+  )
+}
+
+async function tellChief(text: string, answer: { ask?: string; approve?: boolean; about?: Chosen } = {}) {
+  const key = 'chief/' + JSON.stringify([text, answer])
+  const command = attempts.get(key) ?? crypto.randomUUID()
+  attempts.set(key, command)
+  try {
+    const next = await chiefApi({ text, command, ...answer })
+    attempts.delete(key)
+    return next
+  } catch (e) {
+    if ((e as Error).cause === 409) attempts.delete(key)
+    throw e
+  }
+}
+
+function ChiefFeedback({ prompt, put }: { prompt: string; put: (c: Chief) => void }) {
+  const key = 'chief/feedback'
+  const [text, setText] = useState(drafts.get(key) ?? '')
+  const { busy, run, alert } = useRequest()
+  const send = (feedback: string) =>
+    run(async () => {
+      const command = attempts.get(key + feedback) ?? crypto.randomUUID()
+      attempts.set(key + feedback, command)
+      const next = await chiefApi({ feedback, command })
+      drafts.delete(key)
+      put(next)
+    })
+  return (
+    <details>
+      <summary>Optional feedback</summary>
+      <form
+        className="act"
+        aria-label="Optional feedback"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (text.trim()) send(text)
+        }}
+      >
+        <label htmlFor="chief-feedback">{prompt}</label>
+        <textarea
+          id="chief-feedback"
+          rows={2}
+          value={text}
+          readOnly={busy}
+          onChange={(e) => {
+            setText(e.target.value)
+            drafts.set(key, e.target.value)
+          }}
+        />
+        <p>This changes no work. To give an instruction, message Astra.</p>
+        {alert}
+        <div>
+          <button className="primary" disabled={busy || !text.trim()}>
+            Save feedback
+          </button>
+          <button type="button" className="quiet" disabled={busy} onClick={() => send('')}>
+            Dismiss
+          </button>
+        </div>
+      </form>
+    </details>
+  )
+}
+
+function ChiefQuestion({ ask, put }: { ask: ChiefAsk; put: (c: Chief) => void }) {
+  const key = 'chief/ask/' + ask.id
+  const [text, setText] = useState(drafts.get(key) ?? '')
+  const { busy, run, alert } = useRequest()
+  const send = (answer: string, approve?: boolean) =>
+    run(async () => {
+      const next = await tellChief(answer, { ask: ask.id, ...(approve && { approve }) })
+      drafts.delete(key)
+      put(next)
+    })
+  return (
+    <article className="chief-ask" id={'ask-' + ask.id}>
+      <strong>{ask.urgent ? 'Needs your decision by ' + stamp(ask.by!) : ask.late ? 'Was needed by ' + stamp(ask.by!) + '. Still open.' : 'For your decision'}</strong>
+      <p>{ask.text}</p>
+      {ask.cost && <p>Cost of waiting: {ask.cost}</p>}
+      <details>
+        <summary>Why Astra is asking</summary>
+        <p>{[ask.reason, ...ask.evidence].join('\n')}</p>
+      </details>
+      <form
+        className="act"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (text.trim()) send(text)
+        }}
+      >
+        <textarea
+          rows={2}
+          aria-label={'Answer: ' + ask.text}
+          value={text}
+          readOnly={busy}
+          onChange={(e) => {
+            setText(e.target.value)
+            drafts.set(key, e.target.value)
+          }}
+        />
+        {alert}
+        <div>
+          <button className="primary" disabled={busy || !text.trim()}>
+            Send answer
+          </button>
+          {ask.rule && (
+            <button
+              type="button"
+              className="outline"
+              disabled={busy}
+              title={`Lifts your rule “${ask.rule}” for ${ask.issue} only`}
+              onClick={() => send(text.trim() || 'Approved.', true)}
+            >
+              Approve “{ask.rule}” for {ask.issue}
+            </button>
+          )}
+        </div>
+      </form>
+    </article>
+  )
+}
+
+function ChiefDecisions({ chief, put, shownAsk }: { chief: Chief; put: (c: Chief) => void; shownAsk?: string }) {
+  const asks = (chief.asks ?? []).filter((a) => a.id !== shownAsk)
+  const { information = [], instructions = [], decisions = [] } = chief
+  return (
+        <div className="chiefDecisions">
+          {!asks.length && <p>{shownAsk ? 'No other questions are open.' : 'No questions are open.'}</p>}
+          {asks.map((a) => (
+            <ChiefQuestion key={a.id} ask={a} put={put} />
+          ))}
+          {!!information.length && <h3>Found outside the current work</h3>}
+          {information.map((a) => (
+            <article key={a.id}>
+              <p>{a.text}</p>
+              <p>{[a.reason, ...a.evidence].join('\n')}</p>
+            </article>
+          ))}
+          {!!instructions.length && <h3>Your standing instructions</h3>}
+          {instructions.map((x) => (
+            <p key={x.ref + x.text + x.issue}>
+              {x.issue ?? 'Whole project'}: “{x.text}”
+            </p>
+          ))}
+          {!!decisions.length && (
+            <details>
+              <summary>Recent decisions</summary>
+              {decisions.map((d) => (
+                <article key={d.id}>
+                  <strong>{d.issue ?? 'Project'}</strong> <time dateTime={d.at}>{stamp(d.at)}</time>
+                  <p>{d.text}</p>
+                </article>
+              ))}
+            </details>
+          )}
+        </div>
+  )
+}
+
+function useChief(briefing = '') {
+  const [chief, put] = useState<Chief>()
+  const [error, setError] = useState('')
+  const [silent, heard] = useSilence()
+  useEffect(() => {
+    let timer = 0,
+      stopped = false
+    const poll = async () => {
+      try {
+        put(await chiefApi())
+        heard()
+        setError('')
+      } catch (e) {
+        setError((e as Error).cause ? (e as Error).message : 't3nfold is not responding.')
+      }
+      if (!stopped) timer = window.setTimeout(poll, 2000)
+    }
+    earlier = briefing
+    poll()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [briefing])
+  return { chief, put, down: error || (silent ? 't3nfold is not responding.' : '') }
+}
+
+/** What waits for the owner, or why the page cannot say. */
+function Standing({ standing: { heading, more, outages, notes }, children }: { standing: Attention; children?: ReactNode }) {
+  return (
+    <div className="standing">
+      <strong role="status">{heading}.</strong>
+      {children}
+      {more > 0 && <p>{more} more after this.</p>}
+      {[...outages, ...notes].map((line) => <p key={line}>{line}</p>)}
+    </div>
+  )
+}
+
+const heardStates = {
+  sending: 'Sending', sent: 'Sent to Astra', echo: 'Ignored as an echo', failed: 'Not confirmed', unclear: 'Asked you to clarify', playback: 'Reading only',
+}
+/** Talks with Astra in the same conversation. It ends when anything covers its End button. */
+function ChiefTalk({ covered }: { covered: boolean }) {
+  const [state, setState] = useState<'off' | 'starting' | 'on'>('off')
+  const [note, setNote] = useState('')
+  const session = useRef<AbortController>(undefined)
+  useEffect(() => () => session.current?.abort(), [])
+  useEffect(() => {
+    if (covered) session.current?.abort()
+  }, [covered])
+  const start = async () => {
+    const mine = (session.current = new AbortController())
+    setState('starting')
+    setNote('Preparing local speech recognition…')
+    let unsent = ''
+    const why = await talkToAstra(mine.signal, (event) => {
+      if ('listening' in event) {
+        setState('on')
+        setNote('Listening')
+      } else if ('say' in event) setNote('Reading: ' + event.say.text)
+      else if ('hush' in event) setNote('Listening')
+      else if ('heard' in event) {
+        const { state, text } = event.heard
+        unsent = state === 'sending' ? text : ''
+        setNote(`${heardStates[state]}: “${text}”`)
+      }
+    }).catch((e: Error) => (mine.signal.aborted ? 'Conversation ended. It continues here in text.' : 'Listening has stopped. ' + e.message))
+    setState('off')
+    setNote((why ?? '') + (unsent && ` “${unsent}” may not have reached Astra. It will not be sent again.`))
+  }
+  return (
+    <section className="chiefTalk" aria-label="Talk with Astra">
+      <button className="link" onClick={() => (state === 'off' ? void start() : session.current?.abort())}>
+        <Icon name={state === 'off' ? 'mic' : 'stop'} size={16} /> {state === 'off' ? 'Talk' : 'End conversation'}
+      </button>
+      <span role="status">{note || 'Audio stays on this Mac. Your words go to Astra. Approvals need the screen.'}</span>
+    </section>
+  )
+}
+
+const panels = { evidence: 'Evidence', decisions: 'Decisions', summary: 'Summary' }
+type Side = keyof typeof panels
+const beside = matchMedia('(min-width: 900px)')
+const place = 'chief/place' // the message at the top of the conversation, unless you left it at the end
+
+/** The messages in order, with neighbouring routine turns together. */
+function conversation({ messages, routine = [] }: Chief) {
+  const turns = new Map(routine.flatMap((turn) => turn.messages.map((id) => [id, turn])))
+  const parts: (Entry | RoutineTurn[])[] = []
+  for (const m of messages) {
+    const turn = turns.get(m.id)
+    const last = parts.at(-1)
+    if (!turn) parts.push(m)
+    else if (!Array.isArray(last)) parts.push([turn])
+    else if (!last.includes(turn)) last.push(turn)
+  }
+  return parts
+}
+
+function ChiefPage({ chief, put, down, standing, request, covered, intent, handled, spot, look }: {
+  chief?: Chief
+  put: (c: Chief) => void
+  down: string
+  standing: Attention
+  request: (task: Task) => ReactNode
+  covered: boolean
+  /** What brought you here: to answer the first question, or to write. */
+  intent?: 'answer' | 'write'
+  handled: () => void
+  /** The evidence in the address. */
+  spot?: Spot
+  look: (spot?: Spot) => void
+}) {
+  const [about, setAbout] = useState<About | undefined>(() => JSON.parse(drafts.get('chief/about') ?? 'null') ?? undefined)
+  const [text, setText] = useState(drafts.get(draftOf(about)) ?? '')
+  const { busy, run, alert } = useRequest()
+  const { busy: capturing, run: capture, alert: captureAlert } = useRequest()
+  const [other, setOther] = useState<Side>()
+  const side = spot ? 'evidence' : other
+  // Only one of these shows in a short window. Everywhere else they are on screen together.
+  const [chosen, setView] = useState<'status' | 'talk' | 'side' | undefined>(spot && 'side')
+  const view = chosen ?? (standing.state === 'needs' ? 'status' : 'talk')
+  const [away, setAway] = useState(false)
+  const log = useRef<HTMLDivElement>(null)
+  const composer = useRef<HTMLTextAreaElement>(null)
+  const atEnd = useRef(true)
+  const opened = useRef(false)
+  const asks = chief?.pending ?? []
+  const { first } = standing
+  const mine = chief?.messages.findLast((m) => m.role === 'user')
+  const others = chief?.asks?.filter((a) => first?.kind !== 'ask' || a.id !== first.ask.id).length ?? 0
+  const show = (next?: Side) => {
+    look(next === 'evidence' ? (spot ?? { briefing: chief?.briefing?.id }) : undefined)
+    setOther(next === 'evidence' ? undefined : next)
+    setView(next ? 'side' : 'talk')
+  }
+  const offset = (e: Element) => e.getBoundingClientRect().top - log.current!.getBoundingClientRect().top
+  /** Puts the conversation back where it was after it appears, grows or changes size. */
+  const settle = () => {
+    const l = log.current!
+    if (!l.clientHeight || !chief?.messages.length) return
+    const end = () => { l.scrollTop = l.scrollHeight }
+    const [id, past] = JSON.parse(drafts.get(place) ?? '[]') as [string?, number?]
+    const left = id ? document.getElementById(id) : null
+    let at = left?.closest<HTMLElement>('.routine') ?? left // grouped since you left
+    if (!opened.current) {
+      opened.current = true
+      if (!at) {
+        end()
+        // Automated updates may have pushed your last exchange off the screen.
+        const own = mine && document.getElementById('m-' + mine.id)
+        if (own && offset(own) < 0) drafts.set(place, JSON.stringify([(at = own).id, 0]))
+      }
+      atEnd.current = !at
+    }
+    if (atEnd.current || !at) end()
+    else l.scrollTop += offset(at) + (past ?? 0)
+    setAway(l.scrollHeight - l.scrollTop - l.clientHeight >= 40)
+  }
+  const go = (to?: Entry) => {
+    atEnd.current = !to
+    if (to) drafts.set(place, JSON.stringify(['m-' + to.id, 0]))
+    else drafts.delete(place)
+    setView('talk')
+    settle()
+  }
+  const latest = useRef(settle)
+  latest.current = settle
+  useLayoutEffect(() => {
+    if (!opened.current || atEnd.current) settle()
+  }, [chief?.messages.length, chief?.messages.at(-1)?.text, asks.length])
+  useEffect(() => {
+    const resize = new ResizeObserver(() => latest.current())
+    resize.observe(log.current!)
+    return () => resize.disconnect()
+  }, [])
+  useEffect(() => {
+    if (!intent) return
+    if (intent === 'answer') {
+      setView('status')
+      if (!beside.matches) (setOther(undefined), look())
+    }
+    const timer = setTimeout(() => {
+      const field = intent === 'write' ? composer.current : document.querySelector<HTMLElement>('.astraCard .chief-ask textarea')
+      field?.scrollIntoView({ block: 'nearest' })
+      field?.focus()
+      handled()
+    })
+    return () => clearTimeout(timer)
+  }, [intent])
+  const working = !down && !asks.length && chief?.online && chief.status === 'running'
+  /** Each objective has its own draft, so changing the subject leaves the others as they were. */
+  const aim = (next?: About) => {
+    if (next) drafts.set('chief/about', JSON.stringify(next))
+    else drafts.delete('chief/about')
+    setAbout(next)
+    setText(drafts.get(draftOf(next)) ?? '')
+    composer.current?.focus()
+  }
+  const send = () =>
+    run(async () => {
+      const [project] = about ? JSON.parse(about.group) : []
+      const next = await tellChief(text, about && { about: { project, issue: about.issue, briefing: about.briefing, thread: about.thread } })
+      go()
+      put(next)
+      drafts.delete(draftOf(about))
+      if (about) aim()
+      else setText('')
+    })
+  const brief = () => {
+    show('evidence')
+    void capture(async () => {
+      const key = 'chief/briefing'
+      const id = attempts.get(key) ?? crypto.randomUUID()
+      attempts.set(key, id)
+      try {
+        const next = await chiefApi({ briefing: id })
+        put(next)
+        look({ briefing: next.briefing?.id })
+      } catch (e) {
+        if ((e as Error).cause === 409) attempts.delete(key)
+        throw e
+      }
+      attempts.delete(key)
+    })
+  }
+  const counts: Record<Side, string> = {
+    evidence: '', // totals belong beside their capture time
+    decisions: [others && others + (others === 1 ? ' question' : ' questions'), chief?.information?.length && chief.information.length + ' to read'].filter(Boolean).join(', '),
+    summary: '',
+  }
+  const tab = (name: Side) => (
+    <button key={name} className={'link' + (side === name ? ' current' : '')} aria-expanded={side === name}
+      onClick={() => show(side === name ? undefined : name)}>
+      {panels[name]}{counts[name] && ' · ' + counts[name]}
+    </button>
+  )
+  const shown = !spot?.briefing || spot.briefing === chief?.briefing?.id ? chief?.briefing
+    : spot.briefing === chief?.asked ? chief.opened : undefined
+  const canBrief = !!(chief?.hasConversation || chief?.url)
+  return (
+    <main className="astra chief" aria-label="Astra" data-view={view} data-side={side}>
+      <div className="astraBar">
+        <span role="status" className={'chiefStatus' + (working ? ' working' : '')}>
+          {!chief
+            ? down
+              ? 'Unavailable'
+              : 'Connecting…'
+            : down
+              ? 'Not responding'
+              : !chief.online
+                ? 'T3 is offline'
+                : asks.length
+                  ? 'Waiting for you'
+                  : (chiefStates[chief.status] ?? (chief.status || 'Ready'))}
+        </span>
+        {chief?.hasConversation && <ChiefTalk covered={covered} />}
+      </div>
+      <div className="views" role="group" aria-label="Show">
+        {([['status', 'Status'], ['talk', 'Conversation'], ['side', panels[side ?? 'evidence']]] as const).map(([name, label]) => (
+          <button key={name} className={view === name ? 'current' : ''} aria-pressed={view === name}
+            onClick={() => (name === 'side' ? show(side ?? 'evidence') : setView(name))}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <section className="astraCard" aria-label="Since you were away" tabIndex={0}>
+        <Standing standing={standing}>
+          {first?.kind === 'ask' && <ChiefQuestion key={first.ask.id} ask={first.ask} put={put} />}
+          {first?.kind === 'astra' && (
+            <article className="chief-ask">
+              <strong>Astra is waiting for you</strong>
+              <p>{first.text}</p>
+              {chief!.url && <a href={chief!.url} target="_blank" rel="noopener noreferrer" className="threadOpen">Answer in T3</a>}
+            </article>
+          )}
+          {first?.kind === 'unsent' && <p>“{first.text}” will not be sent again.</p>}
+          {first?.kind === 'task' && (
+            <article className="standingTask">
+              <small>{first.task.project} · {first.issue ? 'Astra’s worker on ' + first.issue : first.task.title}</small>
+              <p><strong>{first.task.headline}</strong></p>
+              <p>{first.task.brief}</p>
+              {request(first.task)}
+            </article>
+          )}
+        </Standing>
+        {chief?.error && (
+          <details className="cause">
+            <summary>What the last check reported</summary>
+            <p>{chief.error}</p>
+          </details>
+        )}
+        {chief?.check?.at && (
+          <p className="covers">
+            Checked {stamp(chief.check.at)}{chief.projects?.length ? ' · ' + chief.projects.join(', ') : ''}
+          </p>
+        )}
+        <div className="cardLinks">
+          {mine && <button className="link" onClick={() => go(mine)}>Your last message, {stamp(mine.at)}</button>}
+          {canBrief && <button className="link" disabled={capturing} onClick={brief}>Get briefing</button>}
+          {chief && (Object.keys(panels) as Side[]).filter((name) => name !== 'evidence' || chief.briefing).map(tab)}
+          {chief?.url && (
+            <a href={chief.url} target="_blank" rel="noopener noreferrer" className="threadOpen">
+              <Icon name="thread" size={16} />
+              Open in T3
+            </a>
+          )}
+        </div>
+      </section>
+      {side && chief && (
+        <section className="astraSide" aria-label={panels[side]}>
+          <div className="sideHead">
+            {(Object.keys(panels) as Side[]).map((name) => (
+              <button key={name} className={'link' + (side === name ? ' current' : '')} aria-pressed={side === name} onClick={() => show(name)}>
+                {panels[name]}
+              </button>
+            ))}
+            <button className="icon" aria-label={'Close ' + panels[side].toLowerCase()} onClick={() => show()}>
+              <Icon name="close" />
+            </button>
+          </div>
+          <div className="sideBody" tabIndex={0}>
+            {side === 'evidence' && (
+              <>
+                {captureAlert}
+                {capturing ? <p role="status">Capturing a briefing…</p>
+                  : canBrief && <button className="link" onClick={brief}>Get a fresh briefing</button>}
+                {!shown && spot?.briefing && !capturing && (
+                  <p role="status">{spot.briefing === chief.asked ? incomplete : 'Opening the briefing…'}</p>
+                )}
+                {shown && shown.id !== chief.briefing?.id && <p>This is an earlier briefing. {
+                  <button className="link" onClick={() => look({ briefing: chief.briefing?.id })}>Open the latest</button>}</p>}
+                <ChiefBriefing
+                  key={shown?.id}
+                  feedback={chief.feedback}
+                  briefing={shown}
+                  newer={chief.check?.newer?.briefing === shown?.id ? chief.check?.newer : undefined}
+                  spot={spot ?? {}}
+                  look={look}
+                  online={chief.online && !down}
+                  put={put}
+                  discuss={(id) => {
+                    const prefix = `About briefing ${id}: `
+                    const plain = drafts.get('chief') ?? ''
+                    if (!plain.startsWith(prefix)) drafts.set('chief', prefix + plain)
+                    aim()
+                  }}
+                  directions={chief.directions ?? {}}
+                  assigned={chief.assigned ?? {}}
+                  redirect={aim}
+                  sending={busy}
+                />
+              </>
+            )}
+            {side === 'decisions' && <ChiefDecisions chief={chief} put={put} shownAsk={first?.kind === 'ask' ? first.ask.id : undefined} />}
+            {side === 'summary' && <ChiefSummary summary={chief.summary} put={put} />}
+          </div>
+        </section>
+      )}
+      <div
+        className="messages"
+        ref={log}
+        role="log"
+        aria-label="Conversation with Astra"
+        tabIndex={0}
+        onScroll={(e) => {
+          const l = e.currentTarget
+          if (!l.clientHeight) return
+          atEnd.current = l.scrollHeight - l.scrollTop - l.clientHeight < 40
+          setAway(!atEnd.current)
+          const top = [...l.children].find((c) => c.id && offset(c) + c.clientHeight > 1)
+          if (atEnd.current || !top) drafts.delete(place)
+          else drafts.set(place, JSON.stringify([top.id, -offset(top)]))
+        }}
+      >
+        {chief && !chief.messages.length && !asks.length && (
+          <div className="chiefEmpty">
+            {chief.status === 'connecting' ? (
+              <p>Your conversation appears here as soon as T3 lists it.</p>
+            ) : (
+              <>
+                <h3>What should Astra take on?</h3>
+                <p>Describe the outcome you want. Astra keeps working after you close this page.</p>
+              </>
+            )}
+          </div>
+        )}
+        {chief && conversation(chief).map((part) => Array.isArray(part)
+          ? <RoutineGroup key={part[0].messages[0]} turns={part} messages={chief.messages.filter((m) => part.some((t) => t.messages.includes(m.id)))} />
+          : <ChiefEntry key={part.id} entry={part} />)}
+        {asks.map((ask, i) => (
+          <article key={i} className="chief-ask">
+            <strong>Astra is waiting for you</strong>
+            <p>{ask}</p>
+            {chief!.url && (
+              <a href={chief!.url} target="_blank" rel="noopener noreferrer" className="threadOpen">
+                Answer in T3
+              </a>
+            )}
+          </article>
+        ))}
+      </div>
+      <div className="writer">
+        {alert}
+        <form
+          className="reply"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!busy && text.trim()) send()
+          }}
+        >
+          {about && (
+            <div className="about">
+              <span title={about.label}>About {about.issue}<span className="aboutRest">{about.label}</span></span>
+              <button type="button" className="icon" aria-label={'Stop writing about ' + about.issue} disabled={busy} onClick={() => aim()}>
+                <Icon name="close" size={16} />
+              </button>
+            </div>
+          )}
+          <textarea
+            ref={composer}
+            rows={2}
+            aria-label="Message to Astra"
+            placeholder={about ? 'What should change?' : working ? 'Add to or change what Astra is doing' : 'Give Astra an objective or ask a question'}
+            value={text}
+            readOnly={busy}
+            onChange={(e) => {
+              setText(e.target.value)
+              drafts.set(draftOf(about), e.target.value)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                e.currentTarget.form!.requestSubmit()
+              }
+            }}
+          />
+          <div className="replyFoot">
+            <small>
+              {busy
+                ? 'Sending…'
+                : about
+                  ? recheck
+                  : working
+                    ? 'Astra is working. Your message steers its current work.'
+                    : 'Enter to send, Shift+Enter for a new line'}
+            </small>
+            {away && <button type="button" className="link latest" onClick={() => go()}>Latest <span aria-hidden="true">↓</span></button>}
+            <button className="primary" aria-label="Send" disabled={busy || !text.trim()}>
+              <Icon name="send" />
+            </button>
+          </div>
+        </form>
+      </div>
+    </main>
+  )
+}
+
+const plural = (n: number, one: string) => `${n} ${n === 1 ? one : one + 's'}`
+
+/** One captured record, in full. A long one opens on request, unless its limits matter. */
+function EvidenceRecord({ record: r, current }: { record: BriefingEvidence; current: boolean }) {
+  const long = r.text.length > 600 && !isSetup(r)
+  const text = <p className="sourceText">{r.text}</p>
+  return (
+    <article className={'record' + (current ? ' current' : '')} id={'record-' + r.id} tabIndex={-1}>
+      <strong>{r.label}</strong> <time dateTime={r.at}>{stamp(r.at)}</time>
+      <small>
+        Source {r.id} · {isNew(r) ? 'New' : 'Reviewed before'}
+        {r.openDecision === 'ask' && ' · Awaiting your answer at capture'}
+        {r.ref && ' · Reference ' + r.ref}
+      </small>
+      {r.explanation && <p className="sourceText"><strong>Closure explanation</strong><br />{r.explanation}</p>}
+      {long ? <details open={current || undefined}><summary>{r.text.trim().split('\n')[0].slice(0, 140)}…</summary>{text}</details> : text}
+      {r.url && <a className="threadOpen" href={r.url} target="_blank" rel="noopener noreferrer">Open original in T3</a>}
+    </article>
+  )
+}
+
+/** What came of the owner's message. It never says the worker was redirected before a direction is recorded and sent. */
+function Direction({ told }: { told?: NonNullable<Chief['directions']>[string] }) {
+  if (!told) return null
+  const { state, given, lost } = told
+  const when = told.at ? ' at ' + stamp(told.at) : ''
+  return (
+    <div className="direction" role="status">
+      <p>{state === 'refused' ? 'Your message' + when + ' did not reach Astra.'
+        : state === 'waiting' ? 'Your message' + when + ' is waiting for T3 to confirm it.'
+        : 'Sent to Astra' + when + '.' + (given ? '' : ' No new direction to the worker is recorded yet.')}</p>
+      {lost && <p><strong>
+        {lost === 'closed' ? 'The objective was closed' : 'The worker was ' + lost}
+        {given?.state === 'waiting' ? '. T3 has not confirmed whether your message reached the worker first.' : ` before your message reached ${lost === 'closed' ? 'its worker' : 'it'}.`}
+      </strong>{lost !== 'closed' && ' Choose Redirect again if it still applies.'}</p>}
+      {given && <p><strong>{{ sent: 'Astra’s direction was sent to the worker:', waiting: 'Astra’s direction is waiting for T3 to confirm it:', refused: 'Astra’s direction was refused and did not reach the worker:' }[given.state]}</strong> <span>{given.text}</span></p>}
+      {state !== 'refused' && <small>{recheck}</small>}
+    </div>
+  )
+}
+
+function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, look, directions, assigned, redirect, sending }: {
+  feedback?: string
+  briefing?: ChiefBriefingView
+  online: boolean
+  put: (chief: Chief) => void
+  discuss: (id: string) => void
+  newer?: NonNullable<Supervising['check']>['newer']
+  directions: NonNullable<Chief['directions']>
+  assigned: Record<string, string>
+  redirect: (about: About) => void
+  sending: boolean
+  spot: Spot
+  look: (spot: Spot) => void
+}) {
+  const { busy, run, alert } = useRequest()
+  // Open rows and shown notes last as long as the tab, like the place you scrolled to.
+  const key = 'evidence/open/' + briefing?.id
+  const [open, setOpen] = useState<string[]>(() => JSON.parse(drafts.get(key) ?? '[]'))
+  const box = useRef<HTMLDivElement>(null)
+  const setRows = (next: string[]) => {
+    setOpen(next)
+    drafts.set(key, JSON.stringify(next))
+  }
+  const sources = new Map(briefing?.evidence.map((source) => [source.id, source]))
+  const here = JSON.stringify([briefing?.id, spot.group, spot.record])
+  const isOpen = (id: string) => open.includes(id) || (spot.record !== undefined && spot.group === id)
+  useLayoutEffect(() => {
+    const scroller = box.current?.closest('.sideBody')
+    if (!scroller || !briefing) return
+    if (spot.group && !open.includes(spot.group) && spot.record !== undefined) setRows([...open, spot.group])
+    const saved = JSON.parse(drafts.get('evidence/place') ?? '[]') as [string?, number?]
+    const target = document.getElementById(spot.record !== undefined ? 'record-' + spot.record : 'group-' + spot.group)
+    if (saved[0] === here) scroller.scrollTop = saved[1]!
+    else if (target) {
+      scroller.scrollTop += target.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+      target.focus({ preventScroll: true })
+    }
+    const keep = () => { if (scroller.clientHeight) drafts.set('evidence/place', JSON.stringify([here, scroller.scrollTop])) }
+    scroller.addEventListener('scroll', keep)
+    return () => scroller.removeEventListener('scroll', keep)
+  }, [here])
+  if (!briefing) return spot.briefing ? null : <p>No briefing yet.</p>
+  const fresh = briefing.evidence.filter(isNew)
+  const missing = (spot.group && !briefing.groups.some((g) => g.id === spot.group)) ||
+    (spot.record !== undefined && !sources.has(spot.record))
+  const visible = new Set(briefing.groups.filter((g) => isOpen(g.id)).flatMap((g) =>
+    g.sources.filter((id) => open.includes('notes ' + g.id) || id === spot.record || !isRoutine(sources.get(id)!))))
+  const hidden = fresh.filter((r) => !visible.has(r.id)).length
+  const reviewed = briefing.evidence.length - fresh.length
+  const toggle = (id: string) => setRows(open.includes(id) ? open.filter((x) => x !== id) : [...open, id])
+  const review = (records: BriefingEvidence[]) => run(async () => {
+    put(await chiefApi({ reviewBriefing: briefing.id, sources: records.map((r) => r.id) }))
+  })
+  return (
+    <section className="chiefBriefing" aria-label="Since-last-review briefing" ref={box}>
+      <div className="briefingSources">
+        <p>Captured {stamp(briefing.at)} · {briefing.projects.join(', ') || 'No visible projects'} · {plural(fresh.length, 'new record')}
+          {reviewed > 0 && `, ${reviewed} reviewed before`}</p>
+        {briefing.indexed !== undefined && <p>Index sent to Astra for {briefing.indexed} of {briefing.groups.length} groups. Open a group below to check its sources.</p>}
+        {newer && <p><strong>Newer activity:</strong> {plural(newer.count, 'record')} since this capture, the last {stamp(newer.at)}. Not included below.</p>}
+        {missing && <p role="status">{incomplete}</p>}
+        {briefing.scopeChanged && <p>This briefing is out of date. Get a fresh briefing.</p>}
+        {briefing.offline ? <p>T3 was offline at capture. Only eligible local evidence is shown.</p>
+          : briefing.partial && !missing && <p>{incomplete}</p>}
+        {!briefing.groups.length && <p>No new evidence in visible work.</p>}
+        {arrange(briefing.groups).map((group) => {
+          const records = group.sources.map((id) => sources.get(id)!)
+          const now = records.filter(isNew)
+          const shown = isOpen(group.id)
+          const notes = open.includes('notes ' + group.id)
+          const routine = records.filter((r) => isRoutine(r) && r.id !== spot.record)
+          const threads = [...new Map(records.flatMap((r) => (r.url && r.thread ? [[r.thread, r.url]] : [])))]
+          const setups = records.filter(isSetup)
+          const go = (r: BriefingEvidence) => look({ briefing: briefing.id, group: group.id, record: r.id })
+          const cell = (found: ReturnType<typeof compare>[number]['now'], none: string) => found ? (
+            <>
+              <button className="link" onClick={() => go(found.latest)}><span>{inBrief(found.latest)}</span> · {found.latest.id}</button>
+              {found.more > 0 && <small> +{found.more}</small>}
+            </>
+          ) : none
+          return (
+            <section className="objective" key={group.id} id={'group-' + group.id} tabIndex={-1} aria-label={group.objective}>
+              <button className="objectiveHead" aria-expanded={shown} onClick={() => {
+                if (shown && spot.group === group.id) look({ briefing: briefing.id })
+                toggle(group.id)
+              }}>
+                <Icon name="right" size={14} />
+                <span>{group.title ? `${group.title} (${group.objective})` : group.objective} · {group.project}</span>
+              </button>
+              {group.asks.length > 0 && <p><strong>{group.asks.length} awaiting input at capture</strong></p>}
+              {group.isObjective && <p>At capture, {stamp(briefing.at)}: <strong>{verificationLabel(group.verification)}</strong></p>}
+              <p>Checks: {checks(records)}</p>
+              <p>Records: {now.length} new{records.length > now.length && `, ${records.length - now.length} reviewed before`}.</p>
+              <Direction told={directions[group.id]} />
+              <div className="rowLinks">
+                {threads.map(([id, url], i) => (
+                  <a key={id} className="threadOpen" href={url} target="_blank" rel="noopener noreferrer">
+                    {threads.length > 1 ? 'Thread ' + (i + 1) : 'Thread'} in T3
+                  </a>
+                ))}
+                {setups.map((r) => <button key={r.id} className="link" onClick={() => go(r)}>Test setup{setups.length > 1 && ' ' + r.id}</button>)}
+                {group.isObjective && group.verification.state !== 'closed' && assigned[group.id] && (
+                  <button className="link" disabled={sending} aria-label={'Redirect ' + group.objective} onClick={() => redirect({
+                    briefing: briefing.id, group: group.id, issue: group.objective, thread: assigned[group.id], label: [group.title, group.project].filter(Boolean).join(' · '),
+                  })}>Redirect</button>
+                )}
+              </div>
+              {shown && (
+                <div className="objectiveBody">
+                  {group.asks.map((ask) => <p key={ask.thread + '/' + ask.id}>
+                    {ask.text} <a className="threadOpen" href={ask.url} target="_blank" rel="noopener noreferrer">Open request in T3</a>
+                  </p>)}
+                  <table>
+                    <thead><tr><td /><th scope="col">Reviewed before</th><th scope="col">New</th></tr></thead>
+                    <tbody>
+                      {compare(records).map(({ label, before, now }) => (
+                        <tr key={label}>
+                          <th scope="row">{label}</th>
+                          <td data-column="Reviewed before">{cell(before, '–')}</td>
+                          <td data-column="New">{cell(now, label === 'Closure' && !before ? 'No closure receipt in this briefing' : '–')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <small>A dash means none in this briefing.</small>
+                  {records.filter((r) => notes || !routine.includes(r)).map((r) => <EvidenceRecord key={r.id} record={r} current={r.id === spot.record} />)}
+                  {routine.length > 0 && (
+                    <button className="link" aria-expanded={notes} onClick={() => toggle('notes ' + group.id)}>
+                      {notes ? 'Hide' : 'Show'} {plural(routine.length, 'note')}
+                    </button>
+                  )}
+                  {now.length > 0 && (
+                    <button className="link" disabled={busy || !online} onClick={() => review(now)}>
+                      Mark {plural(now.length, 'new record')} of {group.objective} reviewed
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+          )
+        })}
+      </div>
+      {alert}
+      {briefing.groups.length > 0 && <div className="briefingActions">
+        <button className="link" onClick={() => discuss(briefing.id)}>Discuss this briefing</button>
+        {fresh.length > 0 && <button className="link" disabled={busy || !online} onClick={() => review(fresh)}>
+          Mark {plural(fresh.length, 'new record')} reviewed
+        </button>}
+        {fresh.length > 0 && <small>
+          {hidden > 0 && `Includes ${hidden} not shown in closed rows and notes. `}
+          {reviewed > 0 && `Leaves ${reviewed} reviewed earlier. `}Later records are not included.
+        </small>}
+      </div>}
+      {feedback && <ChiefFeedback prompt={feedback} put={put} />}
+    </section>
+  )
+}
+
 // Acting in T3 yourself. Every action here starts from a button press and names one thread.
 
 /** The request on screen: approvals first, matching the headline. */
@@ -1016,6 +2068,9 @@ function SettleChat({ task, act, onDone }: { task: Task; act: Act; onDone?: () =
   )
 }
 
+// Says "already agreed" so that it cannot pass for permission the agent asked for in its last message.
+const COOK = 'Continue the work already agreed in this chat. Stay within its current scope and ask before anything beyond it.'
+
 function Primary({
   task,
   canAct,
@@ -1057,11 +2112,24 @@ function Primary({
       </>
     )
   }
+  const idle = !ask && !['running', 'unknown'].includes(task.status)
   return (
     <>
       {alert}
+      {idle && (
+        <button
+          className="primary"
+          disabled={busy}
+          title={`Sends: “${COOK}”`}
+          onClick={(event) =>
+            event.detail <= 1 && send(task, { type: 'reply', text: COOK, when: 'now' }, 'Sent to the agent.')
+          }
+        >
+          Let agent cook
+        </button>
+      )}
       <button
-        className="primary"
+        className={idle ? 'outline' : 'primary'}
         aria-expanded={ask ? undefined : replying}
         onClick={() => (ask ? open('answer') : reply(!replying))}
       >
@@ -1417,13 +2485,11 @@ function ProjectPicker({ projects, project, choose }: {
 
 function NewChat({
   projects: available,
-  threads,
   first,
   start,
   onClose,
 }: {
   projects: Project[]
-  threads: Snapshot['threads'] // most recently active first
   first?: string
   start: (project: Project, text: string, model?: ModelSelection) => Promise<void>
   onClose: () => void
@@ -1432,8 +2498,8 @@ function NewChat({
   const [text, setText] = useState(drafts.get('new') ?? '')
   const { busy, run, alert } = useRequest()
   // Hold the order while this is open, so a poll cannot move the highlighted project.
-  const [recent] = useState(() => [...new Set(threads.map((t) => t.projectId))])
-  const rank = (p: Project) => (recent.includes(p.id) ? recent.indexOf(p.id) : recent.length)
+  const [order] = useState(() => new Map(available.map((p, i) => [p.id, i])))
+  const rank = (p: Project) => order.get(p.id) ?? order.size
   const projects = available.toSorted((a, b) => rank(a) - rank(b))
   const project = projects.find((p) => p.id === id) ?? projects[0]
   const launch = project?.start?.launch
@@ -1553,6 +2619,10 @@ function Scope({ snap, savePrefs, onClose }: { snap: Snapshot; savePrefs: SavePr
           {page === 'Projects'
             ? 'Priority projects move up your inbox.'
             : 'Priority threads move up your inbox. Switched-off threads stay out of every list.'}
+        </p>
+        <p className="muted">
+          Astra cannot see or continue work in projects and threads that are switched off. Work already assigned there
+          may wait until you switch it on again.
         </p>
         <input
           className="query"
@@ -1779,13 +2849,14 @@ function Autonomy({
 }
 
 const shortcuts = [
+  ['Write to Astra', 'A'],
   ['New chat', 'N'],
   ['Choose a numbered option', '⌘1–9'],
   ['Inbox', 'I'],
   ['Voice mode', 'V'],
   ['Reply or answer', 'R'],
   ['Open in T3', 'T'],
-  ['Focus on current task', 'F'],
+  ['Focus', 'F'],
   ['Search', '⌘ / Ctrl K'],
   ['Search memory', 'M'],
   ['Next or previous open task', 'J / K'],
@@ -2064,6 +3135,21 @@ function Voice({
 
 // App
 
+// The address names the page. Back, reload and returning from T3 use it.
+type Page = 'astra' | 'focus'
+type Spot = { briefing?: string; group?: string; record?: number }
+const tabs: Tab[] = ['Inbox', 'Agents', 'Updates', 'Running', 'Later', 'All', 'Search']
+function address(): { page: Page; panel?: Panel; spot?: Spot } {
+  let parts: string[] = []
+  try {
+    parts = location.hash.slice(1).split('/').map(decodeURIComponent)
+  } catch {} // a damaged address opens Astra
+  const [name, tab, group, record] = parts
+  if (name === 'evidence')
+    return { page: 'astra', spot: { briefing: tab || undefined, group: group || undefined, record: record ? Number(record) : undefined } }
+  if (name === 'inbox') return { page: 'astra', panel: { kind: 'inbox', tab: tabs.find((t) => t === tab) ?? 'Inbox' } }
+  return { page: name === 'focus' ? 'focus' : 'astra' }
+}
 type TaskPanel = 'context' | 'chat' | 'answer' | 'delegate' | 'proposal'
 type Panel =
   | { kind: 'inbox'; tab: Tab }
@@ -2092,8 +3178,12 @@ function Briefing({ task }: { task: Task }) {
 }
 
 function App() {
-  const { snap, notice, savePrefs, act, launch } = useSnapshot()
-  const [panel, setPanel] = useState<Panel>()
+  const { snap, down: inboxDown, notice, savePrefs, act, launch } = useSnapshot()
+  const [spot, setSpot] = useState(address().spot)
+  const { chief, put, down } = useChief(spot?.briefing)
+  const [page, setPage] = useState<Page>(address().page)
+  const [panel, setPanel] = useState<Panel | undefined>(address().panel)
+  const [intent, setIntent] = useState<'answer' | 'write'>()
   const [paused, setPaused] = useState<Task>()
   // `open` marks a pick from the queue. It gives way to the next one once T3 resolves it.
   const [picked, setPicked] = useState<{ id: string; open: boolean; started?: boolean; replying?: boolean }>()
@@ -2110,11 +3200,30 @@ function App() {
     !t.judgment?.agent &&
     (t.pending.length > 0 || prefs?.reviewed?.[t.id] !== t.revision) &&
     !isLater(t)
+  const projectOrder = new Map(snap?.projects.map((p, i) => [p.id, i]))
+  const projectRank = (t: Task) => projectOrder.get(t.projectId) ?? projectOrder.size
   const pinned = (t: Task) => !!prefs && [t.id, t.projectId].some((id) => prefs.priority.includes(id))
-  const analyzing = tasks.filter((t) => t.analysis === 'pending').length
   const failed = tasks.some((t) => t.analysis === 'failed')
   const agents = tasks.filter((t) => t.judgment?.agent && !isLater(t)).length
   const queue = tasks.filter(isOpen)
+  const unread = (t: Task) => t.state === 'uncertain' && !t.settled && !isLater(t) && t.analysis !== 'failed'
+  // Without a judgment, a configured reader has not reached the conversation yet.
+  const reading = tasks.filter((t) => t.analysis === 'pending' || (unread(t) && !t.judgment && !!snap?.model))
+  const standing = standingOf(
+    chief && { ...chief, down: !!down },
+    snap && {
+      down: inboxDown,
+      online: snap.online,
+      open: queue,
+      later: tasks.filter((t) => isLater(t) && !t.settled),
+      agents,
+      reading: reading.length,
+      failed,
+      unclear: tasks.filter((t) => unread(t) && !reading.includes(t) && prefs?.reviewed?.[t.id] !== t.revision).length,
+    },
+  )
+  const dated = chief?.asks?.filter((a) => a.urgent || a.late) ?? []
+  const [interrupt] = dated
   const want = picked ?? { id: prefs?.selected ?? '', open: true }
   const found = tasks.find((t) => t.id === want.id)
   // A chat that just started can take a moment to reach t3nfold. Nothing else takes its place meanwhile.
@@ -2138,6 +3247,28 @@ function App() {
     setPanel((now) =>
       now !== panel ? now : inboxTab && panel?.kind !== 'inbox' ? { kind: 'inbox', tab: inboxTab } : undefined,
     )
+  const here = inboxTab ? '#inbox/' + inboxTab : page === 'focus' ? '#focus'
+    : spot ? '#' + ['evidence', spot.briefing ?? '', spot.group, spot.record].filter((x) => x !== undefined).map(encodeURIComponent).join('/') : ''
+  useEffect(() => {
+    if (location.hash !== here) history.pushState(null, '', here || location.pathname)
+  }, [here])
+  useEffect(() => {
+    const back = () => {
+      const next = address()
+      if (!next.panel) {
+        setPage(next.page)
+        if (next.page === 'astra') setSpot(next.spot)
+      }
+      setPanel(next.panel)
+    }
+    addEventListener('popstate', back)
+    return () => removeEventListener('popstate', back)
+  }, [])
+  const visit = (next: Page, why?: 'answer' | 'write') => {
+    setPanel(undefined)
+    setPage(next)
+    setIntent(why)
+  }
   const live = (t: Task) => tasks.find((x) => x.id === t.id) ?? t
   const step = (dir: number, id: string) => {
     const i = queue.findIndex((t) => t.id === id)
@@ -2145,7 +3276,7 @@ function App() {
     return next?.id === id ? undefined : next
   }
   const select = (t: Task, open = isOpen(t), patch: Partial<Preferences> = {}) => {
-    setPanel(undefined)
+    visit('focus')
     setPaused(undefined)
     setPicked({ id: t.id, open })
     savePrefs({ ...patch, selected: t.id })
@@ -2160,7 +3291,7 @@ function App() {
     [id]: new Date(Date.now() + laterHours * 3600000).toISOString(),
   })
   const setLater = (t: Task) => {
-    if (inboxTab) return savePrefs({ later: laterWith(t.id) })
+    if (inboxTab || page === 'astra') return savePrefs({ later: laterWith(t.id) })
     const next = step(1, t.id)
     setPaused(t)
     setPicked(next && { id: next.id, open: true })
@@ -2192,16 +3323,17 @@ function App() {
     }
     if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest?.('input,textarea,select,.reply'))
       return
-    if (panel && k === 'f') return setPanel(undefined)
+    if (k === 'f') return visit('focus')
     if (panel && panel.kind !== 'inbox') return
     const run: Record<string, (() => void) | undefined> = {
+      a: () => visit('astra', 'write'),
       m: () => setPanel({ kind: 'memory', over: inboxTab }),
       '?': () => setPanel({ kind: 'keys', over: inboxTab }),
       n: snap.canAct ? () => setPanel({ kind: 'new', task: now, over: inboxTab }) : undefined,
       v: () => setPanel({ kind: 'voice', task: now, over: inboxTab }),
       i: () => setPanel({ kind: 'inbox', tab: 'Inbox' }),
-      j: () => move(1),
-      k: () => move(-1),
+      j: page === 'focus' ? () => move(1) : undefined,
+      k: page === 'focus' ? () => move(-1) : undefined,
       c: now && (() => setPanel({ kind: 'chat', task: now, over: inboxTab })),
       r:
         now && snap.canAct
@@ -2228,7 +3360,7 @@ function App() {
   }
   // The Inbox handles its own keys with the previewed task, independently of Focus.
   const globalKey = (e: KeyboardEvent) => {
-    if (panel?.kind !== 'inbox') onKey(e, paused ? undefined : task, task && reply(task.id))
+    if (panel?.kind !== 'inbox') onKey(e, paused || page === 'astra' ? undefined : task, task && reply(task.id))
   }
   const keyRef = useRef(globalKey)
   keyRef.current = globalKey
@@ -2239,6 +3371,22 @@ function App() {
   }, [])
 
   const laterTasks = tasks.filter(isLater)
+  const banner = interrupt && (
+    <div className="interrupt" role="alert">
+      <p>
+        <strong>
+          {interrupt.urgent ? `Astra needs you by ${stamp(interrupt.by!)}.` : `Astra needed you by ${stamp(interrupt.by!)}. Still open.`}
+        </strong>{' '}
+        {interrupt.text}{dated.length > 1 && ` ${dated.length - 1} more with a deadline.`}
+      </p>
+      <button
+        className="primary"
+        onClick={() => visit('astra', 'answer')}
+      >
+        Answer
+      </button>
+    </div>
+  )
   const row = (name: string, next: Panel) => (
     <button className="item" onClick={() => setPanel(next.kind === 'inbox' ? next : { ...next, over: inboxTab })}>
       {name}
@@ -2247,6 +3395,38 @@ function App() {
   )
   const workspace = (over?: Tab, preview?: Task) => (
     <nav aria-label="Workspace">
+      <button
+        className="chiefNav"
+        aria-label="Astra"
+        title="Astra (A)"
+        aria-current={!over && page === 'astra' ? 'page' : undefined}
+        onClick={() => visit('astra')}
+      >
+        <Icon name="chat" />
+        <span>Astra</span>
+      </button>
+      <button
+        className="chiefNav"
+        aria-label="Focus"
+        title="Focus (F)"
+        aria-current={!over && page === 'focus' ? 'page' : undefined}
+        onClick={() => visit('focus')}
+      >
+        <Icon name="focus" />
+        <span>Focus</span>
+      </button>
+      {!over && (
+        <button
+          className="inbox"
+          aria-label="Inbox"
+          title="Inbox (I)"
+          disabled={!snap}
+          onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}
+        >
+          <Icon name="inbox" size={19} />
+          <span>Inbox</span>
+        </button>
+      )}
       {(!snap || snap.canAct) && (
         <button
           className="primary newChat"
@@ -2269,16 +3449,6 @@ function App() {
         <Icon name="wave" size={20} />
         <span>Voice</span>
       </button>
-      {!over && (
-        <button
-          className="inbox"
-          disabled={!snap}
-          onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}
-        >
-          <Icon name="inbox" size={19} />
-          Inbox
-        </button>
-      )}
       <button
         className="autonomyNav"
         aria-label={'Autonomy' + (snap ? ': ' + modeLabel(snap, snap.prefs.supervision.mode) : '')}
@@ -2303,8 +3473,18 @@ function App() {
       </button>
     </nav>
   )
+  const [answering, setAnswering] = useState('') // the thread being replied to from Astra
+  const request = (t: Task) => (
+    <TaskControls
+      {...shared(t)}
+      open={(kind) => setPanel({ kind, task: t, over: inboxTab })}
+      replying={answering === t.id}
+      reply={(open) => setAnswering(open ? t.id : '')}
+      bringBack={() => bringBack(t)}
+    />
+  )
   return (
-    <>
+    <Banner value={banner}>
       <header>
         <div className="wordmark">
           <svg width="35" height="35" aria-hidden="true" viewBox="0 0 42 42" fill="currentColor">
@@ -2318,6 +3498,13 @@ function App() {
         </div>
         {workspace()}
       </header>
+      {!panel && banner}
+      {page === 'astra' ? (
+        !inboxTab && (
+          <ChiefPage chief={chief} put={put} down={down} standing={standing} request={request} covered={!!panel}
+            intent={intent} handled={() => setIntent(undefined)} spot={spot} look={setSpot} />
+        )
+      ) : (
       <main aria-label="Focus mode">
         {!snap ? (
           <Message head={notice ? 't3nfold is unavailable.' : 'Catching up…'} />
@@ -2344,25 +3531,14 @@ function App() {
             <p>It opens here as soon as T3 lists it.</p>
           </Message>
         ) : !task ? (
-          <Message
-            head={
-              failed
-                ? 'Some work still needs review.'
-                : analyzing
-                  ? 'Catching up on your work…'
-                  : 'Your inbox is clear.'
-            }
-          >
-            <p>
-              {failed
-                ? 'The AI could not read every project. See Updates for affected threads.'
-                : analyzing
-                  ? 'Checking what changed and what still needs you.'
-                  : laterTasks.length
-                    ? 'Your remaining tasks are in Later.'
-                    : 't3nfold will show the next decision here.'}
-            </p>
+          <Message head={standing.heading + '.'}>
+            {[...standing.outages, ...standing.notes].map((line) => <p key={line}>{line}</p>)}
             <div className="actions">
+              {standing.state === 'needs' && (
+                <button className="primary" onClick={() => visit('astra', 'answer')}>
+                  Open Astra
+                </button>
+              )}
               {!!agents && (
                 <button className="primary" onClick={() => setPanel({ kind: 'inbox', tab: 'Agents' })}>
                   Agent work ({agents})
@@ -2373,6 +3549,9 @@ function App() {
                 onClick={() => setPanel({ kind: 'inbox', tab: laterTasks.length ? 'Later' : 'All' })}
               >
                 {laterTasks.length ? 'View later tasks' : 'View all tasks'}
+              </button>
+              <button className="quiet" onClick={() => visit('astra', 'write')}>
+                Give Astra an objective
               </button>
             </div>
           </Message>
@@ -2424,13 +3603,17 @@ function App() {
           </section>
         )}
       </main>
+      )}
       {!inboxTab && <div className="syncNote" role="status">{notice}</div>}
       {snap && inboxTab && (
         <Inbox
           tab={inboxTab}
           setTab={(tab) => setPanel({ kind: 'inbox', tab })}
           tasks={tasks.toSorted(
-            (a, b) => Number(pinned(b)) - Number(pinned(a)) || b.updated.localeCompare(a.updated),
+            (a, b) =>
+              projectRank(a) - projectRank(b) ||
+              Number(pinned(b)) - Number(pinned(a)) ||
+              b.updated.localeCompare(a.updated),
           )}
           isOpen={isOpen}
           isLater={isLater}
@@ -2466,6 +3649,9 @@ function App() {
             )
           }}
           notice={notice}
+          standing={standing}
+          workers={chief?.workers ?? {}}
+          astra={() => visit('astra')}
           onClose={() => setPanel(undefined)}
         />
       )}
@@ -2494,13 +3680,13 @@ function App() {
       {snap && panel?.kind === 'new' && (
         <NewChat
           projects={snap.projects.filter((p) => p.start && !snap.prefs.excludedProjects.includes(p.id))}
-          threads={snap.threads}
-          first={panel.task?.projectId ?? task?.projectId ?? snap.threads[0]?.projectId}
+          first={panel.task?.projectId ?? task?.projectId}
           start={async (project, text, model) => {
             const id = await launch(project, text, model)
             drafts.delete('new')
             setPanel((current) => current === panel ? undefined : current)
             setPaused(undefined)
+            setPage('focus')
             setPicked({ id, open: false, started: true })
             savePrefs({ selected: id })
           }}
@@ -2532,6 +3718,7 @@ function App() {
             {row('Projects, threads and priority', { kind: 'scope' })}
             {row('Search memory', { kind: 'memory' })}
             {row('Autonomy', { kind: 'autonomy' })}
+            {row('Voice mode', { kind: 'voice' })}
             {row('Running tasks', { kind: 'inbox', tab: 'Running' })}
             {row('Keyboard shortcuts', { kind: 'keys' })}
           </div>
@@ -2553,7 +3740,7 @@ function App() {
           ))}
         </Dialog>
       )}
-    </>
+    </Banner>
   )
 }
 

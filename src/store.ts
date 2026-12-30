@@ -49,7 +49,9 @@ export class Store {
   db: DatabaseSync
   constructor(path: string) {
     this.db = new DatabaseSync(path)
-    this.db.exec(`PRAGMA secure_delete=ON;
+    // A second local connection may briefly own the writer lock during a capture or restart.
+    this.db.exec(`PRAGMA busy_timeout=5000;
+ PRAGMA secure_delete=ON;
  CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS decisions(k TEXT PRIMARY KEY, id TEXT, entry TEXT);
  CREATE TABLE IF NOT EXISTS memory_actions(id TEXT PRIMARY KEY, entry TEXT NOT NULL);
@@ -61,6 +63,12 @@ export class Store {
   }
   set(key: string, value: unknown) {
     this.db.prepare('insert or replace into kv values(?,?)').run(key, JSON.stringify(value))
+  }
+  /** Who a T3 "user" message really came from, when it was not typed by the owner. */
+  sender(message: string) {
+    if (this.get('agent/' + message, '')) return 'Agent evidence'
+    const mark = this.get<boolean | string>('automatic/' + message, false)
+    return mark && (mark === 'spoken' ? 'Spoken message' : 'Supervisor instruction')
   }
   prefs() {
     return { ...structuredClone(defaults), ...this.get<Partial<Preferences>>('prefs', {}) }

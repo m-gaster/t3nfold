@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { Fleet } from './fleet.js'
+import { Chief, type About } from './chief.js'
+import { listen } from './chief-protocol.js'
+import { talkToAstra } from './chief-voice.js'
+import { join, delimiter } from 'node:path'
 import { MemorySearch } from './memory.js'
 import { Store } from './store.js'
 import { check, Observer } from './sync.js'
@@ -14,17 +18,28 @@ process.umask(0o077)
 const home = process.env.RELAY_HOME || join(homedir(), '.relay')
 mkdirSync(home, { recursive: true, mode: 0o700 })
 const store = new Store(join(home, 'relay.sqlite'))
-const source = new T3(home)
+const roots = process.env.T3NFOLD_ROOTS?.split(delimiter) ?? [process.cwd()]
+const source = new T3(home, process.env.T3NFOLD_ROOTS ? roots : undefined)
+const chief = new Chief(store, new Fleet(source, store, roots), home, process.cwd())
+await listen(chief.socket, (r) => chief.tool(r))
+let voice: ReturnType<typeof talkToAstra> | undefined
 const observer = new Observer(store, source)
 const memory = new MemorySearch(store, source, observer.tasks)
 const port = Number(process.env.RELAY_PORT || 4189)
 const host = '127.0.0.1:' + port
+const chosen = (about: any): About | undefined => {
+  if (about === undefined) return
+  const { project, issue, briefing, thread } = about ?? {}
+  if (![project, issue, briefing, thread ?? ''].every((x) => typeof x === 'string')) throw new Rejected('Choose Redirect again.')
+  return { project, issue, briefing, thread: thread ?? undefined }
+}
 const session = randomUUID()
 const cookie = 'relay_' + port + '=' + session
 const assets = new Map([
   ['/', ['build/page/index.html', 'text/html']],
   ['/app.js', ['build/page/app.js', 'text/javascript']],
   ['/index.css', ['build/page/index.css', 'text/css']],
+  ['/microphone.js', ['build/page/microphone.js', 'text/javascript']],
   ['/lake.png', ['build/page/lake.png', 'image/png']],
 ])
 createServer(async (req, res) => {
@@ -39,6 +54,11 @@ createServer(async (req, res) => {
     res.writeHead(status, { 'content-type': 'application/json' })
     res.end(JSON.stringify(data))
   }
+  // The page learns the age of both checks here, because /api/state sends nothing when nothing changed.
+  const page = (view: ReturnType<Chief['view']>) => {
+    const asked = new URL(req.url!, origin).searchParams.get('briefing') || undefined
+    end(200, { ...view, now: new Date().toISOString(), inbox: observer.index.lastSync, asked, opened: asked && chief.opened(asked) })
+  }
   const origin = 'http://' + host
   if (
     req.headers.host !== host ||
@@ -52,6 +72,7 @@ createServer(async (req, res) => {
     if (path === '/') res.setHeader('Set-Cookie', cookie + '; HttpOnly; SameSite=Strict; Path=/api')
     if (path.startsWith('/api/') && !req.headers.cookie?.split('; ').includes(cookie)) return end(401, null)
     if (req.method === 'GET') {
+      if (path === '/api/chief') return page(chief.view())
       const asset = assets.get(path)
       if (asset) {
         res.setHeader('content-type', asset[1])
@@ -61,17 +82,19 @@ createServer(async (req, res) => {
       if (path === '/api/state') {
         if (url.searchParams.get('since') === observer.version) return end(200, null)
         res.setHeader('X-Relay-Version', observer.version)
-        return end(200, observer.snapshot())
+        return end(200, observer.snapshot(chief.cancelledRuns()))
       }
       if (path === '/api/models') return end(200, await source.models())
-      if (path === '/api/memory')
-        return end(200, await memory.search(url.searchParams.get('q') ?? ''))
+      if (path === '/api/memory') return end(200, await memory.search(url.searchParams.get('q') ?? ''))
       if (path === '/api/memory/context')
-        return end(200, await memory.context({
-          thread: url.searchParams.get('thread') ?? '',
-          ref: url.searchParams.get('ref') ?? undefined,
-          at: url.searchParams.get('at') ?? undefined,
-        }))
+        return end(
+          200,
+          await memory.context({
+            thread: url.searchParams.get('thread') ?? '',
+            ref: url.searchParams.get('ref') ?? undefined,
+            at: url.searchParams.get('at') ?? undefined,
+          }),
+        )
       const id = url.searchParams.get('id')
       if (path === '/api/chat' && id && observer.tasks.has(id)) {
         await observer.expand(id).catch(() => {})
@@ -87,10 +110,59 @@ createServer(async (req, res) => {
         if (body.length > 1000000) return end(413, null)
       }
       const data = JSON.parse(body)
+      // A sender that says what it is gets exactly one route. Anything else with this tag stops here, before any effect.
+      const tagged = 'from' in Object(data)
+      if (tagged && (path !== '/api/chief' || data.from !== 'agent' || Object.keys(data).sort().join() !== 'command,from,text' ||
+        typeof data.text !== 'string' || typeof data.command !== 'string'))
+        return end(400, { error: 'With "from", send only {"from":"agent","text","command"} to /api/chief. Nothing was done.' })
+      if (path === '/api/chief') {
+        try {
+          if (tagged) return page(await chief.agent(data.text, data.command))
+          if (typeof data.briefing === 'string') return page(await chief.requestBriefing(data.briefing))
+          if (typeof data.reviewBriefing === 'string')
+            return page(await chief.reviewBriefing(data.reviewBriefing, data.sources))
+          if (typeof data.feedback === 'string') return page(await chief.feedback(data.feedback, data.command))
+          if (typeof data.summary === 'string') await chief.editSummary(data.summary)
+          else
+            return page(
+              await chief.owner(
+                data.text,
+                data.command,
+                typeof data.ask === 'string' ? { ask: data.ask, approve: data.approve === true } : undefined,
+                undefined,
+                chosen(data.about),
+              ),
+            )
+          return page(chief.view())
+        } catch (e) {
+          return end(e instanceof Rejected ? 409 : 502, { error: (e as Error).message })
+        }
+      }
+      if (path === '/api/chief/voice') {
+        if (data.session !== undefined) {
+          if (!voice || data.session !== voice.id) return end(404, null)
+          if (Number.isInteger(data.played)) voice.played(data.played)
+          else if (!Number.isInteger(data.seq) || typeof data.pcm !== 'string' || !voice.audio(data.seq, Buffer.from(data.pcm, 'base64')))
+            return end(400, null)
+          return end(200, null)
+        }
+        voice?.stop() // one microphone at a time
+        // The conversation lasts exactly as long as this response, so closing the page ends it too.
+        res.writeHead(200, { 'content-type': 'application/x-ndjson' })
+        const started = (voice = talkToAstra(chief, (event) => res.write(JSON.stringify(event) + '\n'), () => res.end()))
+        res.on('close', started.stop)
+        return
+      }
       if (path === '/api/prefs') {
+        const policy = () => {
+          const { supervision, rules, excludedProjects, excludedThreads } = store.prefs()
+          return JSON.stringify([supervision, rules.always, excludedProjects, excludedThreads])
+        }
+        const before = policy()
         observer.configure(data)
+        if (policy() !== before) chief.policy()
         if (data.excludedProjects || data.excludedThreads) void observer.sync()
-        return end(200, observer.snapshot())
+        return end(200, observer.snapshot(chief.cancelledRuns()))
       }
       if (path === '/api/act' || path === '/api/new') {
         const task = observer.tasks.get(data.id)
@@ -102,7 +174,7 @@ createServer(async (req, res) => {
         } catch (e) {
           return end(e instanceof Rejected ? 409 : 502, { error: (e as Error).message })
         }
-        return end(200, observer.snapshot())
+        return end(200, observer.snapshot(chief.cancelledRuns()))
       }
       if (path === '/api/voice') {
         if (typeof data.sdp !== 'string') return end(400, null)
@@ -145,7 +217,12 @@ createServer(async (req, res) => {
   }
 }).listen(port, '127.0.0.1', () => {
   console.log('t3nfold · http://' + host)
-  source.changed = () => void observer.sync()
+  source.changed = () => {
+    void observer.sync()
+    void chief.tick()
+  }
+  void chief.tick()
+  setInterval(() => void chief.tick(), 15000)
   void observer.sync()
   setInterval(() => void observer.sync(), 30000)
 })

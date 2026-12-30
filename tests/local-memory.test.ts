@@ -33,6 +33,14 @@ function setup() {
 }
 const texts = (hits: MemoryHit[]) => hits.map((h) => h.text)
 
+test('labels agent evidence as neither yours nor the supervisor\'s', () => {
+  const { store, task } = setup()
+  store.set('automatic/m1', true)
+  store.set('agent/m1', 'Export report')
+  const hits = localMemory(store, 'export', [task('env:a', [user('m1', 'Export report', 1)])])
+  assert.deepEqual(hits.map((h) => h.kind), ['Agent evidence'])
+})
+
 test('searches every saved kind and tells supervisor instructions from yours', () => {
   const { store, task, action } = setup()
   store.set('automatic/m2', true)

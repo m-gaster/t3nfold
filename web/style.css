@@ -209,7 +209,6 @@ form.act{display:grid;gap:14px;padding:0;background:none;border:0}
 .projectPicker input,.field select{font:inherit;font-weight:400;color:inherit;width:100%;min-height:44px;padding:9px 12px;background:#fff;border:1px solid #32463940;border-radius:12px}
 nav .newChat{min-height:40px;padding:0 18px 0 14px;gap:7px}
 @media(max-width:620px){nav .newChat{width:40px;padding:0}.newChat span{display:none}}
-@media(max-width:360px){.inbox svg{display:none}}
 .choice{display:flex;gap:11px;align-items:flex-start;padding:8px 0;line-height:1.4;cursor:pointer}
 .choice input{margin:3px 0 0;accent-color:var(--green)}
 .choice small{display:block;color:var(--sub);font-size:.88rem}
@@ -319,5 +318,147 @@ main:has(.focus){padding-bottom:20svh}
 .reply .note{margin:0}
 .replyFoot{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .replyFoot small{color:var(--sub);font-size:.84rem}
-.replyFoot .primary{width:40px;min-height:40px;padding:0}
+.replyFoot .primary{flex:none;width:40px;min-height:40px;padding:0}
 .actions .primary[aria-expanded=true]{color:var(--green);background:transparent;box-shadow:inset 0 0 0 1px var(--green)}
+
+/* Astra. Your messages, its replies and machine updates each look different. */
+.chiefNav{min-height:40px}
+.chiefNav:hover{text-decoration:underline;text-underline-offset:4px}
+.chief .messages{overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#d6dbd2 transparent}
+.chief .messages:focus-visible{outline:2px solid #6b8a78;outline-offset:3px}
+.chiefStatus{display:flex;align-items:center;gap:8px}
+.chiefTalk{display:flex;align-items:center;gap:14px;padding:6px 0;font-size:.88rem;color:var(--sub)}
+.chiefTalk .link{display:flex;align-items:center;gap:6px;flex:none}.chiefTalk span{max-height:4.2em;overflow:auto;line-height:1.4;overflow-wrap:anywhere}
+.chiefStatus:before{content:'';width:8px;height:8px;border-radius:50%;background:#a9b2a6}
+.chiefStatus.working:before{background:#3f7d5c;animation:breathe 1.4s ease-in-out infinite alternate}
+@keyframes breathe{to{opacity:.3}}
+.chiefSummary .link{min-height:32px}
+.chiefSummary>p{margin:4px 0;color:var(--sub);font-size:.95rem;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.chiefSummary .act{margin:6px 0;gap:10px}
+.chiefSummary .note{max-height:16dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.chiefSummary .act :is(.primary,.quiet){min-height:40px;padding:0 18px}
+.briefingActions{display:flex;flex-wrap:wrap;gap:4px 20px}
+.briefingActions button{min-height:32px}
+.chiefBriefing>details>summary{cursor:pointer;font-size:.9rem;color:var(--sub)}
+.chiefBriefing .act{margin:10px 0;gap:8px;font-size:.9rem}.chiefBriefing .act p{margin:0;color:var(--sub)}
+.briefingSources{font-size:.9rem;color:var(--sub);overflow-wrap:anywhere}
+.briefingSources p{margin:6px 0}
+.briefingSources .sourceText{white-space:pre-wrap;color:var(--ink)}
+.chiefDecisions{white-space:pre-wrap;overflow-wrap:anywhere}
+.chiefDecisions h3{margin:16px 0 4px;font-size:1rem}
+.chief-ask .act{margin:8px 0;gap:10px}
+.chief-ask .act>div{display:flex;flex-wrap:wrap;gap:10px}
+.chief-ask details{white-space:pre-wrap;overflow-wrap:anywhere}
+.interrupt{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:18px;margin:8px auto;padding:10px 18px;width:min(860px,calc(100vw - 28px));border-radius:13px;background:#f6eedb}
+.interrupt p{margin:0;color:var(--ink);overflow-wrap:anywhere;max-height:30dvh;overflow:auto}
+.interrupt button{flex:none}
+.chief article{margin-bottom:22px}
+.chief article p{color:var(--ink)}
+.chief article p strong{font-size:inherit}
+.chief article code{padding:1px 5px;border-radius:5px;background:#eef1e8;font:.88em/1.5 ui-monospace,Menlo,monospace;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.chief article .codeBlock{display:block;margin:6px 0;padding:10px 13px;border-radius:10px}
+.chief article .filePath{margin-left:6px;user-select:all}
+.chief article p a{color:var(--green);text-underline-offset:3px}
+.chief article .bareUrl{display:inline-block;max-width:calc(100% - 1ch);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+.chief article .fileName{display:inline;font:inherit;color:var(--green);text-align:left;overflow-wrap:anywhere;text-decoration:underline dotted;text-underline-offset:4px}
+.chief article time{margin-left:5px;color:var(--sub);font-size:.84rem}
+.chief .chief-user{width:fit-content;max-width:86%;margin-left:auto;padding:11px 16px;border-radius:17px 17px 5px 17px;background:#e8f0e5}
+.chief .chief-ask{padding:12px 16px 6px;border-radius:13px;background:#f6eedb}
+.chief .chief-system{padding:2px 0 2px 14px;border-left:2px solid #cdd5c9;font-size:.92rem}
+.chief .chief-system :is(strong,p,summary){font-size:inherit;color:var(--sub)}
+.chief .chief-system details{border:0;padding:5px 0;overflow-wrap:anywhere}
+.chiefEmpty{padding:12dvh 10px;text-align:center}
+.chiefEmpty h3{margin:0 0 10px;font:400 1.7rem/1.2 var(--serif);letter-spacing:-.035em}
+.chiefEmpty p{color:var(--sub);line-height:1.55;text-wrap:balance}
+.chief .reply{width:100%;margin:10px 0 0;box-shadow:none}
+@media(max-width:760px){.chiefNav span{display:none}.chiefNav{min-width:28px}}
+@media(max-width:760px){.inbox span{display:none}.inbox{min-width:28px}}
+@media(max-width:430px){.voiceNav,.autonomyNav{display:none}}
+[aria-current=page]{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:7px}[aria-current=page] svg{color:var(--green);stroke-width:2.3}@media(max-width:760px){[aria-current=page]{box-shadow:0 2px var(--green)}}
+
+.routine{margin:0 0 22px;padding:6px 0 6px 14px;border:0;border-left:2px solid #cdd5c9;color:var(--sub);font-size:.92rem}.routine summary{min-height:28px;line-height:1.5}
+.routine ul{margin:4px 0 14px;padding-left:18px}.routine li{margin:4px 0;overflow-wrap:anywhere}.routine li p{margin:0;font-size:inherit}
+
+.subject{margin-left:8px;font-size:.84rem;color:var(--green)}.chief .claim{margin:8px 0;font-size:.92rem}.chief .claim p{margin:2px 0;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* What waits for the owner */
+.standing{padding:12px 0;line-height:1.5}.standing>strong{font:400 1.35rem/1.25 var(--serif);letter-spacing:-.02em}
+.standing>p,.covers{margin:4px 0;color:var(--sub);font-size:.92rem;line-height:1.5;overflow-wrap:anywhere}
+.standingTask .actions,.standingTask .also{justify-content:flex-start;margin-top:12px}
+.astraRow small{margin-top:3px}
+dialog .interrupt{width:auto;margin:0 0 8px}
+
+/* The Astra page fills the window, and each part scrolls by itself. */
+body:has(.astra){overflow:hidden}body:has(.astra) .landscape{opacity:.16}
+#root:has(>.astra){display:flex;flex-direction:column;height:100dvh}#root>.interrupt{flex:none}
+#root:has(>.astra)>header{flex:none;height:64px}
+main.astra{flex:1;min-height:0;width:min(780px,100%);margin:0 auto;padding:0 22px 14px;text-align:left;place-items:stretch;gap:0 32px;
+ grid:'bar' auto 'card' minmax(0,auto) 'log' minmax(160px,1fr) 'writer' auto / minmax(0,1fr)}
+.astraBar{grid-area:bar;display:flex;align-items:center;gap:4px 24px;border-bottom:1px solid var(--line);min-height:44px}.astraBar .chiefStatus{flex:none}
+.astraCard{grid-area:card;min-height:0;max-height:56dvh;overflow:auto;overscroll-behavior:contain;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.astraSide{grid-area:side;display:flex;flex-direction:column;min-height:0}
+.astra .messages{grid-area:log;min-height:0}.astra .writer{grid-area:writer;position:relative}
+.sideHead{display:flex;align-items:center;gap:20px;flex:none;border-bottom:1px solid var(--line)}.sideHead .icon{margin-left:auto}
+.sideHead .link{min-height:40px;color:var(--sub);text-decoration:none}.astra .link.current{color:var(--ink);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:6px}
+.sideBody{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:10px 4px 10px 0}
+.cardLinks{display:flex;flex-wrap:wrap;gap:0 20px}.cardLinks>*{min-height:34px}
+.cause{border:0;padding:4px 0;color:var(--sub)}.cause p{white-space:pre-wrap;overflow-wrap:anywhere}
+.latest{min-height:40px;margin-left:auto;padding:0 8px;color:var(--green)}
+.views{display:none;grid-area:views}
+@media(min-width:900px){
+ main.astra[data-side]{width:min(1360px,100%);grid:'bar bar' auto 'card side' minmax(0,auto) 'log side' minmax(160px,1fr) 'writer side' auto / minmax(0,1fr) minmax(0,1fr)}
+ .astraSide{border-left:1px solid var(--line);padding-left:24px}
+}
+@media(max-width:899px){
+ main.astra[data-side]{grid:'bar' auto 'card' auto 'side' minmax(0,1fr) 'log' minmax(160px,1fr) 'writer' auto / minmax(0,1fr)}
+ .astraSide{border-bottom:1px solid var(--line)}
+}
+@media(max-width:899px) and (min-height:750px){
+ /* The card gives way to an open panel. */
+ .astra[data-side] .astraCard :is(.standing>:not(strong),.covers,.cause,.cardLinks>:not(:first-child)){display:none}
+ .astra[data-side] .standing{padding:8px 0 0}
+}
+@media(max-width:620px){main.astra{padding:0 18px 12px}.astraBar{flex-wrap:wrap;padding:4px 0}}
+/* Short windows: a small phone, one on its side, or one with its keyboard open. */
+@media(max-height:749px){
+ .interrupt{padding:2px 4px 2px 14px;gap:10px;margin:0 auto}.interrupt p{flex:1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:.9rem;line-height:1.25}.interrupt .primary{min-height:40px;padding:0 16px}
+ #root:has(>.astra)>header{height:52px}
+ .chief .reply{grid-template-columns:1fr auto;align-items:center;margin-top:6px;padding:5px 5px 5px 16px}.chief .reply textarea{min-height:1.5em;max-height:4.5em}.chief .replyFoot small{display:none}
+ .astra .writer{padding:0;border:0}
+}
+@media(max-width:899px) and (max-height:749px){
+ main.astra,main.astra[data-side]{padding-bottom:6px;grid:'bar' auto 'views' auto 'view' minmax(0,1fr) 'writer' auto / minmax(0,1fr)}
+ .views{display:flex;gap:4px;min-height:44px}.views button{flex:1;border-bottom:2px solid transparent;color:var(--sub)}.views .current{color:var(--ink);border-color:var(--green)}
+ .astraCard,.astraSide,.astra .messages{grid-area:view;max-height:none;border:0}
+ .astra:not([data-view=status]) .astraCard,.astra:not([data-view=side]) .astraSide,.astra:not([data-view=talk]) :is(.messages,.latest){display:none}
+}
+@media(max-height:599px){
+ #root:has(>.astra)>header{height:44px}#root:has(>.astra) .wordmark{visibility:hidden}
+ .astraBar{min-height:0;padding:0}.astraBar .chiefStatus{position:absolute;top:0;left:18px;height:44px;max-width:calc(100vw - 260px);overflow:hidden;white-space:nowrap}
+ .chiefTalk{padding:2px 0}.chiefTalk span{max-height:2.8em}
+}
+
+/* Evidence: a row for each objective, with what was reviewed before beside what is new. */
+.objective{padding:12px 0;border-top:1px solid var(--line);scroll-margin:8px}.objective:focus,.record:focus{outline:none}
+.objectiveHead{justify-content:flex-start;align-items:baseline;gap:8px;min-height:32px;text-align:left;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.objectiveHead[aria-expanded=true] svg{transform:rotate(90deg)}
+.briefingSources .objective>p{margin:2px 0}.objective strong{color:var(--ink)}
+.rowLinks{display:flex;flex-wrap:wrap;gap:0 18px}.rowLinks>*{min-height:32px}
+.direction{margin:6px 0;padding:8px 12px;border-radius:10px;background:#eef3ea}.briefingSources .direction p{margin:0}.direction p span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}
+/* What the message is about. In a short window it sits beside the text, or on a phone beside Latest. */
+.about{display:flex;align-items:center;gap:6px;min-width:0;font-weight:600}.about>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.about .icon{flex:none;margin-left:auto}.aboutRest{font-weight:400;color:var(--sub)}.aboutRest:before{content:' · '}
+@media(max-height:749px) and (min-width:621px){.chief .reply:has(.about){grid-template-columns:fit-content(40%) minmax(0,1fr) auto}}
+@media(max-height:749px) and (max-width:620px){
+ .chief .reply:has(.about){grid-template-columns:minmax(0,1fr) auto auto;gap:0 8px}.reply:has(.about) .replyFoot{display:contents}
+ .about{grid-area:1/1}.about .icon{min-height:28px;height:28px;margin-left:0}.reply:has(.about) .latest{grid-area:1/2/2/4;min-height:28px}
+ .reply:has(.about) textarea{grid-area:2/1/3/3}.reply:has(.about) .primary{grid-area:2/3}
+}
+.objectiveBody{margin-top:8px;padding-left:14px;border-left:2px solid var(--line)}
+.objectiveBody table{width:100%;border-collapse:collapse;table-layout:fixed}.objectiveBody :is(th,td){padding:6px 8px 6px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-weight:500;overflow-wrap:anywhere}
+.objectiveBody td .link{display:inline;min-height:28px;font-size:inherit;text-align:left}.objectiveBody td .link span{display:-webkit-inline-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;vertical-align:bottom}
+.astra .record{margin:0;padding:12px 0;border-bottom:1px solid var(--line)}.record small{display:block;margin-top:2px}.record.current{padding-left:10px;border-left:3px solid var(--green)}.record details{border:0;padding:4px 0}
+.objectiveBody>.link{display:block;min-height:36px}
+@media(max-width:620px){
+ .objectiveBody thead{display:none}.objectiveBody :is(tr,th,td){display:block;border:0;padding:1px 0}.objectiveBody tr{padding:7px 0;border-bottom:1px solid var(--line)}
+ .objectiveBody td:before{content:attr(data-column) ': ';color:var(--sub)}
+}

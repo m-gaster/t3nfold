@@ -6,7 +6,7 @@
     "jsx": "react-jsx",
     "outDir": "build",
     "skipLibCheck": true,
-    "lib": ["ES2023", "DOM", "DOM.Iterable"]
+    "lib": ["ES2024", "DOM", "DOM.Iterable"]
   },
   "include": ["src", "tests", "web"]
 }

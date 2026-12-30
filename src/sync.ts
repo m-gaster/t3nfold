@@ -1,7 +1,7 @@
 import { MemorySearch } from './memory.js'
 import type { HistorySearch } from './memory-types.js'
 import { actionRecord } from './local-memory.js'
-import { decide, modeFor, requestKey, supervisor } from './supervisor.js'
+import { decide, modeFor, requestKey } from './supervisor.js'
 import type { Provider } from './model.js'
 import { randomUUID } from 'node:crypto'
 import { analyze } from './intelligence.js'
@@ -60,13 +60,13 @@ export class Observer {
   constructor(
     public store: Store,
     public source: Source,
-    private lead: Provider | undefined = supervisor,
+    private lead: Provider | undefined = undefined,
     private analyst: Provider | undefined = provider,
   ) {
     this.index = store.get('index', { projects: [], threads: [], lastSync: '' })
     for (const task of store.tasks()) if (observes(store.prefs(), task)) this.tasks.set(task.id, task)
   }
-  snapshot(): Snapshot {
+  snapshot(cancelled?: ReadonlyMap<string, string>): Snapshot {
     const prefs = this.store.prefs()
     const tasks = [...this.tasks.values()].sort(
       (a, b) =>
@@ -77,6 +77,12 @@ export class Observer {
     )
     const history = this.store.history()
     const visible = tasks.map((t) => {
+      if (this.store.get('managed/' + t.id, false) && !t.pending.length) {
+        const stopped = t.status === 'stopped' && t.runId && cancelled?.get(t.id) === t.runId
+        if (t.status === 'idle' || stopped)
+          return { ...t, state: 'update' as const, judgment: undefined, analysis: undefined,
+            brief: stopped ? 'The cancelled run has stopped.' : t.brief }
+      }
       if (
         this.analyst &&
         (t.analysis || (!t.judgment && !t.settled && t.status !== 'running')) &&
@@ -111,7 +117,7 @@ export class Observer {
       online: this.online,
       tasks: visible,
       model: this.analyst?.name ?? '',
-      supervisor: this.lead?.name ?? '',
+      supervisor: this.lead?.name ?? (this.store.get('chief/session', '') ? 'Astra in T3' : ''),
       history,
     }
   }
@@ -302,6 +308,8 @@ export class Observer {
         t.status === 'idle' &&
         !t.pending.length &&
         !this.active.has(t.id) &&
+        t.id !== this.store.get('chief/session', '') &&
+        !this.store.get('managed/' + t.id, false) && // Astra settles its workers when it closes their issue.
         !(Date.parse(prefs.later[t.id]) > Date.now()) &&
         !this.store.decision(settledKey(t)) &&
         (prefs.reviewed?.[t.id] === t.revision ||
@@ -430,7 +438,9 @@ export class Observer {
     const prefs = this.store.prefs()
     if (!observes(prefs, thread)) return
     const previous = this.tasks.get(thread.id)
-    const insight = analyze(thread, prefs.rules, previous?.memory)
+    // An agent's words must not become the owner's goal, decision or constraint.
+    const messages = thread.messages.filter((m) => this.store.sender(m.id) !== 'Agent evidence')
+    const insight = analyze({ ...thread, messages }, prefs.rules, previous?.memory)
     if (this.analyst && !thread.pending.length && !thread.settled && thread.status !== 'running') {
       Object.assign(insight, {
         state: 'uncertain',
@@ -442,7 +452,7 @@ export class Observer {
       })
     }
     if (this.analyst && previous?.judgment) insight.memory.current = previous.memory.current
-    const { messages, ...metadata } = thread
+    const { messages: _, ...metadata } = thread
     const same = this.analyst
       ? previous?.pending[0]?.id === thread.pending[0]?.id
       : previous?.state === insight.state &&
@@ -473,8 +483,10 @@ export class Observer {
       for (const id of this.tasks.keys())
         if (!current.has(id)) {
           this.version = randomUUID()
+          const beforeProject=this.tasks.get(id)?.projectId
           this.tasks.delete(id)
-          this.store.forget(id)
+          // A scoped session can omit whole projects. Keep their history for the next session.
+          if (!process.env.T3NFOLD_ROOTS || projects.some(p=>p.id===beforeProject)) this.store.forget(id)
         }
       const before = this.index
       this.index = {

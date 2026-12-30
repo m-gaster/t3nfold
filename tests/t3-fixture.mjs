@@ -4,6 +4,29 @@ import { createServer } from 'node:http'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+// Node's client sends one masked text frame per command. A TCP read can contain part of it, or several.
+export function receiveCommands(socket, handle, head = Buffer.alloc(0)) {
+  let pending = Buffer.alloc(0)
+  const receive = (chunk) => {
+    pending = pending.length ? Buffer.concat([pending, chunk]) : chunk
+    while (pending.length >= 2) {
+      if ((pending[0] & 15) !== 1) return socket.end()
+      const short = pending[1] & 127
+      const start = short === 127 ? 10 : short === 126 ? 4 : 2
+      if (pending.length < start + 4) return
+      const size = short === 127 ? Number(pending.readBigUInt64BE(2)) : short === 126 ? pending.readUInt16BE(2) : short
+      const end = start + 4 + size
+      if (pending.length < end) return
+      const mask = pending.subarray(start, start + 4)
+      const data = pending.subarray(start + 4, end).map((b, i) => b ^ mask[i % 4])
+      pending = pending.subarray(end)
+      handle(JSON.parse(data.toString()))
+    }
+  }
+  socket.on('data', receive)
+  if (head.length) receive(head)
+}
+
 const at = (n) => new Date(Date.now() - n * 60000).toISOString()
 const live = { status: 'pending', responseCapability: { type: 'live' } }
 const thread = (id, title, status, text, extra = {}) => ({
@@ -13,6 +36,7 @@ const thread = (id, title, status, text, extra = {}) => ({
     title,
     status,
     updatedAt: at(extra.age ?? 5),
+    latestUserAuthoredMessageAt: at(30),
     modelSelection: { instanceId: 'fixture', model: 'fixture-model' },
     runtimeMode: 'approval-required',
     providerInstanceId: 'fixture',
@@ -21,6 +45,7 @@ const thread = (id, title, status, text, extra = {}) => ({
     pendingRuntimeRequest: extra.request && { id: extra.request.id, kind: extra.request.kind },
   },
   projection: {
+    runs: [{ id: 'run-' + id, status }],
     messages: [
       { id: id + '1', role: 'user', createdBy: 'user', text: title, createdAt: at(30) },
       { id: id + '2', role: 'assistant', createdBy: 'agent', text, createdAt: at(5) },
@@ -29,7 +54,10 @@ const thread = (id, title, status, text, extra = {}) => ({
     turnItems: extra.item ? [{ requestId: extra.request.id, ...extra.item }] : [],
   },
 })
-export async function startT3(home) {
+export async function startT3(home, projects = [
+  { id: 'p', title: 'Sample app', workspaceRoot: '/sample' },
+  { id: 'docs', title: 'Documentation', workspaceRoot: '/docs' },
+]) {
   const threads = [
     thread('approve', 'Ship the CSV export', 'waiting', 'The export is ready and tests passed.', {
       age: 40,
@@ -73,12 +101,62 @@ export async function startT3(home) {
       result: 'The monthly report covers the last 30 days.', completedAt: at(25)}],
   }
   const calls = []
-  const fixture = { calls, scopes: ['orchestration:read', 'orchestration:operate'], fail: '' }
+  const fixture = { calls, scopes: ['orchestration:read', 'orchestration:operate'], fail: '', absent: new Set() }
+  fixture.clearPending = (id) => {
+    const t = threads.find((t) => t.row.id === id)
+    t.row.pendingRuntimeRequest = undefined
+    t.row.status = 'completed'
+    t.row.updatedAt = at(0)
+  }
+  fixture.running = (id) => threads.find((t) => t.row.id === id).row.status === 'running'
+  /** `listed` is what the thread list shows, if that differs from the turn itself. */
+  fixture.runStatus = (id, status, listed = status) => {
+    const { row, projection } = threads.find((t) => t.row.id === id)
+    projection.runs.at(-1).status = status
+    row.status = listed
+    row.itemCount++
+  }
+  fixture.assistantReply = (id, text, phase = 'final_answer') => {
+    const t = threads.find((t) => t.row.id === id)
+    const messageId = id + '/answer/' + t.row.itemCount
+    t.projection.messages.push({ id: messageId, role: 'assistant', createdBy: 'agent', text, createdAt: at(0), runId: t.row.latestRunId })
+    t.projection.turnItems.push({ type: 'assistant_message', messageId, phase })
+    fixture.runStatus(id, phase === 'commentary' ? 'running' : 'completed')
+    t.row.updatedAt = at(0)
+  }
+  // A message that reached the thread through T3 itself, not through t3nfold.
+  fixture.userMessage = (id, text, createdBy) => {
+    const t = threads.find((t) => t.row.id === id)
+    const message = { id: id + '/direct/' + t.row.itemCount, role: 'user', createdBy, text, createdAt: at(0) }
+    t.projection.messages.push(message)
+    t.row.itemCount++
+    t.row.updatedAt = at(0)
+    return message.id
+  }
+  // Sample app has the latest update, but Documentation has the latest user message.
+  fixture.conflictingOrder = () => {
+    for (const { row } of threads) {
+      if (row.projectId === 'p') row.latestUserAuthoredMessageAt = at(60)
+      else {
+        row.latestUserAuthoredMessageAt = at(15)
+        row.updatedAt = at(10)
+      }
+    }
+    threads.push(thread('old', 'Tidy the sample data', 'running', 'Tidying.', { age: 25 }))
+  }
   const apply = ({ tag, payload: c }) => {
     calls.push({ tag, ...c })
     if (fixture.fail === 'reject') return { message: 'This thread cannot take that right now.' }
-    if (tag === 'orchestration.launchThread')
-      return void threads.push(thread(c.threadId, c.title, 'running', 'Starting.', { projectId: c.projectId }))
+    if (tag === 'orchestration.launchThread') {
+      const t = thread(c.threadId, c.title, 'running', 'Starting.', { projectId: c.projectId })
+      if (c.modelSelection) Object.assign(t.row, { modelSelection: c.modelSelection, providerInstanceId: c.modelSelection.instanceId, runtimeMode: c.runtimeMode })
+      Object.assign(t.row, { worktreePath: c.workspaceStrategy?.worktreePath, branch: c.workspaceStrategy?.branch })
+      if (c.initialMessage) t.projection.messages = [{
+        id: c.initialMessage.messageId, role: 'user', createdBy: 'user', text: c.initialMessage.text, createdAt: at(0), runId: t.row.latestRunId,
+      }]
+      threads.push(t)
+      return
+    }
     const t = threads.find((t) => t.row.id === c.threadId)
     if (!t) return { message: 'Unknown thread' }
     if (c.type === 'thread.settle') {
@@ -94,12 +172,17 @@ export async function startT3(home) {
     }
     if (c.type === 'message.dispatch') {
       t.row.settledOverride = undefined
+      if (t.row.status !== 'running') {
+        t.row.latestRunId = 'run-' + c.messageId
+        t.projection.runs.push({ id: t.row.latestRunId })
+      }
       t.projection.messages.push({
         id: c.messageId,
         role: 'user',
         createdBy: 'user',
         text: c.text,
         createdAt: at(0),
+        runId: t.row.latestRunId,
       })
     }
     if (c.type === 'runtime-request.respond') {
@@ -107,7 +190,7 @@ export async function startT3(home) {
       t.row.pendingRuntimeRequest = undefined
       t.projection.runtimeRequests = []
     }
-    t.row.status = c.type === 'thread.stop' ? 'interrupted' : 'running'
+    t.row.status = t.projection.runs.at(-1).status = c.type === 'thread.stop' ? 'interrupted' : 'running'
     t.row.updatedAt = at(0)
     t.row.itemCount++
   }
@@ -120,15 +203,15 @@ export async function startT3(home) {
       '/api/auth/websocket-ticket': { ticket: 'fixture' },
       '/api/orchestration/shell': {
         snapshotSequence: 1,
-        projects: [{ id: 'p', title: 'Sample app', workspaceRoot: '/sample' }, { id: 'docs', title: 'Documentation', workspaceRoot: '/docs' }],
-        threads: threads.map((t) => t.row),
+        projects,
+        threads: threads.map((t) => t.row).filter((row) => !fixture.absent.has(row.id)),
       },
     }[path] ?? (path.endsWith('/threads/ask') ? {projection: history} : id && { projection: threads.find((t) => t.row.id === id).projection })
     res.writeHead(body ? 200 : 404, { 'content-type': 'application/json' })
     res.end(JSON.stringify(body ?? null))
   })
   const sockets = new Set()
-  server.on('upgrade', (req, socket) => {
+  server.on('upgrade', (req, socket, head) => {
     sockets.add(socket)
     socket.on('error', () => {}).on('close', () => sockets.delete(socket))
     const accept = createHash('sha1')
@@ -142,14 +225,7 @@ export async function startT3(home) {
       const head = data.length < 126 ? [0x81, data.length] : [0x81, 126, data.length >> 8, data.length & 255]
       socket.write(Buffer.concat([Buffer.from(head), data]))
     }
-    socket.on('data', (frame) => {
-      if ((frame[0] & 15) !== 1) return socket.end()
-      const short = frame[1] & 127
-      const start = short === 126 ? 4 : 2
-      const size = short === 126 ? frame.readUInt16BE(2) : short
-      const mask = frame.subarray(start, start + 4)
-      const data = frame.subarray(start + 4, start + 4 + size).map((b, i) => b ^ mask[i % 4])
-      const request = JSON.parse(Buffer.from(data).toString())
+    receiveCommands(socket, (request) => {
       if (request._tag !== 'Request' || request.tag === 'orchestration.subscribeShell') return
       if (request.tag === 'orchestration.searchThreads') {
         const matches = history.messages.filter((m) => m.text.toLowerCase().includes(request.payload.query.toLowerCase()))
@@ -162,6 +238,7 @@ export async function startT3(home) {
             { slug: 'fixture-model', name: 'Fixture One' }, { slug: 'fixture-two', name: 'Fixture Two' }] },
           { instanceId: 'off', displayName: 'Off', enabled: false, status: 'disabled', models: [{ slug: 'off', name: 'Off' }] },
         ] } } })
+      if (fixture.fail === 'lose') return socket.destroy() // before it takes effect
       const error = apply(request)
       if (fixture.fail === 'drop') return socket.destroy()
       send({
@@ -171,7 +248,7 @@ export async function startT3(home) {
           ? { _tag: 'Failure', cause: [{ _tag: 'Fail', error }] }
           : { _tag: 'Success', value: { sequence: 2 } },
       })
-    })
+    }, head)
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   mkdirSync(join(home, '.t3/userdata'), { recursive: true })

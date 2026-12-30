@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -11,6 +12,8 @@ type Project = {
   id: string
   title: string
   workspaceRoot: string
+  createdAt?: string
+  updatedAt?: string
   archivedAt?: string
   defaultModelSelection?: { model: string } | null
 }
@@ -19,7 +22,10 @@ type Row = {
   id: string
   projectId: string
   title: string
+  createdAt?: string
   updatedAt: string
+  latestUserAuthoredMessageAt?: string | null
+  latestUserMessageAt?: string | null
   status: string
   settledOverride?: string
   pinnedAt?: string | null
@@ -40,15 +46,67 @@ type Row = {
   activityRunStatus?: string
   latestRunCompletedAt?: string
 }
+
+export function canonical(path: string) {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return path // A missing folder has no other name.
+  }
+}
+/** Every checkout registered with the repository at `cwd`. Git lists the main one first. */
+export function worktrees(cwd: string) {
+  return execFileSync('git', ['worktree', 'list', '--porcelain', '-z'], {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  })
+    .split('\0\0')
+    .filter(Boolean)
+    .map((record) => {
+      const fields = record.split('\0')
+      return {
+        path: canonical(fields[0].slice('worktree '.length)),
+        branch: fields.find((f) => f.startsWith('branch '))?.slice('branch refs/heads/'.length) ?? '',
+      }
+    })
+}
+
+// T3's “Last user message” sidebar order ignores agent updates and settling.
+function sidebarProjects(projects: Project[], threads: Row[]) {
+  const latest = new Map<string, number>()
+  for (const t of threads) {
+    if (t.archivedAt || t.deletedAt || t.lineage?.relationshipToParent === 'subagent') continue
+    const at = t.latestUserAuthoredMessageAt === undefined
+      ? t.latestUserMessageAt ?? t.updatedAt
+      : t.latestUserAuthoredMessageAt ?? t.createdAt ?? t.updatedAt
+    latest.set(t.projectId, Math.max(latest.get(t.projectId) ?? -Infinity, Date.parse(at)))
+  }
+  const time = (p: Project) => {
+    const at = p.updatedAt ?? p.createdAt
+    return latest.get(p.id) ?? (at ? Date.parse(at) : -Infinity)
+  }
+  return projects.filter((p) => !p.archivedAt).sort(
+    (a, b) => time(b) - time(a) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id),
+  )
+}
+
 type Projection = {
-  messages: { id: string; role: Message['role']; createdBy: string; text: string; createdAt: string }[]
+  messages: { id: string; role: Message['role']; createdBy: string; text: string; createdAt: string; runId?: string | null }[]
   runtimeRequests: (Request & {
     status: string
     resolvedAt?: string
     responseCapability?: { type: string }
   })[]
+  runs?: {
+    id: string
+    status: string
+    restartContinuationOfRunId?: string
+    manualContinuationOfRunId?: string
+    usageLimitContinuationOfRunId?: string
+  }[]
   turnItems: {
     type?: string
+    phase?: string
+    messageId?: string
     id?: string
     childThreadId?: string
     status?: string
@@ -193,10 +251,21 @@ export function redact(text: string) {
     )
 }
 export function hydrate(t: Thread, p: Projection): Thread {
+  // T3 labels progress notes. No label means the provider did not say, which T3 also reads as an answer.
+  const interim = new Set(p.turnItems?.flatMap((i) => (i.type === 'assistant_message' && i.phase === 'commentary' ? [i.messageId] : [])))
+  // A turn that T3 cut off and carried on in another one has not ended for the reader.
+  const continued = new Set(p.runs?.flatMap((r) => [r.restartContinuationOfRunId, r.manualContinuationOfRunId, r.usageLimitContinuationOfRunId]))
+  const ended = new Map(p.runs?.map((r) => [
+    r.id, ['completed', 'interrupted', 'failed', 'cancelled'].includes(r.status) && !continued.has(r.id),
+  ]))
   const messages: Message[] = p.messages
     .filter((m) => m.text && m.createdBy !== 'system' && !(m.role === 'user' && m.createdBy === 'agent'))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map((m) => ({ id: m.id, role: m.role, at: m.createdAt, text: redact(m.text) }))
+    .map((m) => ({
+      id: m.id, role: m.role, at: m.createdAt, text: redact(m.text), ...(m.runId && { run: m.runId }),
+      ...(interim.has(m.id) && { interim: true }),
+      ...(m.role === 'assistant' && m.runId && ended.has(m.runId) && { ended: ended.get(m.runId) }),
+    }))
   const requests = p.runtimeRequests
     .filter((r) => !r.resolvedAt && r.status === 'pending')
     .flatMap((r) => pending(r, p))
@@ -307,7 +376,11 @@ export class T3 implements Source {
   private refresh?: NodeJS.Timeout
   private sequence = 0
   changed = () => {}
-  constructor(private home: string) {}
+  private roots?: string[]
+  /** `roots` limits the list to the projects that own these checkouts. */
+  constructor(private home: string, roots?: string[]) {
+    this.roots = roots?.map((root) => worktrees(root)[0].path)
+  }
   private async get(path: string) {
     const token = readFileSync(join(this.home, 'session'), 'utf8').trim()
     const r = await fetch(this.origin + path, {
@@ -443,7 +516,9 @@ export class T3 implements Source {
     }
     this.sequence = shell.snapshotSequence
     this.environmentId = env.environmentId
-    const projects = shell.projects.filter((p) => !p.archivedAt)
+    const projects = sidebarProjects(shell.projects, shell.threads).filter(
+      (p) => !this.roots || this.roots.includes(canonical(p.workspaceRoot)),
+    )
     const index = new Map(projects.map((p) => [p.id, p]))
     const threads = shell.threads
       .filter(
