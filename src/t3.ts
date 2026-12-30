@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import type { Action, Thread, Message, Pending, Question, Target } from './types.js'
 import { summarize } from './intelligence.js'
+import type { History, MemoryHit } from './memory-types.js'
+import type { Task } from './types.js'
 import type { Source } from './sync.js'
 
 type Project = {
@@ -33,7 +35,7 @@ type Row = {
   pendingRuntimeRequest?: Request
   blockedOnThreadWait?: boolean
   hasActionableProposedPlan?: boolean
-  lineage?: { relationshipToParent?: string }
+  lineage?: { relationshipToParent?: string; rootThreadId?: string; parentThreadId?: string }
   activityRunStatus?: string
   latestRunCompletedAt?: string
 }
@@ -45,6 +47,12 @@ type Projection = {
     responseCapability?: { type: string }
   })[]
   turnItems: {
+    type?: string
+    id?: string
+    childThreadId?: string
+    status?: string
+    result?: string
+    completedAt?: string
     requestId?: string
     title?: string
     prompt?: string
@@ -135,6 +143,7 @@ export function normalize(r: Row, p: Project, environmentId: string): Thread {
     r.runtimeMode,
     r.providerInstanceId,
     r.blockedOnThreadWait,
+    ...(r.lineage?.relationshipToParent === 'subagent' ? [r.lineage] : []),
   ])
   return {
     id: environmentId + '/' + r.id,
@@ -152,7 +161,11 @@ export function normalize(r: Row, p: Project, environmentId: string): Thread {
     revision,
     status,
     settled: r.settledOverride === 'settled',
-    runId:r.latestRunId,
+    runId: r.latestRunId,
+    ...(r.lineage?.relationshipToParent === 'subagent' && {
+      parentId: r.lineage.parentThreadId && environmentId + '/' + r.lineage.parentThreadId,
+      rootId: r.lineage.rootThreadId && environmentId + '/' + r.lineage.rootThreadId,
+    }),
     planReady: !!r.hasActionableProposedPlan,
     launch: r.runtimeMode ? { modelSelection: r.modelSelection, runtimeMode: r.runtimeMode } : undefined,
     pending: request ? pending(request) : [],
@@ -189,6 +202,30 @@ export function hydrate(t: Thread, p: Projection): Thread {
     messages,
   }
 }
+export function historyFrom(task: Task, p: Projection): History {
+  const { messages } = hydrate({ ...task, messages: [] }, p)
+  const findings: MemoryHit[] = []
+  for (const i of p.turnItems) {
+    if (i.type !== 'subagent' || i.status !== 'completed' || !i.result) continue
+    const id = i.childThreadId
+    findings.push({
+      kind: 'Subagent finding',
+      thread: id ? task.environmentId + '/' + id : task.id,
+      title: redact(i.title || 'Completed subagent'),
+      url: id ? 'https://app.t3.codes/threads/' + encodeURIComponent(task.environmentId) + '/' + encodeURIComponent(id) : task.url,
+      text: redact(i.result), at: i.completedAt, ref: i.id,
+    })
+  }
+  // Resolved requests may have no corresponding message. Omit private prompts.
+  for (const r of p.runtimeRequests) {
+    if (!r.resolvedAt || r.userOnly || r.kind === 'auth_refresh') continue
+    const prompts = pending(r, p).map((q) => q.detail || q.text)
+    if (prompts.length) messages.push({ id: r.id, role: 'system', at: r.resolvedAt, text: redact(prompts.join('\n')) })
+  }
+  messages.sort((a, b) => a.at.localeCompare(b.at))
+  return { messages, findings }
+}
+
 /** The same commands T3's own client sends, at protocol 2. `id` makes a retry safe: T3 runs it once. */
 export function command(t: Target, a: Action, id: string) {
   const base = { commandId: id, threadId: t.id.slice(t.environmentId.length + 1) }
@@ -261,6 +298,7 @@ function start(p: Project, rows: Row[], environmentId: string): Target | undefin
 }
 export class T3 implements Source {
   private origin = ''
+  private environmentId = ''
   private socket?: WebSocket
   private refresh?: NodeJS.Timeout
   private sequence = 0
@@ -286,10 +324,12 @@ export class T3 implements Source {
     )
   }
   async act(t: Target, action: Action, id: string) {
-    const request = command(t, action, id)
+    await this.call(command(t, action, id))
+  }
+  private async call<T>(request: {tag: string; payload: object}): Promise<T> {
     const ws = await this.connect()
     try {
-      await new Promise<void>((resolve, reject) => {
+      return await new Promise<T>((resolve, reject) => {
         const lost = () => reject(Error('T3 did not confirm this. Try again; it will not be sent twice.'))
         setTimeout(lost, 15000).unref()
         ws.onerror = ws.onclose = lost
@@ -297,7 +337,7 @@ export class T3 implements Source {
         ws.onmessage = (e) => {
           const frame = JSON.parse(String(e.data))
           if (frame._tag !== 'Exit') return
-          if (frame.exit._tag === 'Success') return resolve()
+          if (frame.exit._tag === 'Success') return resolve(frame.exit.value)
           const why = [frame.exit.cause].flat().find((c) => c?.error)?.error
           reject(new Rejected(why?.detail || why?.message || 'T3 could not do this.'))
         }
@@ -305,6 +345,25 @@ export class T3 implements Source {
     } finally {
       ws.close()
     }
+  }
+  async search(query: string, projectIds: string[]): Promise<MemoryHit[]> {
+    const { matches } = await this.call<{matches: {
+      threadId: string; messageId?: string; messageCreatedAt?: string; snippet: string; source: string
+    }[]}>({ tag: 'orchestration.searchThreads', payload: { query, projectIds } })
+    return matches.map((m) => ({
+      thread: this.environmentId + '/' + m.threadId,
+      kind: m.source === 'assistant' ? 'Agent message' : 'T3 message',
+      title: '', text: redact(m.snippet), ref: m.messageId, at: m.messageCreatedAt,
+    }))
+  }
+  async history(task: Task): Promise<History> {
+    if (task.environmentId !== this.environmentId) throw Error('T3 environment changed.')
+    const id = task.id.slice(task.environmentId.length + 1)
+    // The full projection includes earlier turns and completed children missing from the active list.
+    const { projection: p }: {projection: Projection} = await this.get(
+      '/api/orchestration/threads/' + encodeURIComponent(id),
+    )
+    return historyFrom(task, p)
   }
   private async subscribe() {
     if (this.socket) return
@@ -370,6 +429,7 @@ export class T3 implements Source {
       snapshotSequence: number
     }
     this.sequence = shell.snapshotSequence
+    this.environmentId = env.environmentId
     const projects = shell.projects.filter((p) => !p.archivedAt)
     const index = new Map(projects.map((p) => [p.id, p]))
     const threads = shell.threads

@@ -1,3 +1,5 @@
+import { MemorySearch } from './memory.js'
+import type { HistorySearch } from './memory-types.js'
 import { actionRecord } from './local-memory.js'
 import { decide, modeFor, requestKey, supervisor } from './supervisor.js'
 import type { Provider } from './model.js'
@@ -9,7 +11,7 @@ import { createHash } from 'node:crypto'
 import { Store, observes, preferences, rank, type Index } from './store.js'
 import type { Action, Preferences, Target, Thread, Task, Snapshot } from './types.js'
 
-export interface Source {
+export interface Source extends HistorySearch {
   list(): Promise<{ projects: Index['projects']; threads: Thread[]; canAct?: boolean }>
   detail(thread: Thread): Promise<Thread>
   act?(thread: Target, action: Action, id: string): Promise<void>
@@ -214,7 +216,8 @@ export class Observer {
       const automated = new Set(thread.messages
         .filter((m) => m.role === 'user' && this.store.get('automatic/' + m.id, false))
         .map((m) => m.id))
-      const result = await decide(lead, prefs, task, thread, automated)
+      const memory = new MemorySearch(this.store, this.source, this.tasks, task)
+      const result = await decide(lead, prefs, task, thread, automated, memory)
       if (!current()) continue
       if (!result.action && !result.complete) {
         record('Needs you', result.reason, !!result.suggestion, result.suggestion)
