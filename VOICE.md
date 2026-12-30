@@ -126,7 +126,7 @@ npm test
 npm run build && node --experimental-sqlite tests/chief-voice-browser.mjs   # about 5 minutes
 ```
 
-`RELAY_PORT` changes the test's port (4195), `ECHO=0.15` sets the loop volume (0.5 by default) and `RELAY_SHOTS=<folder>` keeps screenshots.
+`RELAY_TEST_PORT` changes the test's port (4195) independently of the live service, `ECHO=0.15` sets the loop volume (0.5 by default) and `RELAY_SHOTS=<folder>` keeps screenshots.
 
 The browser test runs the real page, service, recognizer, `say`, command socket and Beads. T3 and what Astra and the worker say are scripted, so it does not show how the real Astra follows the guide. The microphone is synthetic, and the page's audio output is replaced by a node that can feed it, so nothing is recorded or played.
 

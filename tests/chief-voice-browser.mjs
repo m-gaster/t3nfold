@@ -29,7 +29,8 @@ symlinkSync(resolve('build'), join(repo, 'build'))
 writeFileSync(join(home, 'session'), 'fixture')
 const t3 = await startT3(home, [{ id: 'p', title: 'Sample app', workspaceRoot: repo }])
 const models = resolve('models')
-const port = process.env.RELAY_PORT ?? '4195'
+// Checks launched by the live service inherit its RELAY_PORT. Use only the test override.
+const port = process.env.RELAY_TEST_PORT || '4195'
 const serve = async () => {
   const child = spawn(process.execPath, ['--experimental-sqlite', resolve('build/src/server.js')], {
     cwd: repo,
@@ -39,10 +40,13 @@ const serve = async () => {
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
-  await once(child.stdout, 'data')
+  await Promise.race([
+    once(child.stdout, 'data'),
+    once(child, 'exit').then(([code]) => { throw Error(`Voice test server exited before listening on ${port} (code ${code})`) }),
+  ])
   return child
 }
-let server = await serve()
+let server
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 const until = async (what, test, limit = 40000) => {
   for (const end = Date.now() + limit; ; await wait(50)) {
@@ -131,6 +135,7 @@ const silent = async () => {
   }
 }
 try {
+  server = await serve()
   browser = await chromium.launch({ args: ['--mute-audio'] })
   page = await browser.newPage({ viewport: { width: 1280, height: 840 } })
   page.setDefaultTimeout(15000)
@@ -360,7 +365,7 @@ try {
   console.log('PASS briefing, interruption for evidence, typed-only delegation, unclear stop, verified outcome, cancellation, echo loop, restart, text')
 } finally {
   await browser?.close()
-  server.kill()
+  server?.kill()
   t3.stop()
   rmSync(home, { recursive: true, force: true })
 }
