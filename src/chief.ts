@@ -1264,9 +1264,16 @@ export class Chief {
     if (!said) throw Error('Give the owner message that cancels this')
     if (!this.links.some((l) => l.issue === issue && l.project === project)) throw Error('Enroll this issue first')
     const i = await this.tracker(project).show(issue)
-    if (said.kind === 'spoken' && !cancels(said.text))
-      throw Error('That message does not clearly cancel work. Nothing was cancelled. Ask what the owner means.')
-    if (!names(said.text, i.title)) throw Error(`That message does not name "${i.title}". Nothing was cancelled. Ask which work the owner means.`)
+    if (said.kind === 'spoken') {
+      if (!cancels(said.text, i.title))
+        throw Error(`That message does not clearly cancel "${i.title}". Nothing was cancelled. Do not stop its worker. Ask what the owner means.`)
+      const reviews = this.reviews(project).map((x) => x.issue)
+      const others = this.links.filter((l) => l.project === project && l.issue !== issue && !reviews.includes(l.issue)).map((l) => l.issue)
+      const same = [...(await this.tracker(project).snapshot(others)).values()].filter(
+        (x) => x.status !== 'closed' && this.store.get('cancelled/' + project + '/' + x.id, null) === null && cancels(said.text, x.title))
+      if (same.length)
+        throw Error(`That message also fits ${same.map((x) => `"${x.title}"`).join(', ')}. Nothing was cancelled. Do not stop a worker. Ask which work the owner means.`)
+    } else if (!names(said.text, i.title)) throw Error(`That message does not name "${i.title}". Nothing was cancelled. Ask which work the owner means.`)
     const mine = (d: Delivery) => d.target.projectId === project && d.issue === issue
     let old: Delivery[] = []
     this.transaction(() => {

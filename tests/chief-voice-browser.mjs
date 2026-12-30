@@ -29,12 +29,13 @@ symlinkSync(resolve('build'), join(repo, 'build'))
 writeFileSync(join(home, 'session'), 'fixture')
 const t3 = await startT3(home, [{ id: 'p', title: 'Sample app', workspaceRoot: repo }])
 const models = resolve('models')
+const port = process.env.RELAY_PORT ?? '4195'
 const serve = async () => {
   const child = spawn(process.execPath, ['--experimental-sqlite', resolve('build/src/server.js')], {
     cwd: repo,
     env: {
       T3NFOLD_ASR_MODEL: join(models, 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8'), T3NFOLD_VAD_MODEL: join(models, 'silero_vad.onnx'),
-      ...process.env, HOME: home, RELAY_HOME: home, RELAY_PORT: '4195', RELAY_MODEL: '', T3NFOLD_ROOTS: repo, T3NFOLD_VOICE: 'Daniel',
+      ...process.env, HOME: home, RELAY_HOME: home, RELAY_PORT: port, RELAY_MODEL: '', T3NFOLD_ROOTS: repo, T3NFOLD_VOICE: 'Daniel',
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
@@ -139,7 +140,7 @@ try {
   const shot = async (name) => process.env.RELAY_SHOTS && page.screenshot({ path: join(process.env.RELAY_SHOTS, name + '.png') })
   const panel = page.getByRole('main', { name: 'Astra' })
   const open = async () => {
-    await page.goto('http://127.0.0.1:4195')
+    await page.goto('http://127.0.0.1:' + port)
     await panel.getByLabel('Message to Astra').waitFor()
   }
   const type = async (text) => {
