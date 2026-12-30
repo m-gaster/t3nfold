@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
-import type { Chat, Preferences, Task, Snapshot, Thread } from './types.js'
+import type { Decision, Chat, Preferences, Task, Snapshot, Thread } from './types.js'
 
 const defaults: Preferences = {
+  supervision: { mode: 'supervised', projects: {}, sessions: {}, instructions: '' },
   selected: '',
   excludedProjects: [],
   excludedThreads: [],
@@ -11,9 +12,16 @@ const defaults: Preferences = {
 }
 export function preferences(old: Preferences, change: Partial<Preferences>): Preferences {
   const p = { ...old, ...change }
+  const mode = (m: unknown) => m === 'manual' || m === 'supervised' || m === 'autonomous'
+  const overrides = (v: unknown) =>
+    v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every(mode)
   const strings = (a: unknown) => Array.isArray(a) && a.every((s) => typeof s === 'string')
   if (
     !change ||
+    !mode(p.supervision?.mode) ||
+    !overrides(p.supervision.projects) ||
+    !overrides(p.supervision.sessions) ||
+    typeof p.supervision.instructions !== 'string' ||
     Object.keys(change).some((k) => !Object.hasOwn(defaults, k)) ||
     typeof p.selected !== 'string' ||
     ![p.excludedProjects, p.excludedThreads, p.priority, p.rules?.always].every(strings) ||
@@ -37,6 +45,7 @@ export class Store {
     this.db = new DatabaseSync(path)
     this.db.exec(`PRAGMA secure_delete=ON;
  CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, value TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS decisions(k TEXT PRIMARY KEY, id TEXT, entry TEXT);
  CREATE TABLE IF NOT EXISTS audit(id TEXT,revision TEXT,time TEXT,route TEXT,reason TEXT);`)
   }
   get<T>(key: string, fallback: T): T {
@@ -47,7 +56,22 @@ export class Store {
     this.db.prepare('insert or replace into kv values(?,?)').run(key, JSON.stringify(value))
   }
   prefs() {
-    return this.get('prefs', defaults)
+    return { ...structuredClone(defaults), ...this.get<Partial<Preferences>>('prefs', {}) }
+  }
+  decision(key: string): Decision | undefined {
+    const row = this.db.prepare('select entry from decisions where k=?').get(key)
+    if (row) return JSON.parse(String(row.entry))
+  }
+  record(key: string, entry: Decision) {
+    this.db
+      .prepare('insert or replace into decisions values(?,?,?)')
+      .run(key, entry.id, JSON.stringify(entry))
+  }
+  history(): Decision[] {
+    return this.db
+      .prepare('select entry from decisions order by rowid desc')
+      .all()
+      .map((row) => JSON.parse(String(row.entry)))
   }
   chat(id: string) {
     return this.get<Chat>('chat/' + id, { draft: '', entries: [] })
@@ -70,6 +94,7 @@ export class Store {
   }
   forget(id: string) {
     this.db.prepare('delete from kv where k in (?,?)').run('task/' + id, 'source/' + id)
+    this.db.prepare('delete from decisions where id=?').run(id)
     this.db.prepare('delete from audit where id=?').run(id)
   }
   tasks() {

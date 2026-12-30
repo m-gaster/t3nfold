@@ -1,3 +1,5 @@
+import { decide, modeFor, requestKey, supervisor } from './supervisor.js'
+import type { Provider } from './model.js'
 import { randomUUID } from 'node:crypto'
 import { analyze, enrich, modelName } from './intelligence.js'
 import { Store, observes, preferences, rank, type Index } from './store.js'
@@ -11,7 +13,8 @@ export interface Source {
 /** Checks a browser request against what T3 currently shows, so a stale screen cannot answer a newer request. */
 export function check(task: Task, a: any): Action {
   const text = typeof a?.text === 'string' && a.text.trim()
-  if (a?.type === 'reply' && text && ['now', 'next'].includes(a.when)) return { type: 'reply', text, when: a.when }
+  if (a?.type === 'reply' && text && ['now', 'next'].includes(a.when))
+    return { type: 'reply', text, when: a.when }
   if (a?.type === 'delegate' && text && task.launch) return { type: 'delegate', text }
   if (a?.type === 'stop') return { type: 'stop' }
   const asked = task.pending.filter((p) => p.request && p.request === a?.request)
@@ -43,6 +46,7 @@ export class Observer {
   constructor(
     public store: Store,
     public source: Source,
+    private lead: Provider | undefined = supervisor,
   ) {
     this.index = store.get('index', { projects: [], threads: [], lastSync: '' })
     for (const task of store.tasks()) if (observes(store.prefs(), task)) this.tasks.set(task.id, task)
@@ -56,12 +60,27 @@ export class Observer {
           ? b.updated.localeCompare(a.updated)
           : a.since.localeCompare(b.since)),
     )
-    return { ...this.index, prefs, online: this.online, tasks, model: modelName }
+    const history = this.store.history()
+    const visible = tasks.map((t) => {
+      const entry = this.store.decision(requestKey(t))
+      if (entry?.action === 'Reviewed') return { ...t, state: 'completed' as const, brief: entry.reason }
+      return t
+    })
+    return {
+      ...this.index,
+      prefs,
+      online: this.online,
+      tasks: visible,
+      model: modelName,
+      supervisor: this.lead?.name ?? '',
+      history,
+    }
   }
   configure(change: Partial<Preferences>) {
     const p = preferences(this.store.prefs(), change)
     this.version = randomUUID()
     this.store.set('prefs', p)
+    if (change.supervision || change.rules || change.later) this.generation++
     for (const t of this.tasks.values()) {
       if (!observes(p, t)) {
         this.tasks.delete(t.id)
@@ -74,6 +93,110 @@ export class Observer {
         this.tasks.set(t.id, task)
       }
     }
+    if (change.supervision || change.rules || change.later) void this.supervise()
+  }
+  private pending = new Set<string>()
+  private active = new Set<string>()
+  private worker?: Promise<void>
+  private generation = 0
+
+  supervise() {
+    if (!this.lead || !this.online || !this.index.canAct || !this.source.act) return
+    for (const id of this.tasks.keys()) this.pending.add(id)
+    if (!this.worker)
+      this.worker = this.drain(this.lead)
+        .catch(() => {
+          this.pending.clear()
+          this.online = false
+          this.version = randomUUID()
+        })
+        .finally(() => {
+          this.worker = undefined
+          if (this.pending.size) void this.supervise()
+        })
+    return this.worker
+  }
+  private async drain(lead: Provider) {
+    for (const id of this.pending) {
+      this.pending.delete(id)
+      const task = this.tasks.get(id)
+      if (
+        !task ||
+        task.settled ||
+        task.status === 'stopped' ||
+        (!task.pending.length && task.status === 'running') ||
+        !['decision', 'approval', 'review', 'blocked', 'error'].includes(task.state) ||
+        !this.online ||
+        !this.index.canAct ||
+        this.active.has(id)
+      )
+        continue
+      const prefs = this.store.prefs()
+      if (Date.parse(prefs.later[id]) > Date.now()) continue
+      const mode = modeFor(prefs.supervision, task)
+      if (mode === 'manual') continue
+      const key = requestKey(task)
+      const policy = JSON.stringify([
+        key,
+        mode,
+        prefs.supervision.instructions,
+        prefs.rules.always,
+        lead.name,
+      ])
+      if (this.store.decision(key) || this.store.decision(policy)) continue
+      const generation = this.generation
+      const current = () =>
+        this.online &&
+        this.index.canAct &&
+        this.generation === generation &&
+        this.tasks.get(id)?.revision === task.revision &&
+        !this.active.has(id)
+      const record = (action: string, reason: string, final = true) => {
+        this.store.record(final ? key : policy, {
+          id,
+          title: task.title,
+          at: new Date().toISOString(),
+          mode,
+          action,
+          reason,
+        })
+        this.version = randomUUID()
+      }
+      const thread = this.store.get<Thread>('source/' + id, null!)
+      const result = await decide(lead, prefs, task, thread)
+      if (!current()) continue
+      if (!result.action && !result.complete) {
+        record('Needs you', result.reason, false)
+        continue
+      }
+      // A person may have answered directly in T3 during inference.
+      const fresh = await this.source.list()
+      if (
+        !current() ||
+        !fresh.canAct ||
+        !fresh.threads.some((t) => t.id === id && t.revision === task.revision)
+      )
+        continue
+      if (result.complete) {
+        record('Reviewed', result.reason)
+        continue
+      }
+      const action = result.action!
+      const label = {
+        decide: 'Approved',
+        answer: 'Answered',
+        reply: 'Replied',
+        delegate: 'Delegated',
+        stop: 'Stopped',
+      }[action.type]
+      record('Sending', result.reason)
+      try {
+        await this.act(task, check(task, action), randomUUID(), true)
+        record(label, result.reason)
+      } catch {
+        record('Check T3', 'Delivery was not confirmed. Check the original thread before retrying.')
+      }
+    }
   }
   async expand(id: string) {
     const t = this.tasks.get(id)
@@ -82,11 +205,18 @@ export class Observer {
     const full = await this.source.detail(source)
     if (this.tasks.get(id) === t) this.apply(full)
   }
-  /** Sends one explicit user action. Nothing in Relay calls this on its own. */
-  async act(task: Task, action: Action, id: string) {
-    if (!this.source.act || !this.online || !this.index.canAct) throw Error('Relay cannot act in T3 right now.')
-    await this.source.act(this.store.get<Thread>('source/' + task.id, null!), action, id)
-    await this.sync()
+  async act(task: Task, action: Action, id: string, automatic = false) {
+    if (!this.source.act || !this.online || !this.index.canAct)
+      throw Error('Relay cannot act in T3 right now.')
+    if (this.active.has(task.id)) throw Error('A response is already being sent.')
+    if (!automatic) this.generation++
+    this.active.add(task.id)
+    try {
+      await this.source.act(this.store.get<Thread>('source/' + task.id, null!), action, id)
+      await this.sync()
+    } finally {
+      this.active.delete(task.id)
+    }
   }
   private async infer() {
     if (this.inferring || !modelName) return
@@ -178,6 +308,7 @@ export class Observer {
       if (!failed) this.index.lastSync = new Date().toISOString()
       this.store.set('index', this.index)
       void this.infer()
+      void this.supervise()
     } catch {
       if (this.online) this.version = randomUUID()
       this.online = false

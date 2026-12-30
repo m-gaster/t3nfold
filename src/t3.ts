@@ -69,6 +69,7 @@ function pending(r: Projection['runtimeRequests'][number] | Request, projection?
         id: r.id,
         kind: 'approval',
         text: summarize(r.kind, item.prompt, item.appName),
+        permission: r.kind,
         detail: item.prompt,
         reason: item.reason,
         warning: item.options?.find((o) => o.decision === 'accept')?.warning,
@@ -109,7 +110,7 @@ export function normalize(r: Row, p: Project, environmentId: string): Thread {
             : 'unknown'
   const request = r.pendingRuntimeRequest
   const revision = hash([
-    4,
+    5,
     process.env.RELAY_MODEL,
     p.title,
     p.workspaceRoot,

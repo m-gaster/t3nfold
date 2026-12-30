@@ -1,4 +1,4 @@
-export type Prompt = { system: string; user: string }
+export type Prompt = { system: string; user: string; format?: 'json' }
 export interface Provider {
   name: string
   generate(prompt: Prompt): Promise<string>
@@ -33,7 +33,7 @@ export function ollama(name: string): Provider {
   let local = false
   return {
     name,
-    async generate({ system, user }) {
+    async generate({ system, user, format }) {
       // Ollama can proxy "cloud" models to a remote host, so check before sending any thread text.
       if (/[:-]cloud$/i.test(name)) throw new Error('Cloud models are not allowed')
       if (!local) {
@@ -46,6 +46,7 @@ export function ollama(name: string): Provider {
         {
           model: name,
           stream: false,
+          format,
           think: false,
           options: { temperature: 0, num_predict: 300, num_ctx: 8192 },
           messages: [

@@ -11,6 +11,7 @@ export type Pending = {
   kind: 'approval' | 'question'
   text: string
   request?: string // absent when T3 only accepts the response in its own window
+  permission?: string
   detail?: string // the exact thing being approved
   reason?: string
   warning?: string
@@ -70,7 +71,16 @@ export type Insight = {
   reason: string
 }
 export type Task = Omit<Thread, 'messages'> & Insight & { since: string }
+export type Mode = 'manual' | 'supervised' | 'autonomous'
+export type Supervision = {
+  mode: Mode
+  projects: Record<string, Mode>
+  sessions: Record<string, Mode>
+  instructions: string
+}
+export type Decision = { at: string; id: string; title: string; mode: Mode; action: string; reason: string }
 export type Preferences = {
+  supervision: Supervision
   selected: string
   excludedProjects: string[]
   excludedThreads: string[]
@@ -79,6 +89,8 @@ export type Preferences = {
   rules: Rules
 }
 export type Snapshot = {
+  history: Decision[]
+  supervisor: string
   tasks: Task[]
   projects: { id: string; name: string }[]
   threads: { id: string; title: string; projectId: string }[]
