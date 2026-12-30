@@ -75,7 +75,7 @@ export class Fleet {
     return hits.flatMap((hit) => {
       const t = threads.find((t) => t.id === hit.thread)
       if (!t || !visible(prefs, t)) return []
-      const kind = hit.ref && this.store.get('automatic/' + hit.ref, false) ? 'Supervisor instruction' : hit.kind
+      const kind = (hit.ref && this.store.sender(hit.ref)) || hit.kind
       return [{ ...hit, kind, title: redact(t.title), url: t.url, project: t.project }]
     })
   }

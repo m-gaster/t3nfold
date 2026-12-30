@@ -331,6 +331,8 @@ dialog.chief[open]{margin:0 0 0 auto;width:min(620px,100vw);height:100dvh;max-wi
 .chief .messages{flex:1;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#d6dbd2 transparent}
 .chief .messages:focus-visible{outline:2px solid #6b8a78;outline-offset:3px}
 .chiefStatus{display:flex;align-items:center;gap:8px}
+.chiefTalk{display:flex;align-items:center;gap:14px;padding:6px 0;font-size:.88rem;color:var(--sub)}
+.chiefTalk .link{display:flex;align-items:center;gap:6px;flex:none}.chiefTalk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chiefStatus:before{content:'';width:8px;height:8px;border-radius:50%;background:#a9b2a6}
 .chiefStatus.working:before{background:#3f7d5c;animation:breathe 1.4s ease-in-out infinite alternate}
 @keyframes breathe{to{opacity:.3}}

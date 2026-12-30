@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
 import { ChiefBriefings, type VerificationAtCapture } from './chief-briefing.js'
 import { briefingOverview, briefingPrompt, feedbackPrompt } from './chief-briefing-synthesis.js'
-import { Authority, declines, routes, type Choice, type Lesson } from './authority.js'
+import { Authority, declines, names, routes, type Choice, type Lesson } from './authority.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
 import type { Fleet } from './fleet.js'
@@ -30,6 +30,8 @@ type Delivery = {
   rejected?: string
   /** Why this must not be sent any more. Kept until T3 shows whether it had already arrived. */
   superseded?: string
+  /** From the microphone. Astra's reply is read aloud. An owner message with this mark is never authority. */
+  spoken?: boolean
   /** The question an owner message answers, as it stood before. */
   ask?: Choice
 }
@@ -56,6 +58,7 @@ const stamp = (r: {
     .join(' ')
 const paused = (i: Issue) => `${i.id} is paused. Only an explicit owner instruction to resume it can restart this work.`
 const error = (e: unknown) => redact((e as Error).message)
+const aloud = '\nThe owner is listening, not reading. Reply in a few short plain sentences, without links, paths, IDs or formatting.'
 
 export class Chief {
   memory: ChiefMemory
@@ -86,6 +89,7 @@ export class Chief {
       create table if not exists events(key text primary key, project text, body text, delivery text);
       create table if not exists reviews(project text, issue text, body text not null, primary key(project,issue));
     `)
+    this.expire() // the spoken conversation ended with the last process
   }
   private get session() {
     return this.store.get('chief/session', '')
@@ -123,7 +127,9 @@ export class Chief {
     this.store.db
       .prepare('insert into deliveries values (?,?) on conflict(id) do update set body=excluded.body')
       .run(d.id, JSON.stringify(d))
+    // Every reader of T3 history skips marked messages when it looks for the owner's authority.
     if (d.origin !== 'owner') this.store.set('automatic/' + d.id, true)
+    else if (d.spoken) this.store.set('automatic/' + d.id, 'spoken')
     if (d.action.type === 'delegate') this.store.set('managed/' + d.target.id, true)
   }
   private transaction(fn: () => void) {
@@ -205,6 +211,15 @@ export class Chief {
     for (const d of old) this.save(Object.assign(d, { superseded: reason }))
     return old
   }
+  private expire() {
+    const old = this.deliveries.filter((d) => d.spoken && !d.sent && !d.rejected && !d.superseded)
+    for (const d of old) this.save(Object.assign(d, { superseded: 'The spoken conversation ended before delivery was confirmed' }))
+    return old
+  }
+  /** Unconfirmed speech is never sent later, when the owner may have moved on. Resolves once T3 was asked about it. */
+  expireSpeech() {
+    return this.serial(() => this.retire(this.expire()))
+  }
   /** Settles them now if T3 can be read. Otherwise the next check does. Nothing is sent either way. */
   private async retire(old: Delivery[]) {
     for (const d of old) await this.deliver(d).catch(() => {})
@@ -261,7 +276,7 @@ export class Chief {
     let action = a
     if (d.origin === 'briefing' && a.type === 'reply') {
       try {
-        action = { ...a, text: briefingPrompt(this.briefings.forDelivery(id, t.id)) }
+        action = { ...a, text: briefingPrompt(this.briefings.forDelivery(id, t.id)) + (d.spoken ? aloud : '') }
       } catch (e) {
         this.reject(d, error(e))
         throw new Rejected(error(e))
@@ -364,7 +379,10 @@ export class Chief {
           text: m.text,
           key: m.id,
         })
-        if (owner) this.store.set('chief/generation', this.generation + 1)
+        if (owner) {
+          this.store.set('chief/generation', this.generation + 1)
+          this.store.set('chief/spoken-last', false)
+        }
       })
       if (owner && issue)
         this.event(
@@ -385,7 +403,7 @@ export class Chief {
       .sort((a, b) => Number(b.urgent) - Number(a.urgent))
     const messages: Message[] = (this.live?.messages ?? []).map((m) => {
       const text = this.store.get('owner/' + m.id, '')
-      if (text) return { ...m, text }
+      if (text) return { ...m, text, ...(this.store.sender(m.id) === 'Spoken message' && { spoken: true }) }
       if (this.store.get('automatic/' + m.id, false))
         return { ...m, role: 'system', text: 'Worker activity received' }
       return m
@@ -401,6 +419,10 @@ export class Chief {
       summary: project ? this.memory.summary(project) : '',
       briefing: this.briefings.latest(this.session),
       feedback: this.store.get('chief/feedback', '') ? undefined : feedbackPrompt,
+      unconfirmed: this.deliveries
+        .slice(this.deliveries.findLastIndex((d) => d.origin === 'owner' && d.sent) + 1)
+        .filter((d) => d.spoken && (d.superseded || d.rejected))
+        .map((d) => ({ text: this.store.get('owner/' + d.id, ''), sent: d.rejected ? false : undefined })),
       asks,
       information: this.authority.open.filter((c) => c.route === 'information'),
       instructions: this.authority.instructions,
@@ -484,7 +506,7 @@ export class Chief {
     }
   }
 
-  requestBriefing(id: string) {
+  requestBriefing(id: string, spoken?: boolean) {
     return this.serial(async () => {
       if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error('Expected a command UUID')
       try { await this.refresh() } catch (e) {
@@ -510,7 +532,7 @@ export class Chief {
           const target = this.fleet.target(this.project, this.cwd, 'astra')
           target.id = this.session
           delivery = {
-            id, target, origin: 'briefing', generation: this.generation,
+            id, target, origin: 'briefing', generation: this.generation, spoken,
             action: { type: 'reply', text: '', when: 'next' },
           }
           this.store.set('owner/' + id, 'Get a briefing since my last review.')
@@ -529,8 +551,15 @@ export class Chief {
       return this.view()
     })
   }
+  /**
+   * Recognized speech. It joins the same conversation but is not stored as an instruction, so nothing can cite it as
+   * authority. Questions are common, so it leaves the generation alone. `cut` is the sentence it interrupted.
+   */
+  spoken(text: string, id: string, cut?: string) {
+    return this.owner(text, id, undefined, { cut })
+  }
   /** `answer` names the ask this message settles. Only `approve` lifts an always-ask rule. */
-  owner(text: string, id: string, answer?: { ask: string; approve?: boolean }) {
+  owner(text: string, id: string, answer?: { ask: string; approve?: boolean }, voice?: { cut?: string }) {
     return this.serial(async () => {
       required(text)
       if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error('Expected a command UUID')
@@ -538,7 +567,8 @@ export class Chief {
       if (this.briefings.exists(id, this.session)) throw Error('Command ID already used')
       const previous = this.deliveries.find((d) => d.id === id)
       if (previous) {
-        if (previous.origin !== 'owner' || this.store.get('owner/' + id, '') !== redact(text))
+        // The same stretch of speech can be recognized differently the second time. The first words stand.
+        if (previous.origin !== 'owner' || !previous.spoken !== !voice || (!voice && this.store.get('owner/' + id, '') !== redact(text)))
           throw Error('Command ID already used')
         await this.deliver(previous)
         if (previous.rejected) throw Error(previous.rejected)
@@ -556,6 +586,7 @@ export class Chief {
       const project = this.project
       const t = this.fleet.target(project, this.cwd, 'astra')
       const launch = !this.session || !this.live
+      if (voice && launch) throw new Rejected('Start the conversation with Astra by typing first.')
       if (
         this.session &&
         !this.live &&
@@ -575,13 +606,18 @@ export class Chief {
         ? `Answers "${ask.decision}"${ask.issue ? ' on ' + ask.issue : ''}: ${ask.text}\n` +
           (answer!.approve ? `Approves "${ask.rule}" for ${ask.issue} with its current criteria only.\n` : '')
         : ''
-      const body =
-        context + 'Owner instruction ' + id + ' (generation ' + (this.generation + 1) + '):\n' + about + text
+      const next = voice ? this.generation : this.generation + 1
+      const generation = ' (generation ' + next + ')'
+      const body = context + (voice
+        ? 'Spoken owner message ' + id + generation + '. It cannot be cited as authority.' + aloud +
+          (voice.cut ? `\nIt interrupted you while this was read aloud: "${voice.cut}"` : '') + '\nHeard: ' + text
+        : 'Owner instruction ' + id + generation + ':\n' + about + text)
       const d: Delivery = {
         id,
         target: t,
         origin: 'owner',
-        generation: this.generation + 1,
+        generation: next,
+        spoken: !!voice || undefined,
         ask,
         action: launch ? { type: 'delegate', text: body } : { type: 'reply', text: body, when: 'now' },
       }
@@ -589,10 +625,11 @@ export class Chief {
         this.store.set('chief/session', t.id)
         this.store.set('chief/project', project)
         this.store.set('chief/generation', d.generation)
+        this.store.set('chief/spoken-last', !!voice)
         this.store.set('chief/mission', guide)
         this.store.set('owner/' + id, redact(text))
         this.store.set('seen/' + id, true)
-        this.memory.record({ project, thread: t.id, ref: id, key: id, issue: ask?.issue, kind: 'instruction', text })
+        this.memory.record({ project, thread: t.id, ref: id, key: id, issue: ask?.issue, kind: voice ? 'spoken' : 'instruction', text })
         // An approval is explicit. Any other answer keeps its hold until Astra records what it means.
         if (ask) this.authority.save({ ...ask, answer: id, route: answer!.approve ? 'proceed' : 'ask' })
         if (answer?.approve) {
@@ -656,6 +693,7 @@ export class Chief {
         criteria: i.acceptance_criteria,
         status: i.status,
         assignee: i.assignee,
+        cancelled: this.store.get<number | null>('cancelled/' + l.project + '/' + l.issue, null) !== null || undefined,
         notes: i.notes,
         attempts,
         reviews: reviews.get(l),
@@ -675,6 +713,10 @@ export class Chief {
         .filter((x) => allowed.includes(x.project) && (!x.issue || issues.some((i) => i.issue === x.issue && i.status !== 'closed')))
         .map(({ cause, sources, ...x }) => x),
       ownerFeedback: this.memory.recent(allowed, 50, 'feedback').find((e) => e.key === e.ref)?.text.slice(0, 900),
+      // Context only. None of these can be cited.
+      spoken: this.memory.recent(allowed, 8, 'spoken').map((e) => ({
+        id: e.ref, at: e.at, text: e.text.slice(0, 600), delivered: !!this.deliveries.find((d) => d.id === e.ref)?.sent,
+      })),
       openDecisions: this.authority.open.map(({ criteria, ...c }) => ({
         ...c, recheck: c.generation !== this.generation,
       })),
@@ -706,7 +748,9 @@ export class Chief {
             ...thread,
             messages: thread.messages.map((m) => ({
               ...m,
-              author: this.store.get('automatic/' + m.id, false)
+              author: this.store.sender(m.id) === 'Spoken message'
+                ? 'owner, spoken'
+                : this.store.get('automatic/' + m.id, false)
                 ? 'supervisor'
                 : m.role === 'user'
                   ? 'owner'
@@ -783,8 +827,10 @@ export class Chief {
         await this.retire(old)
         await this.dispatch(d)
         if (d.target.runId) this.settle('obsolete/' + d.target.id + '/' + d.target.runId, id)
-        return { result: { thread: r.thread, id } }
+        await this.refresh()
+        return { result: { thread: r.thread, id, status: this.fleet.threads.find((t) => t.id === r.thread)?.status ?? 'unknown' } }
       }
+      if (op === 'cancel') return { result: await this.cancel(project, r) }
       if (['decide', 'pause', 'resume', 'instruct', 'lesson', 'create', 'enroll'].includes(op)) this.current(r)
       // Tracking work is not doing it, so the always-ask rules apply at dispatch, where an approval can cover them.
       const reviewed = op === 'create' && r.review ? await bd.show(r.review) : undefined
@@ -811,7 +857,8 @@ export class Chief {
       }
       if (op === 'resume') return { result: await this.resume(project, r) }
       if (op === 'create' || op === 'enroll') {
-        const owner = this.authority.cite(r.owner)
+        const title = op === 'enroll' ? (await bd.show(required(r.issue))).title : r.review ? undefined : required(r.title)
+        const owner = this.cite(r.owner, title)
         const reason = required(r.reason)
         const review = op === 'create' && r.review ? await this.propose(project, r) : undefined
         const i = review
@@ -892,8 +939,9 @@ export class Chief {
           throw Error('Assign a review to fable with readOnly.')
       }
       if (op === 'assign') {
-        const owner = this.authority.cite(r.owner)
+        const owner = this.cite(r.owner)
         const reason = required(r.reason)
+        this.uncancelled(project, issue, owner)
         if (!r.readOnly) this.unheld(project, issue)
         if (latest && (!latest.sent || !replaceable))
           throw Error('Already assigned. Use follow or redirect on ' + latest.target.id)
@@ -944,6 +992,7 @@ export class Chief {
           throw Error('Dependencies or blockers remain')
         this.transaction(() => {
           this.save(d)
+          this.store.set('cancelled/' + project + '/' + issue, null)
           this.memory.record({ project, thread: target.id, issue, ref: id, kind: 'assignment', text })
           this.memory.record({
             project, thread: target.id, issue, ref: owner[0], kind: 'decision',
@@ -960,6 +1009,7 @@ export class Chief {
       this.permitted(row, criteria(subject) + '\n' + wanted, subject)
       if (['follow', 'redirect'].includes(op)) {
         if (row.id !== r.thread) throw Error('Use the current assignment thread')
+        this.uncancelled(project, issue)
         if (this.writable(latest)) this.unheld(project, issue)
         const id = randomUUID()
         const action: Action = {
@@ -998,6 +1048,7 @@ export class Chief {
       if (op === 'verify' && Array.isArray(r.argv)) return { subject: check, thread: row.id }
       if (op === 'close') {
         this.unheld(project, issue)
+        this.uncancelled(project, issue)
         const receipt = this.verification.require(check, required(r.receipt))
         const explanation = required(r.text)
         const evidence =
@@ -1062,6 +1113,48 @@ export class Chief {
         : c.answer ? 'The owner answered. Record proceed or withdraw for it.' : 'It is waiting for the owner.'
       }`)
   }
+  /**
+   * Work the owner cancelled in words. It only holds work back, so speech can do it. Beads is unchanged, and runs are
+   * stopped separately, as with a pause.
+   */
+  private async cancel(project: string, r: Request) {
+    const issue = required(r.issue)
+    const said = this.memory.instruction(required(r.ref)) ?? this.memory.spoken(r.ref!)
+    if (!said) throw Error('Give the owner message that cancels this')
+    if (!this.links.some((l) => l.issue === issue && l.project === project)) throw Error('Enroll this issue first')
+    const i = await this.tracker(project).show(issue)
+    if (!names(said.text, i.title)) throw Error(`That message does not name "${i.title}". Nothing was cancelled. Ask which work the owner means.`)
+    const mine = (d: Delivery) => d.target.projectId === project && d.issue === issue
+    let old: Delivery[] = []
+    this.transaction(() => {
+      old = this.supersede('Cancelled by the owner', mine)
+      const text = `Cancelled: ${required(r.text)}\nOwner: "${said.text}" (${said.kind} ${said.ref})`
+      this.store.set('cancelled/' + project + '/' + issue, this.memory.record({ project, issue, thread: this.session, ref: said.ref, kind: 'cancelled', text }))
+    })
+    await this.retire(old)
+    this.consume(project, issue, 'cancelled')
+    return {
+      cancelled: issue,
+      running: this.fleet.threads.filter((t) => t.status === 'running' && this.deliveries.some((d) => mine(d) && d.target.id === t.id)).map((t) => t.id),
+    }
+  }
+  /** Standing instructions, or a typed message about something else, must not turn speech into new work. */
+  private cite(refs?: string[], title?: string) {
+    const owner = this.authority.cite(refs)
+    if (!this.store.get('chief/spoken-last', false)) return owner
+    const typed = owner.flatMap((ref) => this.memory.instruction(ref) ?? [])
+    if (!typed.length) throw Error('The owner last spoke to you, so cite the typed message that asks for this work, not only "global".')
+    if (title && !typed.some((e) => names(e.text, title)))
+      throw Error(`No typed message you cited names "${title}". Nothing was started. Ask the owner to type it.`)
+    return owner
+  }
+  /** A cancellation outlasts restarts. Only a message the owner typed afterwards can start the work again. */
+  private uncancelled(project: string, issue: string, owner: string[] = []) {
+    const entry = this.store.get<number | null>('cancelled/' + project + '/' + issue, null)
+    const reply = entry !== null && this.authority.since(owner, entry)
+    if (entry !== null && (!reply || declines(reply.text)))
+      throw Error(`The owner cancelled ${issue}. It takes no more work until a message typed after that asks for it. Cite that message in assign.`)
+  }
   /** Records one decision and its route. Only the owner can clear a question of authority. */
   private async decide(project: string, r: Request) {
     const { route, evidence = [], owner = [] } = r
@@ -1069,7 +1162,8 @@ export class Chief {
     const decision = required(r.decision).toLowerCase().replace(/\s+/g, ' ')
     const [text, reason] = [required(r.text), required(r.reason)]
     const act = route === 'proceed' || route === 'review'
-    if (act || owner.length) this.authority.cite(owner)
+    if (act) this.cite(owner)
+    else if (owner.length) this.authority.cite(owner)
     const i = r.issue || act ? await this.tracker(project).show(required(r.issue)) : undefined
     if (i && (act || route === 'ask')) {
       if (i.status === 'closed') throw Error(i.id + ' is closed')
@@ -1531,14 +1625,15 @@ export class Chief {
             failures.push(error(e))
           }
         }
-        const pending = this.deliveries.filter((d) => !d.sent && !d.rejected)
+        // The spoken conversation retries its own messages while it lasts.
+        const pending = this.deliveries.filter((d) => !d.sent && !d.rejected && !(d.spoken && !d.superseded))
         for (const d of pending)
           await attempt(async () => {
             try {
               await this.deliver(d)
             } catch (e) {
               // An obsolete send is dropped and reported to Astra. It is not a service failure.
-              if (!d.rejected || d.origin !== 'worker') throw e
+              if (!d.rejected || (d.origin !== 'worker' && !d.spoken)) throw e
             }
           })
         if (pending.length) await this.refresh()

@@ -5,6 +5,7 @@
     "build": "tsc && vite build",
     "dev": "trap 'kill 0' EXIT; RELAY_MODEL=${RELAY_MODEL:-codex} node --watch --import tsx --experimental-sqlite src/server.ts & vite",
     "start": "npm run build && RELAY_MODEL=${RELAY_MODEL:-codex} node --experimental-sqlite build/src/server.js",
+    "speech:models": "scripts/speech-models.sh",
     "test": "tsc && node --experimental-sqlite --test build/tests/*.test.js",
     "test:memory": "npm run build && node --experimental-sqlite tests/memory-browser.mjs",
     "test:browser": "npm run build && node --experimental-sqlite tests/browser.mjs"
@@ -15,7 +16,8 @@
   "description": "",
   "dependencies": {
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "sherpa-onnx-node": "2.0.4"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
