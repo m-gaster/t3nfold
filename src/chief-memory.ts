@@ -157,6 +157,13 @@ export class ChiefMemory {
   spoken(ref: string) {
     return this.message('spoken', ref)
   }
+  /** The record of why an issue was taken on. Its last line lists the authority. */
+  commitment(project: string, issue: string): Entry | undefined {
+    const row = this.store.db.prepare(`
+      select ${columns} from chief_memory where kind = 'commitment' and project = ? and key = ?
+    `).get(project, 'commit/' + issue)
+    return row && entry(row)
+  }
   private message(kind: string, ref: string): Entry | undefined {
     const row = this.store.db.prepare(`
       select ${columns} from chief_memory where kind = ? and ref = ? and key = ref

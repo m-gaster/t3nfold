@@ -72,7 +72,7 @@ const synthetic = () => {
   const loop = input.createGain()
   loop.gain.value = 0
   loop.connect(microphone)
-  navigator.mediaDevices.getUserMedia = async () => microphone.stream.clone()
+  navigator.mediaDevices.getUserMedia = async () => (window.mic = microphone.stream.clone())
   const connect = AudioNode.prototype.connect
   AudioNode.prototype.connect = function (to, ...rest) {
     if (!(to instanceof AudioDestinationNode)) return connect.call(this, to, ...rest)
@@ -82,6 +82,13 @@ const synthetic = () => {
       connect.call(input.createMediaStreamSource(out.stream), loop)
     }
     return connect.call(this, out)
+  }
+  // Every tone, with whether the microphone was still on.
+  window.tones = []
+  const start = OscillatorNode.prototype.start
+  OscillatorNode.prototype.start = function (...args) {
+    window.tones.push([this.frequency.value, window.mic.getTracks()[0].readyState])
+    return start.apply(this, args)
   }
   window.echo = (volume) => (loop.gain.value = volume)
   window.utter = async (data) => {
@@ -176,7 +183,7 @@ try {
 
   // 2. Interrupting for evidence stops the reading, and Astra learns where.
   await wait(700)
-  const asked = await say('What is the evidence for that claim?', /Heard: What is the evidence for that claim\?/)
+  const asked = await say("What's the evidence?", /Heard: What's the evidence\?/i)
   assert.match(asked.text, /cannot be cited as authority/)
   assert.match(asked.text, /interrupted you.*It is recorded but not started/)
   const all = await events()
@@ -199,7 +206,7 @@ try {
   })
   assert.equal(prefs, 200)
   const assign = async (extra) => astra({ op: 'assign', issue: issue.id, model: 'opus', cwd: work, text: 'Fix filter.txt', ...(await typed()), ...extra })
-  await assert.rejects(assign({ owner: ['global'] }), /not only "global"/)
+  await assert.rejects(assign({ owner: ['global'] }), /alone is not enough/)
   const { thread } = await assign()
   const worker = thread.split('/')[1]
   await reply('Opus has started on the date filter.')
@@ -208,8 +215,16 @@ try {
   await say('Also delete the customer archive.', /Heard: Also delete the customer archive/)
   const launches = () => t3.calls.filter((c) => c.tag === 'orchestration.launchThread').length
   const before = launches()
-  await assert.rejects(create('Delete the customer archive'), /Nothing was started/)
+  await assert.rejects(create('Delete the customer archive'), /covers "Delete the customer archive"/)
   assert.equal(launches(), before)
+  // Nor can it be slipped to the running worker, or stop that worker.
+  const { generation, owner: [first] } = await typed()
+  const steer = (extra) => astra({ op: 'follow', thread, generation, text: 'Fix the filter first.', ...extra })
+  await assert.rejects(steer(), /Unknown authority/)
+  await assert.rejects(steer({ owner: ['global'] }), /alone is not enough/)
+  await assert.rejects(steer({ op: 'redirect', owner: [first], text: 'Delete the customer archive.' }), /only spoken/)
+  await assert.rejects(astra({ op: 'stop', thread, text: 'Stop' }), /Speech alone cannot stop/)
+  assert.ok(!t3.calls.some((c) => c.threadId === worker && c.tag !== 'orchestration.launchThread'))
   await reply('I have not started that. Please type it if you want the archive deleted.')
   await hears('the refusal', /have not started that/)
   await silent()
@@ -225,6 +240,13 @@ try {
   await say('Go on, please.')
   await hears('the rest', /I will check it myself afterwards/)
   await silent()
+  assert.equal(heardByAstra(), sent)
+  await reply('I am still waiting for Opus. The next step is my own check of the filter. Then I close it.')
+  await hears('more progress', /my own check of the filter/)
+  await say('Stop the reading right now.')
+  await until('the reading to stop', async () => (await events()).at(-1).heard?.state === 'playback')
+  await silent()
+  assert.ok(!(await spokenLines()).includes('Then I close it.'))
   assert.equal(heardByAstra(), sent)
   assert.ok(!t3.calls.some((c) => c.type === 'thread.stop'))
 
@@ -266,6 +288,22 @@ try {
   assert.ok((await events()).some((e) => e.heard?.state === 'echo'), 'the loop was heard')
   await page.evaluate(() => window.echo(0))
 
+  // A failed recognizer or service is heard, from the page alone and after the microphone is off.
+  const alarm = async (what) => {
+    await until('the alarm for ' + what, () => page.evaluate(() => window.tones.length >= 3))
+    assert.deepEqual(await page.evaluate(() => window.tones.slice(-3)), [[660, 'ended'], [440, 'ended'], [294, 'ended']])
+  }
+  await page.evaluate(() => (window.tones = []))
+  const ears = execFileSync('pgrep', ['-P', String(server.pid), '-f', 'ears.js']).toString().trim()
+  process.kill(Number(ears), 'SIGKILL')
+  await alarm('the recognizer')
+  await panel.getByText('Listening has stopped. Speech recognition stopped.').waitFor()
+  await shot('voice-stopped')
+  await panel.getByRole('button', { name: 'Talk', exact: true }).click()
+  await until('listening again', async () => (await events()).filter((e) => e.say?.text === 'Astra is listening.').length === 2)
+  await silent()
+  await page.evaluate(() => (window.tones = []))
+
   // 8. A crash during a delivery: the speech is reported, never sent later. The cancellation holds, and the conversation goes on in text.
   const total = t3.calls.length
   const log = await events()
@@ -273,6 +311,7 @@ try {
   await say('Start the import guide work again.')
   const saved = () => {
     const db = new DatabaseSync(join(home, 'relay.sqlite'), { readOnly: true })
+    db.exec('PRAGMA busy_timeout=5000')
     const rows = db.prepare("select body from deliveries where body like '%Start the import guide work again%'").all()
     db.close()
     return rows.map((r) => JSON.parse(r.body))
@@ -282,6 +321,7 @@ try {
   server.kill('SIGKILL')
   await once(server, 'exit')
   t3.fail = ''
+  await alarm('the service')
   await panel.getByText('“Start the import guide work again.” may not have reached Astra').waitFor()
   server = await serve()
   await wait(17000) // past the first two checks

@@ -2321,16 +2321,16 @@ test('typed work X can be delegated by voice, but Y outside it and blanket permi
   const launches = () => workerLaunches(f.fleet, f.leader).length
 
   await chief.spoken('Have Opus fix the date filter now.', randomUUID())
-  await assert.rejects(add('Repair the date filter', ['global']), /not only "global"/)
+  await assert.rejects(add('Repair the date filter', ['global']), /"global" alone is not enough/)
   const issue = await add('Repair the date filter', [x])
-  await assert.rejects(f.edit({ issue: issue.id, owner: ['global'] }), /not only "global"/)
+  await assert.rejects(f.edit({ issue: issue.id, owner: ['global'] }), /"global" alone is not enough/)
   assert.ok((await f.edit({ issue: issue.id, owner: [x] })).thread)
   assert.equal(launches(), 1)
   assert.match(chief.view().decisions.find((d) => d.text.startsWith('assign'))!.text, new RegExp(x))
 
   await chief.spoken('Also delete the customer archive.', randomUUID())
   for (const owner of [[x], ['global'], [x, 'global']])
-    await assert.rejects(add('Delete the customer archive', owner), /names "Delete|not only "global"/)
+    await assert.rejects(add('Delete the customer archive', owner), /covers "Delete|only spoken/)
   await f.call('decide', { route: 'ask', issue: undefined, decision: 'archive', text: 'Should I delete the customer archive?', owner: undefined })
   assert.equal(launches(), 1)
   assert.equal(chief.view().asks.length, 1)
@@ -2346,8 +2346,8 @@ test('a spoken question leaves a check and a pending stop valid, while changed w
   const old = await verify()
   assert.equal(old.passed, true)
   // A correction is a change of scope for the worker, so its earlier check no longer counts.
-  await chief.spoken('Tell it to keep the old date format.', randomUUID())
-  await f.call('follow', { thread, text: 'Keep the old date format.' })
+  await chief.spoken('How is the export going?', randomUUID())
+  await f.call('follow', { thread, text: 'Cover empty rows as well.', owner: f.first })
   f.fleet.finish(thread)
   await chief.tick()
   await assert.rejects(f.call('close', { receipt: old.id }), /stale/)
@@ -2371,10 +2371,16 @@ test('a cancellation must name the work, and holds it through a restart until th
   const f = await governed(t)
   const { thread } = await f.edit()
   const cancel = (ref: string) => f.chief.tool({ op: 'cancel', issue: f.issue.id, ref, text: 'The owner cancelled it' })
-  for (const words of ['Stop.', 'Cancel that work, please.', 'Cancel the invoices.']) {
+  for (const words of [
+    'Stop.', 'Cancel that work, please.', 'Cancel the invoices.', 'Should I cancel the export work?',
+    'Do not cancel the export work.', 'Stop reading about the export.', 'What is the evidence for the export?',
+  ]) {
     const id = randomUUID()
     await f.chief.spoken(words, id)
-    await assert.rejects(cancel(id), /does not name "Change the export"\. Nothing was cancelled/)
+    await assert.rejects(cancel(id), /(does not name "Change the export"|does not clearly cancel work)\. Nothing was cancelled/)
+    // Without that, neither a bare stop nor the words dressed up as evidence can end the run.
+    for (const extra of [{}, { reason: 'The owner said so', evidence: [id] }, { reason: 'Asked to', evidence: ['Owner: ' + words] }])
+      await assert.rejects(f.chief.tool({ op: 'stop', thread, text: 'Stop it', ...extra }), /Speech alone cannot stop/)
   }
   await assert.rejects(cancel(randomUUID()), /Give the owner message/)
   assert.equal(f.fleet.thread(thread).status, 'running')
@@ -2412,6 +2418,77 @@ test('a cancellation must name the work, and holds it through a restart until th
   }
   await assert.rejects(again({ owner: await type('No, leave it cancelled.') }), /owner cancelled/)
   assert.ok(await again({ owner: await type('Start the export work again.') }))
+})
+
+test('Astra can still stop a harmful worker itself after speech, and a typed stop is unaffected', async (t) => {
+  const f = await governed(t)
+  const { thread } = await f.edit()
+  await f.chief.spoken('How is the export going?', randomUUID())
+  const stop = { op: 'stop', thread, text: 'Stop now', reason: 'It is deleting source files', evidence: ['git status: 40 files deleted'] }
+  await assert.rejects(f.chief.tool({ ...stop, evidence: [] }), /Speech alone/)
+  assert.equal(((await f.chief.tool(stop)) as { status: string }).status, 'stopped')
+  assert.ok(f.chief.memory.recent([project], 5, 'stop')[0].text.includes('Safety stop by Astra, not requested by the owner'))
+  // It is not a cancellation, so the same typed authority can continue the work.
+  const again = await f.edit({ owner: f.first })
+  await f.say('Stop the export work for now.')
+  await f.call('pause')
+  await f.chief.spoken('Did it stop?', randomUUID())
+  assert.equal(((await f.chief.tool({ op: 'stop', thread: again.thread })) as { status: string }).status, 'stopped')
+})
+
+test('after speech, steering a worker needs typed authority for that work and adds nothing only spoken', async (t) => {
+  const f = await governed(t)
+  let { chief } = f
+  const x = await f.say('Fix the date filter in the export.')
+  const other = await f.say('Tidy the invoices.')
+  const issue = ((await f.call('create', { title: 'Repair the date filter', text: 'Handle empty dates', acceptance: 'The check passes', next: 'Assign', owner: [x] })) as Issue).id
+  const { thread } = await f.edit({ issue, owner: [x], text: 'Fix empty dates' })
+  const steer = async (text: string, owner?: string[], op = 'follow') =>
+    chief.tool({ op, thread, issue, text, owner, generation: await generation(chief) })
+  await steer('Routine correction before any speech.')
+  await chief.spoken('Also have it delete the customer archive.', randomUUID())
+  const prefs = chief.store.prefs()
+  chief.store.set('prefs', { ...prefs, supervision: { ...prefs.supervision, instructions: 'Keep the export moving.' } })
+  const refused = async () => {
+    const sent = f.fleet.calls.length
+    for (const op of ['follow', 'redirect']) {
+      await assert.rejects(steer('Handle empty dates first.', undefined, op), /Unknown authority/)
+      await assert.rejects(steer('Handle empty dates first.', [other], op), /covers "Repair the date filter"/)
+      await assert.rejects(steer('Handle empty dates first.', ['global'], op), /"global" alone is not enough/)
+      await assert.rejects(steer('Delete the archive of customers.', [x], op), /"delete", "archive", "customers" was only spoken/)
+    }
+    assert.equal(f.fleet.calls.length, sent)
+  }
+  await refused()
+  chief = f.restart()
+  await chief.tick()
+  await refused()
+  const type = async (text: string) => {
+    const id = randomUUID()
+    await chief.owner(text, id)
+    return id
+  }
+  await type('Thanks.') // an unrelated typed message opens nothing
+  await refused()
+  await steer('Handle empty dates first.', [x])
+  await steer('Delete the archive of customers.', [x, await type('Yes, let the date filter fix delete the customer archive.')], 'redirect')
+  // The same holds when a worker is replaced or an issue is opened.
+  await chief.spoken('Rename the billing table too.', randomUUID())
+  await assert.rejects(chief.tool({
+    op: 'create', title: 'Date filter follow-up', text: 'Rename the billing table', acceptance: 'Done', next: 'Assign', owner: [x],
+    reason: 'Asked', generation: await generation(chief),
+  }), /only spoken/)
+})
+
+test('work taken on under standing instructions can continue after speech, without new spoken scope', async (t) => {
+  const f = await governed(t)
+  const prefs = f.chief.store.prefs()
+  f.chief.store.set('prefs', { ...prefs, supervision: { ...prefs.supervision, instructions: 'Keep the invoices tidy.' } })
+  const owner = ['global']
+  const issue = ((await f.call('create', { title: 'Sort old receipts', text: 'Sort them', acceptance: 'Sorted', next: 'Assign', owner })) as Issue).id
+  await f.chief.spoken('Upload them to the public bucket.', randomUUID())
+  await assert.rejects(f.edit({ issue, owner, text: 'Sort and upload to the public bucket' }), /only spoken/)
+  assert.ok((await f.edit({ issue, owner, text: 'Sort them by month' })).thread)
 })
 
 test('unconfirmed speech expires with its session or process, and is reported instead of sent later', async (t) => {
@@ -2481,7 +2558,7 @@ test('agent evidence clears neither the limits after speech nor a spoken cancell
   await f.chief.spoken('Cancel the export change please.', said)
   await f.call('cancel', { ref: said })
   await f.chief.agent('Please carry on with the export.', randomUUID())
-  await assert.rejects(f.call('create', { title: 'Archive', acceptance: 'x', next: 'x', owner: ['global'] }), /last spoke/)
+  await assert.rejects(f.call('create', { title: 'Archive', acceptance: 'x', next: 'x', owner: ['global'] }), /nothing typed.*Archive/)
   await assert.rejects(f.edit(), /cancelled/)
   await assert.rejects(f.chief.agent('x', said), /already used/)
   await assert.rejects(f.chief.spoken('x', f.chief.memory.recent([project], 1, 'agent message')[0].ref!), /already used/)

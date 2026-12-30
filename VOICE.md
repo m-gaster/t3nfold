@@ -27,14 +27,16 @@ A voice in the room, a replayed reply or a recognition error can all look like t
 | Can cancel named work (`cancel`) | yes | yes |
 | Can start the Astra conversation | yes | no |
 
-- **Delegation.** Spoken "start X" works when a typed message asked for X, and the assignment cites that message. While the owner's last message was spoken, `global` alone cannot support create, enroll, assign, proceed or review. New issues also need a cited typed message that shares a word with their title, so spoken "also do Y" is refused by the service and Astra asks for it in writing.
+- **Delegation.** Spoken "start X" works when a typed message asked for X, and the assignment cites that message. Once the owner has spoken since the work was taken on, assign, `follow` and `redirect` all need a cited typed message that covers that issue: one it was taken on under, one that answers a question about it, or one that shares a word with its title. New issues need the last kind. Work taken on under the standing instructions before the speech can go on under them. Otherwise `global` is refused. An unrelated typed message such as "Thanks" does not lift this for work already taken on.
+- **No spoken scope.** The text of a new issue, assignment, `follow` or `redirect` is refused if it contains a word that was spoken but appears in no cited typed message, nor in the issue, its earlier assignments or its latest check. So "also delete the archive" cannot ride along on a correction.
 - **Checks.** Asking a question changes nothing, so a passing check and an unsent stop stay valid. Changed work does need a new check: a correction starts a new worker run, and new criteria no longer match the receipt.
 - **Attribution.** The words, their `spoken` kind and the mark that keeps T3 history from being read as typed are saved in one transaction before anything is sent. `read` shows the author as `owner, spoken`. `status` and a replacement conversation list recent speech as context, with whether it was delivered. The older Focus supervisor, which accepts quotes from user messages, skips it.
 
 ### Stopping the reading is not cancelling work
 
-- Up to three words said over the reading never reach Astra. The reading pauses and the owner hears what was recognized, that no work was cancelled, and how to go on. "Go on" and "stop reading" are handled by the service. A bare "stop" or "cancel that" in silence is treated the same way.
-- `cancel` needs an owner message that names the issue by at least one word of its title. It withdraws unsent work and refuses assign, follow, redirect and close until a typed message sent afterwards asks for the work. This lives in SQLite, so it survives restarts. Beads is unchanged.
+- Up to three words said over the reading reach Astra only as a question, such as "What's the evidence?". Otherwise the reading pauses and the owner hears what was recognized, that no work was cancelled, and how to go on. "Go on" and "stop reading" are handled by the service. A stop of any length that names no work, such as "please just stop all the work now", gets the same question, also in silence. "Stop the reading right now" only stops the reading.
+- `cancel` needs an owner message that names the issue by at least one word of its title. A spoken one must also clearly call the work off: questions, "do not cancel" and remarks about the reading are refused. It withdraws unsent work and refuses assign, follow, redirect and close until a typed message sent afterwards asks for the work. This lives in SQLite, so it survives restarts. Beads is unchanged.
+- Once the owner has spoken since the work was taken on, `stop` is refused unless the issue was cancelled or paused. Astra can still stop a worker for a problem it found itself, with a reason and evidence that do not quote speech. That is recorded as a safety stop, not as the owner's request.
 - Astra then stops the listed workers. `stop` returns the status T3 shows, so Astra can say either that work stopped or that a stop was requested and is not confirmed.
 
 ### Identity and delivery
@@ -47,7 +49,7 @@ A voice in the room, a replayed reply or a recognition error can all look like t
 ### Interruption, echo and late replies
 
 - Speech pauses playback at once, before recognition. If it was noise or an echo, playback resumes from the interrupted sentence. If it was real, the rest of that reply is dropped and Astra is told which sentence was interrupted.
-- The browser's echo cancellation is on. As a second check, words are ignored when at least 70% of their word pairs were just read aloud, including "stop" and "do not". Once an echo has been noticed, short fragments are ignored too, and playback stops only when real words are recognized. Until then a short fragment gets one spoken question.
+- The browser's echo cancellation is on. As a second check, words are ignored when at least 70% of their word pairs were just read aloud, including "stop" and "do not". Once an echo has been noticed, short fragments are ignored too, and playback stops only when real words are recognized. Until then a short fragment gets one spoken question. A short question that opens like the sentence being read counts as a possible echo.
 - Nothing is read aloud while the owner speaks or a message is being delivered.
 - A reply that answers an earlier message, after a newer one was sent, is still read, introduced as "About your earlier message". A worker result is read as an update.
 - "Give me a briefing" and close variants run the existing **Get briefing** capture. Hearing it does not mark anything reviewed.
@@ -72,11 +74,13 @@ These would let speech do more, so they are not built.
 
 ## Known limits
 
-- Whether a typed message covers the work is still Astra's judgment. The shared-word check is blunt: it refuses some valid titles and accepts "export" for any export work.
-- `follow` and `redirect` need no citation, so speech can steer a running worker within its issue. Astra must refuse added scope there.
-- After a voice session, new issues that no typed message names wait until the owner types again, even with standing instructions.
+- **Title overlap.** Astra writes the title, and one shared word of four or more letters is enough. "Fix the export" therefore also covers an issue called "Delete the export". Words of three letters or fewer, such as CSV or API, do not count, so some valid titles are refused. The check stops accidents. Whether the message really covers the work is Astra's judgment, visible in the record.
+- **Spoken words.** The scope check compares words, not meaning. It misses a paraphrase ("erase client records" for "delete the customer archive") and short words, and it refuses an innocent word that happened to be spoken first. It looks at the last 50 spoken messages.
+- For work that does not exist yet, any later typed message ends the restriction on standing instructions.
+- A safety stop rests on what Astra states. The service cannot tell whether the problem is real.
 - Without echo cancellation, a real "stop" that matches the sentence being read is ignored, and speech mixed with an echo may be misheard. Use headphones there.
-- If the service crashes, reading stops and only the open page says so. Words recognized in the moment before they were saved are known to that page alone.
+- If the service, the recognizer or the microphone fails, the page turns the microphone off, plays three falling tones and shows why. The tones need the page to stay open and do not say what failed. A recognizer that hangs without stopping is not noticed.
+- After a crash, words recognized in the moment before they were saved are known to the open page alone.
 - A pause of 0.7 s ends an utterance, so a hesitant instruction can arrive as two messages.
 - Astra's own shell in T3 is outside these controls, as before.
 

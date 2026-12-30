@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { asks } from './authority.js'
 import type { Chief } from './chief.js'
 import { Rejected } from './t3.js'
 import type { ChiefVoiceEvent, Message } from './types.js'
@@ -42,16 +43,20 @@ export function sentences(markdown: string) {
 const briefing = /^(?:please |can you |could you )*(?:(?:give|read|get|tell) me )?(?:(?:a|the|my) )?(?:brief me|briefing)(?: please)?$/
 
 const goOn = /^(?:please )?(?:go on|continue|carry on|keep (?:going|reading)|resume reading)(?: please)?$/
-const quiet = /^(?:please )?(?:(?:stop|pause|quit) (?:reading|talking|speaking)|be quiet)(?: please)?$/
-const bare = /^(?:please )?(?:(?:stop|cancel|pause)(?: it| that| this| everything)?|wait|halt|hold on|hang on)(?: please)?$/
+const stopping = /^(?:stop|cancel|pause|halt|wait|hold|hang|quit|enough|quiet|shush)$/
+const aboutReading = /^(?:reading|talking|speaking|briefing|playback|playing|audio|voice)$/
+const filler = /^(?:a|all|already|and|astra|be|can|could|everything|for|hey|i|immediately|it|just|me|minute|moment|no|now|of|off|ok|okay|on|please|right|said|second|shut|so|that|the|there|this|thing|to|up|us|well|will|would|you|jobs?|tasks?|work|workers?)$/
+/** A stop of any length that names no work. It is about the reading if it says so, and otherwise unclear. */
+function stop(w: string[]) {
+  if (!w.some((x) => stopping.test(x)) || !w.every((x) => [stopping, aboutReading, filler].some((r) => r.test(x)))) return
+  return w.some((x) => aboutReading.test(x)) && !w.some((x) => /^(?:jobs?|tasks?|work|workers?)$/.test(x)) ? 'reading' : 'unclear'
+}
 /**
  * Too little to act on. "Stop" can mean the reading or the work, and it is often misheard ("Job", "Stock"), so up to
- * three words said over the reading never reach Astra. The owner is asked instead.
+ * three words said over the reading reach Astra only as a question. Otherwise the owner is asked.
  */
-const unclear = (text: string, interrupting: boolean) => {
-  const w = words(text)
-  return bare.test(w.join(' ')) || (interrupting ? w.length <= 3 : w.length === 1 && !/^(?:yes|no)$/.test(w[0]))
-}
+const unclear = (w: string[], interrupting: boolean, question: boolean) =>
+  stop(w) === 'unclear' || (!question && (interrupting ? w.length <= 3 : w.length === 1 && !/^(?:yes|no)$/.test(w[0])))
 const service = (l?: Line) => !!l?.message.startsWith('service/')
 
 /** Turns recognized speech into messages to Astra, and Astra's replies into sentences to play. */
@@ -109,11 +114,15 @@ export class Conversation {
     if (this.finals.has(id)) return
     this.finals.add(id)
     this.talking = false
-    const plain = words(text).join(' ')
+    const w = words(text)
+    const plain = w.join(' ')
     // A few words could be the owner, so ask, unless the speakers are known to be heard.
-    const short = words(text).length < 4
+    const short = w.length < 4
     const match = echoes(text, this.near.join(' '))
-    const echo = short ? this.echoey && !!this.near.length && (match || !bare.test(plain)) : match
+    // An echo cut short is the start of the sentence being read, so a question that opens like it is not trusted.
+    const [first = ''] = w, [opening] = words(this.near[0] ?? '')
+    const question = asks.test(text) && !match && !(short && opening && (opening.startsWith(first) || first.startsWith(opening)))
+    const echo = short ? this.echoey && !!this.near.length && (match || !(question || stop(w))) : match
     if (!text || echo) {
       if (echo) this.emit({ heard: { id, text, state: 'echo' } })
       this.echoey ||= echo
@@ -131,11 +140,11 @@ export class Conversation {
     const cut = service(this.cut) ? this.kept : (this.cut ?? this.kept)
     this.cut = undefined
     const resume = !!cut && goOn.test(plain)
-    const hush = quiet.test(plain)
-    if (!resume && !hush && !briefing.test(plain) && unclear(text, !!cut || !!this.near.length)) {
+    const hush = stop(w) === 'reading'
+    if (!resume && !hush && !briefing.test(plain) && unclear(w, !!cut || !!this.near.length, question)) {
       this.kept = cut
       this.paused = !!cut
-      this.garbled = !bare.test(plain)
+      this.garbled = !stop(w)
       this.emit({ heard: { id, text, state: 'unclear' } })
       return this.say(
         `I heard "${text.replace(/\W+$/, '')}". ${cut ? 'I only stopped reading. ' : ''}I have not cancelled or changed any work. ` +

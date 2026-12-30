@@ -74,11 +74,23 @@ export const declines = (text: string) =>
   /^\W*(?:no|nope|nah|not|don['’]?t|do not|never|stop|cancel|wait|hold|declined?|reject(?:ed)?|denied)\b/i.test(text)
 
 const generic = /^(?:about|again|also|back|been|cancel|could|does|from|have|instead|into|issue|just|more|must|need|only|please|project|should|start|stop|task|that|them|then|there|this|want|what|when|will|with|work|worker|would|your)s?$/
+const terms = (s: string) => (s.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []).filter((w) => !generic.test(w))
+const alike = (a: string, b: string) => a.startsWith(b) || b.startsWith(a)
 /** Whether the message mentions this work by at least one word of its title. Blunt, so use it only to refuse. */
 export function names(message: string, title: string) {
-  const terms = (s: string) => (s.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []).filter((w) => !generic.test(w))
-  return terms(message).some((a) => terms(title).some((b) => a.startsWith(b) || b.startsWith(a)))
+  return terms(message).some((a) => terms(title).some((b) => alike(a, b)))
 }
+/** Words in the request that came from speech and appear in nothing that was typed or already part of the work. */
+export function onlySpoken(request: string, spoken: string, known: string) {
+  const [said, before] = [terms(spoken), terms(known)]
+  return [...new Set(terms(request))].filter((w) => said.some((s) => alike(w, s)) && !before.some((k) => alike(w, k)))
+}
+export const asks = /^\W*(?:(?:and|so|but|ok|okay|well|wait)\W+)?(?:what|why|how|who|whose|when|where|which|is|are|was|were|did|does|has|have you|do (?:you|we|they)|should|any)\b/i
+/** Whether speech clearly calls off work. A question, a refusal to cancel or a remark about the reading does not. */
+export const cancels = (text: string) =>
+  /\b(?:cancel|stop|halt|abandon|drop|scrap|call off)\b/i.test(text) && !asks.test(text) &&
+  !/\b(?:don['’]?t|do not|never|not)\s+(?:\w+\s+)?(?:cancel|stop|halt|abandon|drop|scrap|call off)\b/i.test(text) &&
+  !/\b(?:reading|talking|speaking)\b/i.test(text)
 
 /** What Astra decided, on whose authority, and what still needs the owner. Beads keeps task status. */
 export class Authority {
