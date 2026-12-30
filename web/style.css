@@ -345,7 +345,7 @@ dialog.chief[open]{margin:0 0 0 auto;width:min(620px,100vw);height:100dvh;max-wi
 .chiefBriefing{max-height:46dvh;overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere}
 .chiefBriefing h3{margin:16px 0 4px;font-size:1rem}
 .chief-ask .act{margin:8px 0;gap:10px}
-.chief-ask .act>div{flex-wrap:wrap;gap:10px}
+.chief-ask .act>div{display:flex;flex-wrap:wrap;gap:10px}
 .chief-ask details{white-space:pre-wrap;overflow-wrap:anywhere}
 .interrupt{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:18px;margin:8px auto;padding:10px 18px;width:min(860px,calc(100vw - 28px));border-radius:13px;background:#f6eedb}
 .interrupt p{margin:0;color:var(--ink);overflow-wrap:anywhere;max-height:30dvh;overflow:auto}
