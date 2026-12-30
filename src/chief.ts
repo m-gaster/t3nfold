@@ -397,17 +397,15 @@ export class Chief {
     const { target: t } = d
     const open = (why: string) => this.reject(d, 'The T3 chat was not settled after closure: ' + why)
     const found = this.fleet.threads.find((x) => x.id === t.id)
-    if (!found) return open('it is unavailable')
+    if (!found) return // Keep the saved run pending while the chat is unavailable.
     if (modeFor(this.store.prefs().supervision, t) === 'manual') return open('supervision is Manual')
-    try {
-      this.fleet.assertTarget(found, t)
-    } catch (e) {
-      return open(error(e))
-    }
     const now = await this.fleet.read(t.id)
+    // A different model can finish the same assignment. Settlement only targets the chat and run.
+    if (now.environmentId !== t.environmentId || now.projectId !== t.projectId || canonical(now.cwd) !== canonical(t.cwd))
+      return open('the destination changed')
     if (!now.settled) {
       if (!t.runId || now.runId !== t.runId) return open('it has a different run')
-      if (now.status === 'running' || now.pending.length) return open('it is still active')
+      if (now.status === 'running' || now.pending.length) return // Retry this same run after it finishes.
       const asked = now.messages.findLast((m) => m.role === 'user')
       if (asked && ![`automatic/${asked.id}`, `seen/${asked.id}`].some((key) => this.store.get(key, false)))
         return open('it has a message from outside the assignment')
@@ -2144,6 +2142,15 @@ export class Chief {
     const pause = 'paused/' + project + '/' + issue
     if (i.status !== 'deferred' && this.store.get(pause, null)) this.store.set(pause, null)
     if (i.status === 'closed') {
+      // Older versions permanently rejected model changes. Replay the saved closure once,
+      // never a newly observed run or a chat successfully settled and later reopened.
+      for (const d of deliveries) {
+        if (d.origin !== 'closure' || d.issue !== issue || d.target.projectId !== project || d.sent ||
+            !d.rejected?.startsWith('The T3 chat was not settled after closure: T3 used ')) continue
+        delete d.rejected
+        this.save(d)
+        await this.deliver(d)
+      }
       this.consume(project, issue, 'closed')
       return
     }
