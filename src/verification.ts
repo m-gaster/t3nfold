@@ -15,7 +15,7 @@ export type Receipt = Subject & {
   text: string
 }
 
-function git(cwd: string, ...args: string[]) {
+export function git(cwd: string, ...args: string[]) {
   return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: Infinity })
 }
 

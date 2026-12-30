@@ -22,6 +22,45 @@ Keep the fallback tracker and task sequence required by the epic. No new externa
 
 Use T3 auto mode inside the selected worktree under the installed approval reviewer. A pending permission becomes one recorded blocker and one batched ask. Pursue other work. Refresh an expired lease only while the recorded identity is still the assignee. A failed supervisor turn is distinct from missing conversation history. Record downtime and permit redelivery of an unconfirmed command with its original ID. For the live proof inject the incomplete fix via the external test harness, outside the supervisor's instructions and memory. Check that its own failing receipt motivates the correction, routine work creates no owner requests, and one final briefing reports the outcome.
 
+## Independent review
+
+**Goal.** Astra gets a substantive Fable challenge on a consequential decision, finding or design, answers it, asks for another round where useful, and gives a recommendation that says what the review changed. A review that did not happen can never look like one that did.
+
+**Each round is a tracked task.** A round is its own Beads issue. It goes through the existing `create`, read-only `assign`, wake, `follow`, `stop` and `close` operations. There is no other dispatch path, so claims, stable command IDs, restart recovery and exclusions apply unchanged. Beads holds the exact request, status and Astra's response. SQLite holds the link from the task to the version under review, and Fable's stored answer with its thread, model and run.
+
+**Steps.**
+
+1. `create` with `review` (the issue under review), `text` (the exact proposal), an `evidence` array and optional `cwd`, `base` and `path`. The server writes the request with the issue criteria as the goal. For a file or code change it requires a clean commit and pins the merge base, head and a digest of the changed blobs.
+2. `assign` to `fable` with `readOnly`. The server sends the tracked request. From round two it adds the earlier requests, answers and responses.
+3. `verify` the objections, then `close` the review task with the receipt and Astra's response. This is the ordinary close, with the same receipt and destination checks, and it also needs a stored answer. The evidence adds the review state, verdict, thread, model, run and change.
+4. `create` another round if useful. It is refused while any earlier round is still open, whatever its state. An answered round cannot be reassigned or continued, so a new assessment always has a new task.
+5. `recommend` on the original issue with `text`, `effect` and `disagreement`. The server adds the actual state of every round to the note in Beads.
+
+`reviews` returns every round in full. `status` lists them under the original issue.
+
+| State | Meaning |
+| --- | --- |
+| missing | no review, not dispatched, or its thread is gone or excluded |
+| pending, running, blocked | dispatch unconfirmed, in progress or changing, or waiting on a T3 request |
+| unknown | no confirmed run, an unreadable thread, or a request that is not part of the last run |
+| failed | refused, stopped, errored, wrong model or workspace, or finished without a verdict line |
+| completed | an answer ending in `VERDICT: agree` or `VERDICT: object` from the assigned model, on the current version |
+| stale | answered, but the change or criteria now differ or can no longer be compared, or the thread continued before Astra closed the round |
+
+State is derived on each read. One unreadable review shows as unknown and does not hold back status or other wakes.
+
+**Crediting an answer.** The verdict must be in the last message, belong to the thread's latest run, and answer a request in that same run. The server lists the thread again after loading its messages and stores nothing if the destination, run or revision moved. Once stored, the answer stays readable. If the thread later disappears or changes model or workspace, the round says so and the ordinary close is refused.
+
+**Recovering a failed round.** Use `follow` if Fable finished without a verdict, or `stop` and `assign` the same task again. If neither works, `close` with `abandon: true` and the reason. This is allowed only for a review that is not running and has no answer, or whose answered thread is gone or changed. It needs no receipt. Beads records the round as abandoned with its last state, and a late answer does not change that.
+
+**Judgment.** Verdicts gate nothing. Astra can defend, revise, or recommend without a completed review, and the record says so. The guidance is to stop when no material disagreement remains or after three rounds. The server does not enforce it.
+
+**What the model and run prove.** The model is the one T3 has selected for the thread. T3 can report that the provider ran a different model, and this check does not read that. The run is T3's latest run for the thread, matched to the run ID on each message. Neither is a signed statement from the provider.
+
+**What Fable sees.** `reviews` shows the tracked request. The message sent adds the assignment line and, from round two, the earlier requests, answers and responses. T3 and the provider add their own instructions, such as global and project files, and they are not recorded here. Earlier answers come from T3 history after credential-shaped text is hidden. Fable runs in a live worktree. The commits are pinned, but uncommitted or later files there are also visible, and nothing proves that Fable ran the given diff command.
+
+**Known limits.** Read-only is an instruction to Fable, not a T3 restriction. The verdict line shows that Fable finished, not that the review was good. A text-only proposal has no file to compare, so only changed criteria make it stale. If the service stops between creating a review task in Beads and storing its link, that task is not counted as a round.
+
 ## Local evidence
 
 The T3 protocol probe on 2026-12-30 selected codex / gpt-6.3-astra in the chief/runtime worktree. A fresh client read the same conversation after each turn. The first run reported 89d8468, the correct path and roadmap heading. The second recalled “kingfisher” and returned the exact package test script. T3 recorded completed command_execution items for both runs. See [the probe](https://app.t3.codes/threads/2bb4911f-4a4b-462e-9323-84a2499ee135/8300ee08-ac3a-4bf6-9846-64e466827621). Fable 5.2 reviewed independently through the installed Claude provider. The design accepts a dependency on T3 availability and model access.
