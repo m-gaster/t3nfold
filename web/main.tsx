@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
+import type { ChiefBriefingView } from '../src/chief-briefing.js'
 import type { Action, Chat, Decision, Message as Entry, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
 import { MemorySearch } from './MemorySearch.js'
 import { Rich } from './Rich.js'
@@ -968,8 +969,10 @@ type Chief = {
   error?: string
   pending?: string[] // requests from Astra that wait for your answer in T3
   summary: string
+  briefing?: ChiefBriefingView
 }
-const chiefApi = (body?: { text: string; command: string } | { summary: string }) =>
+const chiefApi = (body?: { text: string; command: string } | { summary: string } |
+  { briefing: string } | { reviewBriefing: string; sources: number[] }) =>
   serial('chief', () => api<Chief>('/api/chief', body))
 const chiefStates: Record<string, string> = {
   running: 'Working',
@@ -1079,6 +1082,7 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
   const [text, setText] = useState(drafts.get('chief') ?? '')
   const { busy, run, alert } = useRequest()
   const log = useRef<HTMLDivElement>(null)
+  const composer = useRef<HTMLTextAreaElement>(null)
   const atEnd = useRef(true)
   const asks = chief?.pending ?? []
   useEffect(() => {
@@ -1103,6 +1107,14 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
   useLayoutEffect(() => {
     if (atEnd.current) log.current!.scrollTop = log.current!.scrollHeight
   }, [chief?.messages.length, chief?.messages.at(-1)?.text, asks.length])
+  useEffect(() => {
+    const messages = log.current!
+    const resize = new ResizeObserver(() => {
+      if (atEnd.current) messages.scrollTop = messages.scrollHeight
+    })
+    resize.observe(messages)
+    return () => resize.disconnect()
+  }, [])
   const working = !down && !asks.length && chief?.online && chief.status === 'running'
   const send = () =>
     run(async () => {
@@ -1145,6 +1157,19 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
         )}
       </div>
       {chief && <ChiefSummary summary={chief.summary} put={put} />}
+      {chief?.url && <ChiefBriefing
+        briefing={chief.briefing}
+        online={chief.online && !down}
+        put={put}
+        discuss={(id) => {
+          const prefix = `About briefing ${id}: `
+          if (!text.startsWith(prefix)) {
+            setText(prefix + text)
+            drafts.set('chief', prefix + text)
+          }
+          composer.current?.focus()
+        }}
+      />}
       <div
         className="messages"
         ref={log}
@@ -1197,6 +1222,7 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
         >
           <textarea
             data-autofocus
+            ref={composer}
             rows={2}
             aria-label="Message to Astra"
             placeholder={working ? 'Add to or change what Astra is doing' : 'Give Astra an objective or ask a question'}
@@ -1228,6 +1254,73 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
         </form>
       </div>
     </Dialog>
+  )
+}
+
+function ChiefBriefing({ briefing, online, put, discuss }: {
+  briefing?: ChiefBriefingView
+  online: boolean
+  put: (chief: Chief) => void
+  discuss: (id: string) => void
+}) {
+  const [shown, show] = useState(false)
+  const { busy, run, alert } = useRequest()
+  const unreviewed = briefing?.evidence.filter((source) => !source.context && !source.reviewed) ?? []
+  const request = () => run(async () => {
+    const key = 'chief/briefing'
+    const id = attempts.get(key) ?? crypto.randomUUID()
+    attempts.set(key, id)
+    try {
+      put(await chiefApi({ briefing: id }))
+      show(true)
+    } catch (e) {
+      if ((e as Error).cause === 409) attempts.delete(key)
+      throw e
+    }
+    attempts.delete(key)
+  })
+  return (
+    <section className="chiefBriefing" aria-label="Since-last-review briefing">
+      <div className="briefingActions">
+        <button className="link" disabled={busy || !online} onClick={request}>Get briefing</button>
+        {briefing && <button className="link" aria-expanded={shown} onClick={() => show(!shown)}>
+          Briefing sources {unreviewed.length > 0 && `(${unreviewed.length} new)`}
+        </button>}
+      </div>
+      {alert}
+      {shown && briefing && (
+        <>
+          <div className="briefingSources" tabIndex={0} aria-label="Captured sources">
+            <p>Captured {stamp(briefing.at)} · {briefing.projects.join(', ') || 'No visible projects'}</p>
+            <p>Recorded Astra activity. Other or unavailable conversations may be missing.</p>
+            {briefing.scopeChanged && <p>Some captured sources are outside the currently visible scope.</p>}
+            {!briefing.evidence.length && <p>No new evidence in this packet’s visible scope.</p>}
+            {briefing.evidence.map((source) => (
+              <details key={source.id}>
+                <summary>
+                  Source {source.id} · {source.label} · {source.project}
+                  {source.context ? ' · Prior context' : source.reviewed ? ' · Reviewed' : ''}
+                </summary>
+                <p>{stamp(source.at)}{source.issue && ` · ${source.issue}`}{source.ref && ` · Reference ${source.ref}`}</p>
+                <p className="sourceText">{source.text}</p>
+                {source.url && <a className="threadOpen" href={source.url} target="_blank" rel="noopener noreferrer">
+                  Open original in T3
+                </a>}
+              </details>
+            ))}
+            {briefing.more && <p>More new evidence is available. Review this batch to move on to it.</p>}
+          </div>
+          {briefing.evidence.length > 0 && <div className="briefingActions">
+            <button className="link" onClick={() => discuss(briefing.id)}>Discuss this briefing</button>
+            {unreviewed.length > 0 && <button className="link" disabled={busy || !online} onClick={() => run(async () => {
+              put(await chiefApi({ reviewBriefing: briefing.id, sources: unreviewed.map((source) => source.id) }))
+            })}>
+              Mark sources reviewed
+            </button>}
+          </div>}
+        </>
+      )}
+    </section>
   )
 }
 
