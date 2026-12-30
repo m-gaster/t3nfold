@@ -107,8 +107,8 @@ export async function startT3(home, projects = [
     if (fixture.fail === 'reject') return { message: 'This thread cannot take that right now.' }
     if (tag === 'orchestration.launchThread') {
       const t = thread(c.threadId, c.title, 'running', 'Starting.', { projectId: c.projectId })
-      Object.assign(t.row, { modelSelection: c.modelSelection, providerInstanceId: c.modelSelection.instanceId, runtimeMode: c.runtimeMode })
-      t.projection.messages = [{
+      if (c.modelSelection) Object.assign(t.row, { modelSelection: c.modelSelection, providerInstanceId: c.modelSelection.instanceId, runtimeMode: c.runtimeMode })
+      if (c.initialMessage) t.projection.messages = [{
         id: c.initialMessage.messageId, role: 'user', createdBy: 'user', text: c.initialMessage.text, createdAt: at(0),
       }]
       threads.push(t)

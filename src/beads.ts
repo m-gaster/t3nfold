@@ -190,6 +190,22 @@ export class Beads {
     await bd(await this.tracker(), ['update', `--append-notes=${text}`, '--json', '--', id])
   }
 
+  /** Moves an issue between states, keeping its claim. Refused if the issue changed since it was read. */
+  async move({ id, status, assignee = '' }: Issue, to: string, text: string): Promise<void> {
+    required({ text })
+    await bd(await this.tracker(), [
+      'update',
+      `--status=${to}`,
+      `--if-status=${status}`,
+      `--if-assignee=${assignee}`,
+      `--append-notes=${text}`,
+      ...(assignee ? [`--actor=${assignee}`] : []),
+      '--json',
+      '--',
+      id,
+    ])
+  }
+
   /** Writes the evidence and closes in one guarded update; bd exits 13 if the claim has changed. */
   async close(id: string, actor: string, evidence: string): Promise<void> {
     required({ actor, evidence })

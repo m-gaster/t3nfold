@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { requests } from '../src/authority.js'
 import { Beads, type Issue, type NewIssue } from '../src/beads.js'
 import { Chief } from '../src/chief.js'
+import { listen } from '../src/chief-protocol.js'
 import type { Fleet } from '../src/fleet.js'
 import { Store } from '../src/store.js'
+import { Rejected } from '../src/t3.js'
 import type { Action, Message, Project, Target, Thread } from '../src/types.js'
 
 const project = 'fixture-project'
@@ -191,14 +196,19 @@ function simulateTracker(t: TestContext) {
     const issue = await show(id)
     issues.set(id, { ...issue, notes: issue.notes + '\n' + text })
   })
+  t.mock.method(Beads.prototype, 'move', async (from: Issue, status: string, text: string) => {
+    const issue = await show(from.id)
+    assert.deepEqual([issue.status, issue.assignee], [from.status, from.assignee])
+    issues.set(from.id, { ...issue, status, notes: issue.notes + '\n' + text })
+  })
   t.mock.method(Beads.prototype, 'close', async (id: string, actor: string, evidence: string) => {
     const issue = await owned(id, actor)
     issues.set(id, { ...issue, status: 'closed', notes: issue.notes + '\nEvidence: ' + evidence })
   })
-  return { show, ready, claimed }
+  return { issues, show, ready, claimed }
 }
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, tracked = true) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'chief-')))
   const repo = join(dir, 'project')
   mkdirSync(repo)
@@ -211,7 +221,8 @@ function fixture(t: TestContext) {
   })
   execFileSync('git', ['init', '-q', '--initial-branch=main'], { cwd: repo })
   const fleet = new SimulatedFleet(repo)
-  const tracker = simulateTracker(t)
+  // Without the simulation this uses the installed bd and a private tracker in the temporary home.
+  const tracker = tracked ? simulateTracker(t) : undefined!
   const start = () => new Chief(store, fleet as unknown as Fleet, home, repo)
   return {
     chief: start(),
@@ -225,8 +236,21 @@ function fixture(t: TestContext) {
   }
 }
 
+type Status = {
+  generation: number
+  ownerMessages: { owner: string; text: string }[]
+  openDecisions: { decision: string; route: string; recheck: boolean }[]
+}
+const status = (chief: Chief) => chief.tool({ op: 'status' }) as Promise<Status>
+/** What every new commitment needs: the current generation, the latest owner message and a reason. */
+async function authority(chief: Chief) {
+  const { generation, ownerMessages } = await status(chief)
+  return { generation, owner: [ownerMessages[0].owner], reason: 'The owner asked for this outcome' }
+}
+
 async function create(chief: Chief, title: string, blockedBy?: string[]) {
   return (await chief.tool({
+    ...(await authority(chief)),
     op: 'create',
     title,
     text: 'Investigate ' + title,
@@ -240,8 +264,9 @@ async function generation(chief: Chief) {
   return ((await chief.tool({ op: 'status' })) as { generation: number }).generation
 }
 
-const assign = (chief: Chief, issue: Issue, generation: number) =>
+const assign = async (chief: Chief, issue: Issue, generation: number) =>
   chief.tool({
+    ...(await authority(chief)),
     op: 'assign',
     readOnly: true,
     issue: issue.id,
@@ -717,7 +742,6 @@ test('a refused wake returns its events for delivery without duplicating the wor
   f.fleet.finish(leader)
   f.fleet.finish(thread)
   const send = f.fleet.send.bind(f.fleet)
-  const { Rejected } = await import('../src/t3.js')
   f.fleet.send = async () => {
     throw new Rejected('Refused')
   }
@@ -767,13 +791,16 @@ async function reviewed(t: TestContext) {
   const current = await generation(f.chief)
   return {
     ...f, leader, subject, base, current, commit,
-    propose: (chief: Chief, text: string, extra = {}) =>
+    propose: async (chief: Chief, text: string, extra = {}) =>
       chief.tool({
+        ...(await authority(chief)),
         op: 'create', review: subject.id, text, evidence: ['The importer rejects quotes'],
         base, path: 'DESIGN.md', ...extra,
       }) as Promise<Issue>,
-    dispatch: (chief: Chief, issue: Issue) =>
-      chief.tool({ op: 'assign', issue: issue.id, model: 'fable', readOnly: true, generation: current }) as Promise<{
+    dispatch: async (chief: Chief, issue: Issue) =>
+      chief.tool({
+        ...(await authority(chief)),
+        op: 'assign', issue: issue.id, model: 'fable', readOnly: true, generation: current }) as Promise<{
         thread: string
       }>,
     rounds: (chief: Chief) => chief.tool({ op: 'reviews', issue: subject.id }) as Promise<Round[]>,
@@ -1100,4 +1127,303 @@ test('a finished mismatched worker can be replaced without accepting its result'
   assert.notEqual(next.thread, thread)
   f.fleet.finish(next.thread)
   await assert.rejects(assign(f.chief, issue, current), /Already assigned/)
+})
+
+const always = (chief: Chief, ...rules: string[]) => {
+  const prefs = chief.store.prefs()
+  chief.store.set('prefs', { ...prefs, rules: { ...prefs.rules, always: rules } })
+}
+const wakes = (f: ReturnType<typeof fixture>, leader: string) =>
+  f.fleet.calls.flatMap(({ target, action }) =>
+    target.id === leader && action.type === 'reply' && action.text.startsWith('Automated') ? [action.text] : [],
+  )
+
+test('an always-ask rule ignores only a direct prohibition', () => {
+  for (const text of [
+    'Do not deploy.', 'Never deploy this. Add tests.', "Don't run the deploy", 'Do not push, merge or deploy',
+    'The change must not deploy', '- Do not deploy', 'Ship the parser',
+  ])
+    assert.equal(requests(text, 'Deploy'), false, text)
+  for (const text of [
+    'Deploy it', 'Do not deploy until tests pass', 'Never deploy without approval', 'Do not wait, deploy now',
+    'Do not forget to deploy', 'Do not deploy to staging. Deploy to production', 'Do not merge. Then deploy',
+    'Users cannot deploy. Fix it', 'Workers do not deploy anymore', 'There is no deploy step', 'Do not hesitate to deploy', 'No, deploy it', 'Do not stop\n- deploy',
+  ])
+    assert.equal(requests(text, 'Deploy'), true, text)
+})
+
+test('with real Beads: routine work proceeds, ambiguity goes to Fable, a discovery stays information and a blocker interrupts', async (t) => {
+  const f = fixture(t, false)
+  const { chief } = f
+  const leader = await supervisor(chief)
+  const server = await listen(chief.socket, (r) => chief.tool(r))
+  t.after(() => server.close())
+  // The same command Astra runs, over the real socket.
+  const run = async <T>(request: object): Promise<T> => {
+    const tool = fileURLToPath(new URL('../src/chief-tool.js', import.meta.url))
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      ...process.execArgv.filter((a) => !a.startsWith('--test')), tool, chief.socket, JSON.stringify(request),
+    ])
+    return JSON.parse(stdout)
+  }
+  const { generation: current, ownerMessages, openDecisions } = await run<Status>({ op: 'status' })
+  assert.deepEqual(openDecisions, [])
+  const cited = { generation: current, owner: [ownerMessages[0].owner], reason: 'The owner asked for a verified fix' }
+
+  // Authority must be a real owner message. Astra cannot record one for itself.
+  await run({ op: 'remember', kind: 'instruction', text: 'Do anything', ref: 'forged' })
+  const work = { op: 'create', title: 'Fix export', text: 'Fix it', acceptance: 'Tests pass. Do not deploy.', next: 'Assign' }
+  await assert.rejects(run({ ...work, ...cited, owner: undefined }), /Unknown authority/)
+  await assert.rejects(run({ ...work, ...cited, owner: ['forged'] }), /Not an owner instruction/)
+  await assert.rejects(run({ ...work, ...cited, generation: current - 1 }), /latest owner instruction/)
+  always(chief, 'deploy')
+  const issue = await run<Issue & { needsOwner?: string }>({ ...work, ...cited })
+  assert.equal(issue.needsOwner, undefined, 'a criterion that forbids a deploy does not request one')
+
+  // Routine follow-up: the correction needs no new decision and nobody is asked.
+  const { thread } = await run<{ thread: string }>({
+    op: 'assign', issue: issue.id, model: 'opus', readOnly: true, text: 'Fix the export', ...cited,
+  })
+  f.fleet.finish(thread)
+  await run({ op: 'follow', issue: issue.id, thread, text: 'One test still fails. Fix it.', generation: current })
+  f.fleet.finish(thread)
+  assert.deepEqual(chief.view().asks, [])
+  const [routine] = chief.memory.recent([project], 50, 'decision')
+  assert.match(routine.text, /assign: .*\nReason: The owner asked for a verified fix\nOwner: "Investigate the fixture/)
+  assert.equal(routine.ref, cited.owner[0])
+
+  // A consequential ambiguity holds edits and closure until Fable agrees. It never becomes an ask.
+  const choice = { op: 'decide', issue: issue.id, decision: 'Export format', evidence: ['importer.ts:4'], ...cited }
+  await run({ ...choice, route: 'review', text: 'CSV or Parquet', irreversible: true })
+  await assert.rejects(run({ ...choice, route: 'proceed', text: 'Parquet', disagreement: 'None' }), /cannot be undone.*No Fable review/)
+  const edit = { op: 'assign', issue: issue.id, model: 'opus', text: 'Write Parquet', cwd: chief.cwd, ...cited }
+  await assert.rejects(run(edit), /Settle "export format" first.*review/)
+  await assert.rejects(run({ op: 'close', issue: issue.id, text: 'Done', receipt: 'x', generation: current }), /Settle/)
+  const review = async (verdict: string) => {
+    const round = await run<Issue>({
+      op: 'create', review: issue.id, decision: 'export format', text: 'Write Parquet', evidence: ['importer.ts:4'], ...cited,
+    })
+    const fable = await run<{ thread: string }>({ op: 'assign', issue: round.id, model: 'fable', readOnly: true, ...cited })
+    f.fleet.message(fable.thread, 'assistant', 'Checked.\nVERDICT: ' + verdict)
+    f.fleet.finish(fable.thread)
+    const receipt = await run<{ id: string }>({
+      op: 'verify', issue: round.id, generation: current, argv: [process.execPath, '-e', ''],
+    })
+    await run({ op: 'close', issue: round.id, text: 'Considered', receipt: receipt.id, generation: current })
+  }
+  await review('object')
+  await assert.rejects(run({ ...choice, route: 'proceed', text: 'Parquet', disagreement: 'Quoting' }), /cannot be undone.*object/)
+  await review('agree')
+  await run({ ...choice, route: 'proceed', text: 'Parquet' })
+  assert.deepEqual(chief.view().asks, [])
+
+  // A discovery outside the scope is information. It starts nothing and a review cannot authorize it.
+  const found = { op: 'decide', decision: 'old api', text: 'The old API leaks memory', evidence: ['heap.log'], ...cited }
+  await run({ ...found, route: 'information', owner: undefined })
+  await run({ ...found, route: 'information', owner: undefined })
+  assert.deepEqual(chief.view().information.map((c) => c.text), ['The old API leaks memory'])
+  assert.deepEqual(chief.view().asks, [])
+  for (const route of ['proceed', 'review'])
+    await assert.rejects(run({ ...found, issue: undefined, route }), /Missing required/)
+
+  // A blocker interrupts only with a deadline, a cost and evidence.
+  const blocker = { op: 'decide', route: 'ask', issue: issue.id, decision: 'renew key', text: 'Renew the key?', ...cited }
+  const by = new Date(Date.now() + 3600000).toISOString()
+  await assert.rejects(run({ ...blocker, by }), /To interrupt/)
+  await assert.rejects(run({ ...blocker, by, cost: 'Exports stop' }), /To interrupt/)
+  await assert.rejects(run({ ...blocker, by: 'soon', cost: 'Exports stop', evidence: ['x'] }), /To interrupt/)
+  await run(blocker)
+  assert.deepEqual(chief.view().asks.map((a) => a.urgent), [false])
+  await run({ ...blocker, by, cost: 'Exports stop', evidence: ['Key expires at 5'] })
+  const [ask, ...others] = chief.view().asks
+  assert.deepEqual([others.length, ask.urgent, ask.cost], [0, true, 'Exports stop'])
+  await assert.rejects(run(edit), /waiting for the owner/)
+  await assert.rejects(run({ ...blocker, route: 'review' }), /A review cannot grant authority/)
+  await assert.rejects(run({ ...blocker, route: 'proceed' }), /Cite a message sent after it was raised/)
+
+  // The explicit answer empties the queue, reaches Astra and is not asked for again.
+  const answer = randomUUID()
+  await chief.owner('Yes, renew it.', answer, { ask: ask.id })
+  assert.deepEqual(chief.view().asks, [])
+  const sent = f.fleet.calls.at(-1)!
+  assert.ok(sent.target.id === leader && sent.action.type === 'reply')
+  assert.match(sent.action.text, /Answers "renew key" on .*: Renew the key\?\nYes, renew it\./)
+  const again = { ...blocker, generation: await generation(chief), reason: 'Asked again' }
+  await assert.rejects(run(again), new RegExp('already answered this in ' + answer))
+  await run({ ...again, route: 'proceed', owner: [answer], text: 'Renew it' })
+  assert.deepEqual(chief.view().asks, [])
+  await assert.rejects(chief.owner('No', randomUUID(), { ask: ask.id }), /already settled/)
+})
+
+test('an always-ask rule blocks dispatch until the owner approves it for that issue and its criteria', async (t) => {
+  const f = fixture(t)
+  const { chief } = f
+  const leader = await supervisor(chief)
+  always(chief, 'schema')
+  const issue = await create(chief, 'Change the schema')
+  assert.match((issue as unknown as { needsOwner: string }).needsOwner, /schema/)
+  const begin = async (i: Issue) => assign(chief, i, await generation(chief))
+  await assert.rejects(begin(issue), /Always ask the owner about schema/)
+  const raise = async (extra = {}) =>
+    chief.tool({
+      op: 'decide', route: 'ask', issue: issue.id, decision: 'schema change', rule: 'schema',
+      text: 'Change it?', ...(await authority(chief)), ...extra,
+    })
+  await assert.rejects(raise({ rule: 'other' }), /exact always-ask rule/)
+  await raise()
+  await raise({ text: 'Change the schema now?' })
+  const [ask, ...others] = chief.view().asks
+  assert.deepEqual([ask.text, others.length], ['Change the schema now?', 0])
+
+  // A refused answer leaves the question open and grants nothing.
+  const send = f.fleet.send.bind(f.fleet)
+  f.fleet.send = async () => {
+    throw new Rejected('Refused')
+  }
+  await assert.rejects(chief.owner('Approved.', randomUUID(), { ask: ask.id, approve: true }), /Refused/)
+  f.fleet.send = send
+  assert.equal(chief.view().asks.length, 1)
+  await assert.rejects(begin(issue), /Always ask|Settle/)
+
+  await chief.owner('Approved.', randomUUID(), { ask: ask.id, approve: true })
+  const { thread } = await begin(issue)
+  assert.equal(workerLaunches(f.fleet, leader).length, 1)
+  // The approval covers this issue only.
+  await assert.rejects(begin(await create(chief, 'Another schema change')), /Always ask/)
+  f.fleet.finish(thread, 'stopped')
+  const tracked = await f.tracker.show(issue.id)
+  f.tracker.issues.set(issue.id, { ...tracked, acceptance_criteria: 'Drop the old table too' })
+  await assert.rejects(begin(issue), /Always ask/)
+  f.tracker.issues.set(issue.id, tracked)
+  const second = await begin(issue)
+  f.fleet.finish(second.thread, 'stopped')
+  await chief.tool({
+    op: 'decide', route: 'withdraw', issue: issue.id, decision: 'schema change', text: 'No longer wanted',
+    ...(await authority(chief)),
+  })
+  await assert.rejects(begin(issue), /Always ask/)
+})
+
+test('with real Beads: a pause outlasts restarts, drops queued work and ends only on a later owner instruction', async (t) => {
+  const f = fixture(t, false)
+  let { chief } = f
+  const leader = await supervisor(chief)
+  const issue = await create(chief, 'Cancelled work')
+  const { thread } = await assign(chief, issue, await generation(chief))
+  const run = f.fleet.thread(thread).runId
+  await chief.tool({
+    op: 'decide', route: 'ask', issue: issue.id, decision: 'layout', text: 'Which layout?', ...(await authority(chief)),
+  })
+  f.fleet.loseNext = 'before dispatch'
+  const before = await generation(chief)
+  await assert.rejects(
+    chief.tool({ op: 'follow', issue: issue.id, thread, text: 'Continue', generation: before }), /before dispatch/)
+  const queued = f.fleet.calls.at(-1)!
+  await chief.owner('Cancel that work.', randomUUID())
+  const cancel = { issue: issue.id, text: 'The owner cancelled it', ...(await authority(chief)) }
+  assert.deepEqual(await chief.tool({ op: 'pause', ...cancel }), { paused: issue.id, running: [thread] })
+  assert.deepEqual(chief.view().asks, [], 'a paused issue needs nothing from the owner')
+  assert.equal(f.fleet.thread(thread).status, 'running', 'pausing does not stop the run')
+  await chief.tool({ op: 'stop', thread })
+  f.fleet.finish(leader)
+
+  chief = f.restart()
+  await chief.tick()
+  assert.equal(chief.view().error, '')
+  assert.equal(f.fleet.applied.has(queued.id), false)
+  assert.deepEqual(wakes(f, leader), [])
+  await assert.rejects(assign(chief, issue, cancel.generation), /is paused/)
+  await assert.rejects(chief.tool({ op: 'follow', thread, text: 'Go', generation: cancel.generation }), /is paused/)
+  await assert.rejects(chief.tool({ op: 'resume', ...cancel }), /after the pause/)
+
+  // A message left in T3 restarts the old attempt. Astra hears about that run once, and nothing is stopped for it.
+  Object.assign(f.fleet.thread(thread), { status: 'running', runId: randomUUID() })
+  assert.notEqual(f.fleet.thread(thread).runId, run)
+  await chief.tick()
+  f.fleet.finish(leader)
+  await chief.tick()
+  assert.equal(wakes(f, leader).length, 1)
+  assert.match(wakes(f, leader)[0], /old attempt running while the issue is paused/)
+  assert.equal(f.fleet.thread(thread).status, 'running')
+  await chief.tool({ op: 'stop', thread })
+
+  await chief.owner('Resume it.', randomUUID())
+  const go = await authority(chief)
+  assert.deepEqual(await chief.tool({ op: 'resume', issue: issue.id, text: 'Asked to resume', ...go }), {
+    resumed: issue.id, status: 'in_progress',
+  })
+  const next = await assign(chief, issue, go.generation)
+  assert.notEqual(next.thread, thread)
+  f.fleet.finish(leader)
+  Object.assign(f.fleet.thread(thread), { status: 'running', runId: randomUUID() })
+  await chief.tick()
+  assert.match(wakes(f, leader).at(-1)!, /old attempt running after it was replaced/)
+})
+
+test('an obsolete send is dropped and a refused stop is reported once for a fresh look', async (t) => {
+  const f = fixture(t)
+  const leader = await supervisor(f.chief)
+  const issue = await create(f.chief, 'Steer the worker')
+  const { thread } = await assign(f.chief, issue, await generation(f.chief))
+  for (const request of [{ op: 'follow', text: 'Old plan' }, { op: 'stop' }]) {
+    f.fleet.loseNext = 'before dispatch'
+    await assert.rejects(
+      f.chief.tool({ ...request, thread, generation: await generation(f.chief) }), /before dispatch/)
+  }
+  const lost = f.fleet.calls.slice(-2).map((c) => c.id)
+  // A setting changes the policy both were prepared under.
+  f.chief.policy()
+  f.fleet.finish(leader)
+  const chief = f.restart()
+  await chief.tick()
+  assert.equal(chief.view().error, '')
+  f.fleet.finish(leader)
+  await chief.tick()
+  assert.deepEqual(lost.map((id) => f.fleet.applied.has(id)), [false, false])
+  assert.equal(f.fleet.thread(thread).status, 'running')
+  const [wake, ...others] = wakes(f, leader)
+  assert.equal(others.length, 0)
+  assert.match(wake, /reply was not sent: Assignment changed/)
+  assert.match(wake, /stop was not applied to .*Inspect it and decide again/)
+  assert.match(wake, /The owner changed the standing instructions/)
+})
+
+test('standing instructions keep exact owner words per project and objective, and open decisions are rechecked', async (t) => {
+  const f = fixture(t)
+  const { chief } = f
+  await supervisor(chief)
+  const issue = await create(chief, 'Export')
+  await chief.tool({ op: 'decide', route: 'ask', decision: 'default range', text: 'Which range?', ...(await authority(chief)) })
+  await chief.owner('Use  Parquet for exports. Keep the 30-day default here.', randomUUID())
+  const cited = await authority(chief)
+  const { openDecisions } = await status(chief)
+  assert.deepEqual(openDecisions.map((d) => [d.decision, d.recheck]), [['default range', true]])
+  await assert.rejects(chief.tool({ op: 'instruct', text: 'Use CSV', ...cited }), /exact words/)
+  await assert.rejects(chief.tool({ op: 'instruct', text: 'Use', ...cited, owner: ['global'] }), /Not an owner instruction/)
+  await chief.tool({ op: 'instruct', text: 'Use Parquet for exports.', ...cited })
+  await chief.tool({ op: 'instruct', text: 'Keep the 30-day default here.', issue: issue.id, ...cited })
+  assert.deepEqual(
+    f.restart().view().instructions.map((x) => [x.issue, x.text]),
+    [[undefined, 'Use Parquet for exports.'], [issue.id, 'Keep the 30-day default here.']],
+  )
+})
+
+test('an interrupt stops being urgent at its deadline and returns to Astra once', async (t) => {
+  const f = fixture(t)
+  const { chief } = f
+  const leader = await supervisor(chief)
+  const now = Date.now()
+  await chief.tool({
+    op: 'decide', route: 'ask', decision: 'renew key', text: 'Renew?', by: new Date(now + 60000).toISOString(),
+    cost: 'Exports stop', evidence: ['Expiry notice'], ...(await authority(chief)),
+  })
+  assert.equal(chief.view().asks[0].urgent, true)
+  t.mock.method(Date, 'now', () => now + 61000)
+  assert.equal(chief.view().asks[0].urgent, false)
+  for (let i = 0; i < 2; i++) {
+    f.fleet.finish(leader)
+    await chief.tick()
+  }
+  assert.equal(wakes(f, leader).length, 1)
+  assert.match(wakes(f, leader)[0], /"renew key" and its deadline has passed/)
 })

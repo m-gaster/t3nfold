@@ -146,9 +146,17 @@ export class ChiefMemory {
     `).run(JSON.stringify(ids))
   }
 
-  recent(projects: string[], limit = 20): Entry[] {
+  /** A message the owner sent. Only the service records these with their own ID as the key. */
+  instruction(ref: string): Entry | undefined {
+    const row = this.store.db.prepare(`
+      select ${columns} from chief_memory where kind = 'instruction' and ref = ? and key = ref
+    `).get(ref)
+    return row && entry(row)
+  }
+
+  recent(projects: string[], limit = 20, kind?: string): Entry[] {
     return this.store.db.prepare(`
-      select ${columns} from chief_memory where ${inScope} order by id desc limit ?
-    `).all(...this.scope(projects).map((ids) => JSON.stringify(ids)), limit).map(entry)
+      select ${columns} from chief_memory where ${inScope} and kind = coalesce(?, kind) order by id desc limit ?
+    `).all(...this.scope(projects).map((ids) => JSON.stringify(ids)), kind ?? null, limit).map(entry)
   }
 }

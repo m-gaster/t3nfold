@@ -101,14 +101,28 @@ createServer(async (req, res) => {
           if (typeof data.reviewBriefing === 'string')
             return end(200, await chief.reviewBriefing(data.reviewBriefing, data.sources))
           if (typeof data.summary === 'string') await chief.editSummary(data.summary)
-          else return end(200, await chief.owner(data.text, data.command))
+          else
+            return end(
+              200,
+              await chief.owner(
+                data.text,
+                data.command,
+                typeof data.ask === 'string' ? { ask: data.ask, approve: data.approve === true } : undefined,
+              ),
+            )
           return end(200, chief.view())
         } catch (e) {
           return end(e instanceof Rejected ? 409 : 502, { error: (e as Error).message })
         }
       }
       if (path === '/api/prefs') {
+        const policy = () => {
+          const { supervision, rules } = store.prefs()
+          return JSON.stringify([supervision, rules.always])
+        }
+        const before = policy()
         observer.configure(data)
+        if (policy() !== before) chief.policy()
         if (data.excludedProjects || data.excludedThreads) void observer.sync()
         return end(200, observer.snapshot())
       }

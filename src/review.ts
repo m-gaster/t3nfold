@@ -6,6 +6,8 @@ export type Answer = { id: string; thread: string; model: string; run: string; v
 /** Links a tracked review task to the exact version of the work it assesses. */
 export type Review = {
   subject: string
+  /** The open decision this round is about, if any. */
+  decision?: string
   round: number
   criteria: string
   cwd: string

@@ -237,6 +237,58 @@ try {
   await log.evaluate((e) => e.scrollTo(0, e.scrollHeight))
   await shot('chief-waiting')
 
+  // A time-sensitive question interrupts wherever you are. Others wait in the briefing.
+  chief = { ...chief, pending: [], status: 'idle' }
+  await page.keyboard.press('Escape')
+  await closed()
+  const interrupt = page.locator('.interrupt')
+  assert.equal(await interrupt.count(), 0)
+  const by = new Date(Date.now() + 3600000).toISOString()
+  const urgent = {
+    id: 'a1', issue: 't3-1', text: 'Renew the signing key?', reason: 'Only you can approve the cost.',
+    evidence: ['Key expires at 17:00'], by, cost: 'Exports stop for every customer.', rule: 'renewal', urgent: true,
+  }
+  const later = { id: 'a2', text: 'Which name should the export use?', reason: 'A matter of taste.', evidence: [], urgent: false }
+  chief = {
+    ...chief, asks: [urgent, later],
+    information: [{ id: 'i1', text: 'The old API leaks memory.', reason: 'Outside this work.', evidence: ['heap.log'] }],
+    instructions: [{ project: 'p', issue: 't3-1', ref: 'm', text: 'Keep the 30-day default.' }],
+    decisions: [{ id: 1, at: now, issue: 't3-1', text: 'assign: t3-1 to opus.\nReason: You asked for the fix.' }],
+  }
+  await interrupt.getByText('Renew the signing key?').waitFor({ timeout: 7000 })
+  assert.ok(!(await interrupt.innerText()).includes(later.text))
+  await shot('chief-interrupt')
+  await page.setViewportSize({ width: 360, height: 844 })
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await shot('chief-interrupt-360')
+  await page.setViewportSize({ width: 1360, height: 850 })
+  await page.keyboard.press('i')
+  await page.locator('.inboxPanel').getByText('Renew the signing key?').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.inboxPanel').waitFor({ state: 'detached' })
+  await interrupt.getByRole('button', { name: 'Answer' }).click()
+  const question = panel.locator('.chief-ask', { hasText: urgent.text })
+  await question.getByText('Cost of waiting: Exports stop for every customer.').waitFor()
+  await question.getByText('Why Astra is asking').click()
+  await question.getByText('Key expires at 17:00').waitFor()
+  await question.scrollIntoViewIfNeeded()
+  await shot('chief-ask')
+  await question.getByRole('button', { name: 'Approve “renewal” for t3-1' }).click()
+  await panel.locator('.chief-user', { hasText: 'Approved.' }).waitFor()
+  assert.deepEqual({ ...posts.at(-1), command: '' }, { text: 'Approved.', command: '', ask: 'a1', approve: true })
+  chief = { ...chief, asks: [later] }
+  await question.waitFor({ state: 'detached' })
+  await panel.getByRole('button', { name: 'Questions and decisions · 1 question, 1 to read' }).click()
+  await panel.getByText('The old API leaks memory.').waitFor()
+  await panel.getByText('“Keep the 30-day default.”').waitFor()
+  await shot('chief-briefing')
+  await panel.getByLabel('Answer: ' + later.text).fill('Report')
+  await panel.getByRole('button', { name: 'Send answer' }).click()
+  await panel.locator('.chief-user', { hasText: 'Report' }).waitFor()
+  assert.deepEqual({ ...posts.at(-1), command: '' }, { text: 'Report', command: '', ask: 'a2' })
+  chief = { ...chief, asks: [], information: [], instructions: [], decisions: [] }
+  await panel.getByRole('button', { name: /^Questions and decisions/ }).waitFor({ state: 'detached' })
+
   // Offline, with the server's own explanation.
   chief = { ...chief, online: false, status: 'unknown', error: 'T3 could not be reached.', pending: [] }
   await says('T3 is offline')
@@ -279,7 +331,7 @@ try {
     await open()
   }
   assert.deepEqual(errors, [])
-  console.log('Astra conversation passed: empty, retry, connecting, running, steering, formatting, summary, waiting, offline, Inbox, reload and phone.')
+  console.log('Astra conversation passed: empty, retry, connecting, running, steering, formatting, summary, waiting, interrupt, briefing, offline, Inbox, reload and phone.')
 } finally {
   await browser?.close()
   await dev.close()

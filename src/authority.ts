@@ -1,0 +1,176 @@
+import { randomUUID } from 'node:crypto'
+import type { ChiefMemory } from './chief-memory.js'
+import type { Store } from './store.js'
+import { redact } from './t3.js'
+
+export const routes = ['proceed', 'review', 'ask', 'information', 'withdraw'] as const
+export type Route = (typeof routes)[number]
+/** The latest route for one decision. The full history stays in memory. */
+export type Choice = {
+  id: string
+  project: string
+  issue?: string
+  decision: string
+  route: Route
+  text: string
+  reason: string
+  evidence: string[]
+  owner: string[]
+  /** For an ask that interrupts: when the answer is needed and what waiting costs. */
+  by?: string
+  cost?: string
+  /** The always-ask rule that this ask is about. */
+  rule?: string
+  irreversible?: boolean
+  disagreement?: string
+  /** Reviews that existed when this choice went to review. They do not settle it. */
+  rounds?: number
+  criteria?: string
+  generation: number
+  at: string
+  /** Memory entry of this choice. Only a later owner message can answer it. */
+  entry: number
+  answer?: string
+}
+export type Instruction = { project: string; issue?: string; ref: string; text: string }
+
+const content = [
+  'route', 'text', 'reason', 'evidence', 'owner', 'by', 'cost', 'rule', 'irreversible', 'disagreement', 'criteria',
+] as const
+const plain = (s: string) => s.replace(/\s+/g, ' ').trim()
+// Only an instruction counts. "Users cannot deploy" and "there is no deploy" describe work, not a limit.
+const negated =
+  /^[\s\-*"'“(]*(?:(?:please\s+)?(?:do not|don['’]t|never)|.*\b(?:must|should) not)\s+(?:(?:an?|any|the|to|run|start|make|perform|trigger)\s+|(?:[\w-]+,\s+)*[\w-]+,?\s+or\s+)*$/i
+const qualified = /^[^.;!?\n]*\b(?:unless|until|till|except|before|without|only|if|when|but|yet|first)\b/i
+/**
+ * Whether the text may ask for something the rule covers. Only a direct prohibition is ignored, such as
+ * "do not deploy". Anything unclear counts as a request, because a needless ask is the safer mistake.
+ */
+export function requests(text: string, rule: string) {
+  const [body, phrase] = [text.toLowerCase(), rule.trim().toLowerCase()]
+  if (!phrase) return false
+  for (let at = body.indexOf(phrase); at >= 0; at = body.indexOf(phrase, at + phrase.length)) {
+    const sentence = body.slice(0, at).split(/[.;!?:\n]/).at(-1)!
+    if (!negated.test(sentence) || qualified.test(body.slice(at + phrase.length))) return true
+  }
+  return false
+}
+
+/** What Astra decided, on whose authority, and what still needs the owner. Beads keeps task status. */
+export class Authority {
+  constructor(private store: Store, private memory: ChiefMemory) {
+    store.db.exec(
+      'create table if not exists choices(project text, issue text, decision text, body text not null, primary key(project,issue,decision))',
+    )
+  }
+  private get choices(): Choice[] {
+    const hidden = this.store.prefs().excludedProjects
+    return this.store.db
+      .prepare('select body from choices order by rowid')
+      .all()
+      .map((r) => JSON.parse(String(r.body)) as Choice)
+      .filter((c) => !hidden.includes(c.project))
+  }
+  find(project: string, issue: string | undefined, decision: string) {
+    return this.choices.find((c) => c.project === project && c.issue === issue && c.decision === decision)
+  }
+  /** Asks, reviews and information that nothing has settled yet. */
+  get open() {
+    return this.choices.filter((c) => !c.answer && ['ask', 'review', 'information'].includes(c.route))
+  }
+  /** What must be settled before this issue is changed or closed. */
+  hold(project: string, issue: string) {
+    return this.open.find((c) => c.project === project && c.issue === issue && c.route !== 'information')
+  }
+  /** The ask that an owner message settled. */
+  answered(ref: string) {
+    return this.choices.find((c) => c.route === 'ask' && c.answer === ref)
+  }
+  save(c: Choice) {
+    this.store.db
+      .prepare('insert into choices values(?,?,?,?) on conflict do update set body=excluded.body')
+      .run(c.project, c.issue ?? '', c.decision, JSON.stringify(c))
+  }
+  record(c: Omit<Choice, 'id' | 'at' | 'entry'>) {
+    const clean = {
+      ...c, text: redact(c.text), reason: redact(c.reason), cost: c.cost && redact(c.cost),
+      evidence: c.evidence.map(redact), disagreement: c.disagreement && redact(c.disagreement),
+    }
+    const old = this.find(c.project, c.issue, c.decision)
+    const said = (x: Omit<Choice, 'id' | 'at' | 'entry'>) => JSON.stringify(content.map((k) => x[k]))
+    if (old && !old.answer && said(old) === said(clean)) {
+      this.save({ ...old, generation: c.generation }) // Asked again without a change.
+      return old
+    }
+    const entry = this.memory.record({
+      project: c.project, issue: c.issue, kind: 'decision', ref: c.owner[0],
+      text: [
+        `${c.route}: ${c.decision}. ${clean.text}`, 'Reason: ' + clean.reason,
+        c.owner.length && 'Owner: ' + this.quote(c.owner),
+        c.evidence.length && 'Evidence: ' + clean.evidence.join('; '),
+        clean.cost && `Needed by ${c.by}. Cost of waiting: ${clean.cost}`,
+        clean.disagreement && 'Unresolved disagreement: ' + clean.disagreement,
+      ].filter(Boolean).join('\n'),
+    })
+    const next: Choice = { ...clean, id: randomUUID(), at: new Date().toISOString(), entry }
+    this.save(next)
+    return next
+  }
+  quote(refs: string[]) {
+    return refs
+      .map((ref) =>
+        ref === 'global' ? 'standing instructions' : `"${plain(this.memory.instruction(ref)!.text).slice(0, 200)}" (${ref})`,
+      )
+      .join('; ')
+  }
+  /** Accepts only messages the owner sent, or "global" for the standing instructions in Autonomy. */
+  cite(refs?: string[]) {
+    if (!Array.isArray(refs) || !refs.length)
+      throw Error('Unknown authority. Cite the owner instruction, ask the owner, or report this as information.')
+    for (const ref of refs)
+      if (ref === 'global' ? !this.store.prefs().supervision.instructions.trim() : !this.memory.instruction(ref))
+        throw Error('Not an owner instruction: ' + ref)
+    return refs
+  }
+  /** The first cited owner message that came after an entry. */
+  since(refs: string[] | undefined, entry: number) {
+    return refs?.find((ref) => (this.memory.instruction(ref)?.id ?? 0) > entry)
+  }
+
+  private approval(project: string, issue: string, rule: string) {
+    return ['approved', project, issue, rule].join('/')
+  }
+  /** Only the owner's own button press reaches this. It covers one rule on one issue as it stands. */
+  approve({ project, issue, rule, criteria }: Choice, granted: boolean) {
+    this.store.set(this.approval(project, issue!, rule!), granted ? criteria : null)
+  }
+  /** The first always-ask rule that this work needs an approval for. */
+  rule(project: string, text: string, issue?: { id: string; criteria: string }) {
+    return this.store.prefs().rules.always.find(
+      (rule) =>
+        requests(text, rule) &&
+        !(issue && this.store.get(this.approval(project, issue.id, rule), null) === issue.criteria),
+    )
+  }
+
+  get instructions() {
+    const hidden = this.store.prefs().excludedProjects
+    return this.store.get<Instruction[]>('chief/instructions', []).filter((x) => !hidden.includes(x.project))
+  }
+  /** Keeps the owner's exact words for a project or one issue. `replaces` drops earlier ones by ref or text. */
+  instruct(next: Instruction, replaces: string[] = []) {
+    const scoped = (x: Instruction) => x.project === next.project && x.issue === next.issue
+    const all = this.store.get<Instruction[]>('chief/instructions', [])
+    const old = all.filter((x) => scoped(x) && (replaces.includes(x.ref) || replaces.includes(x.text)))
+    if (replaces.some((r) => !old.some((x) => x.ref === r || x.text === r))) throw Error('No such instruction in this scope')
+    const text = plain(next.text)
+    if (text && !plain(this.memory.instruction(next.ref)!.text).includes(text))
+      throw Error("Quote the owner's exact words")
+    if (!text && !old.length) throw Error('Give an instruction to add or replace')
+    this.store.set('chief/instructions', [
+      ...all.filter((x) => !old.includes(x) && !(scoped(x) && x.text === text)),
+      ...(text ? [{ ...next, text }] : []),
+    ])
+    return this.instructions.filter(scoped)
+  }
+}
