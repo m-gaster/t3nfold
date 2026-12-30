@@ -73,7 +73,7 @@ const codex = await startCodex(home, (method, params) => {
   const line = params.text.replace(/<\/?read>/g, '')
   const said = improvise || line
   improvise = ''
-  mouth = mouth.then(() => Promise.all([words('assistant', ' ' + said, 90), echoing && wait(300).then(() => words('user', ' ' + line, 90))])).catch(() => {})
+  mouth = mouth.then(() => Promise.all([words('assistant', ' ' + said, 250), echoing && wait(300).then(() => words('user', ' ' + line, 250))])).catch(() => {})
 })
 /** Replaces the microphone, and keeps the voice's audio element and every event the service sends. */
 const synthetic = () => {
@@ -259,6 +259,7 @@ try {
   const idle = await until('the routine wake', () => /changed the standing instructions/.test(toAstra().at(-1).text) && toAstra().at(-1))
   // The thread list calling it over does not end the turn. A real failure does.
   t3.assistantReply(leader, 'I am still running the tests.', 'commentary')
+  await astra({ op: 'status' }) // refresh the service before checking the in-progress turn
   await panel.getByText('I am still running the tests.').waitFor()
   t3.runStatus(leader, 'running', 'failed')
   await astra({ op: 'status' })

@@ -106,7 +106,7 @@ test('a line is read once its last word was said, and what follows is muted', as
   f.say(' PM.')
   await read
   assert.equal(f.mutes(), 0) // its sound is still playing
-  await f.wait()
+  await f.wait(60)
   assert.equal(f.mutes(), 1)
 })
 

@@ -89,8 +89,8 @@ export class Transcript {
       })
       if (this.next !== line) return
       if (!read) continue
-      // The sound ends a little after its words. After that, nothing the voice adds by itself is heard.
-      this.idle = setTimeout(this.mute, this.pause)
+      // The sound ends up to 1.2 s after its words. After that, nothing the voice adds by itself is heard.
+      this.idle = setTimeout(this.mute, this.pause * 1.5)
       return
     }
     throw Error('The voice did not read Astra’s reply as written. The reply is on screen.')
