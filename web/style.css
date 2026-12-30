@@ -66,13 +66,14 @@ summary{cursor:pointer;font-size:.95rem}details{padding:13px 0;border-block:1px 
 @media(min-height:660px){main:has(.peek){padding-bottom:29svh}}
 @media(max-height:700px){.summary{padding:12px 17px}.summary p{font-size:.94rem;line-height:1.45;margin-bottom:4px}}
 body:has(dialog[open]){overflow:hidden}
-dialog.inboxPanel{width:min(980px,94vw);padding:0;max-height:90dvh;overflow:hidden}
+dialog.inboxPanel{width:100vw;height:100dvh;max-width:none;max-height:none;padding:0;border:0;border-radius:0;overflow:hidden}
+dialog.inboxPanel[open]{display:flex;flex-direction:column}
 .inboxPanel .dialoghead{margin:0;padding:22px 30px 6px}
 .inboxPanel .tabs{padding-inline:30px;gap:24px}
 .inboxPanel .tabs .icon{margin-left:auto;margin-right:-8px}
 .inboxPanel .tabs .current{font-weight:550}
 .inboxPanel #query{width:calc(100% - 60px);margin:8px 30px 17px}
-.split{display:grid;grid-template-columns:45% 55%;height:min(565px,calc(90dvh - 146px));border-top:1px solid var(--line);margin-top:-1px}
+.split{display:grid;grid-template-columns:minmax(340px,2fr) 3fr;flex:1;min-height:0;border-top:1px solid var(--line);margin-top:-1px}
 #results,#preview{overflow:auto;scrollbar-width:thin;scrollbar-color:#d6dbd2 transparent;overscroll-behavior:contain}
 #results{padding:12px;scroll-padding:12px}
 .entry{position:relative}
@@ -86,7 +87,7 @@ dialog.inboxPanel{width:min(980px,94vw);padding:0;max-height:90dvh;overflow:hidd
 .row.viewing{background:#eaf0e7}
 @media(hover:hover){.row:not(.viewing):hover{background:#f4f6ef}}
 #preview{background:#f4f6ef;border-left:1px solid var(--line)}
-.read{padding:clamp(22px,3vw,40px);animation:arrive .16s ease-out}
+.read{max-width:760px;padding:clamp(22px,3vw,40px);animation:arrive .16s ease-out}
 .read h3{margin:10px 0 22px;font:400 clamp(1.7rem,2.4vw,2.15rem)/1.17 var(--serif);letter-spacing:-.035em;text-wrap:balance}
 .read h4{font-size:.91rem;font-weight:600;letter-spacing:-.01em;margin:19px 0 5px}
 .read p{font-size:1rem;line-height:1.55;color:#4b594e;text-wrap:pretty}
@@ -94,14 +95,12 @@ dialog.inboxPanel{width:min(980px,94vw);padding:0;max-height:90dvh;overflow:hidd
 .read .outline{background:transparent}
 .read .outline:hover{background:#ffffff80}
 .mobilePreview{display:none}
-.emptyList{display:block;height:auto;min-height:198px;text-align:center}.emptyList #preview{display:none}
+.emptyList{display:block;text-align:center}.emptyList #preview{display:none}
 @media(max-width:760px){
- dialog.inboxPanel{width:min(94vw,540px)}
  .inboxPanel .dialoghead{padding:15px 20px 4px}
  .inboxPanel .tabs{padding-inline:20px;gap:17px}
  .inboxPanel #query{width:calc(100% - 40px);margin:6px 20px 10px}
- .split{display:block;height:min(630px,calc(89dvh - 131px))}
- .split.emptyList{height:auto}
+ .split{display:block}
  #preview{display:none}
  #results{padding:7px;height:100%}
  .row{padding:14px 13px 15px;position:relative}
