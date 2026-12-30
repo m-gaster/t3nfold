@@ -43,10 +43,10 @@ h2{font-size:1.9rem;letter-spacing:-.04em}
 .chat[open]{display:flex;flex-direction:column;max-height:85dvh}.messages{overflow:auto;min-height:88px;padding:20px 4px 0 0}
 article{margin-bottom:20px}article p{margin:5px 0;overflow-wrap:anywhere;white-space:pre-wrap}article strong,h3{font-size:.96rem;font-weight:600}h3{margin-top:24px}
 .prompts{gap:17px;flex-wrap:wrap;padding:16px 0}.prompts:empty{padding:6px}
-form,#query{padding:8px 10px 8px 16px;background:white;border-radius:15px;border:1px solid #32463940}
+form,.query{padding:8px 10px 8px 16px;background:white;border-radius:15px;border:1px solid #32463940}
 form:focus-within{border-color:var(--green)}
 textarea{flex:1;min-width:0;background:transparent;outline:0;resize:none;line-height:1.55;border:none}
-#query{width:100%;padding:13px}button:disabled{opacity:.45;cursor:default}
+.query{width:100%;padding:13px}button:disabled{opacity:.45;cursor:default}
 summary{cursor:pointer;font-size:.95rem}details{padding:13px 0;border-block:1px solid var(--line)}
 @media(max-aspect-ratio:1/1){.landscape{height:32svh;background-size:max(100%,160vw) 100%;background-position:49% bottom}main{padding-bottom:23svh}}
 @media(max-width:600px){.wordmark{font-size:1.42rem;gap:6px}.wordmark svg{width:29px}nav{gap:11px}h1{font-size:clamp(2.1rem,9.6vw,2.7rem)}.focus p{font-size:1.02rem;line-height:1.55}.label{margin-bottom:17px}.actions{gap:7px;margin-top:26px}.primary,.outline,.quiet{padding:0 19px;font-size:.93rem}.quiet{padding:0 10px}dialog{padding:18px 19px 24px}.tabs{gap:14px}.item{padding:14px 5px}.prompts{gap:10px}.prompts .link{font-size:.84rem}h2{font-size:1.55rem}}
@@ -69,10 +69,13 @@ body:has(dialog[open]){overflow:hidden}
 dialog.inboxPanel{width:100vw;height:100dvh;max-width:none;max-height:none;padding:0;border:0;border-radius:0;overflow:hidden}
 dialog.inboxPanel[open]{display:flex;flex-direction:column}
 .inboxPanel .dialoghead{margin:0;padding:22px 30px 6px}
+.inboxPanel nav{margin-left:auto}
+.inboxPanel .more{margin-right:0}
+.inboxPanel .syncNote{pointer-events:none;border:1px solid var(--line);box-shadow:0 3px 14px #253d3115}
 .inboxPanel .tabs{padding-inline:30px;gap:24px}
 .inboxPanel .tabs .icon{margin-left:auto;margin-right:-8px}
 .inboxPanel .tabs .current{font-weight:550}
-.inboxPanel #query{width:calc(100% - 60px);margin:8px 30px 17px}
+.inboxPanel .query{width:calc(100% - 60px);margin:8px 30px 17px}
 .split{display:grid;grid-template-columns:minmax(340px,2fr) 3fr;flex:1;min-height:0;border-top:1px solid var(--line);margin-top:-1px}
 #results,#preview{overflow:auto;scrollbar-width:thin;scrollbar-color:#d6dbd2 transparent;overscroll-behavior:contain}
 #results{padding:12px;scroll-padding:12px}
@@ -91,7 +94,13 @@ dialog.inboxPanel[open]{display:flex;flex-direction:column}
 .read h3{margin:10px 0 22px;font:400 clamp(1.7rem,2.4vw,2.15rem)/1.17 var(--serif);letter-spacing:-.035em;text-wrap:balance}
 .read h4{font-size:.91rem;font-weight:600;letter-spacing:-.01em;margin:19px 0 5px}
 .read p{font-size:1rem;line-height:1.55;color:#4b594e;text-wrap:pretty}
-.read .actions{justify-content:flex-start;margin-top:25px;gap:10px}
+.read .exact{margin:18px 0 0;max-width:100%}
+.read .actions{justify-content:flex-start;margin-top:22px;gap:10px}
+.taskLinks{display:flex;align-items:center;margin-left:auto;gap:20px}
+.taskLinks .link{min-height:40px;gap:4px}
+.read .also{justify-content:flex-start;gap:4px 20px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.read .failed{color:#8a2f1d}
+.read p,.read .byline{overflow-wrap:anywhere}
 .read .outline{background:transparent}
 .read .outline:hover{background:#ffffff80}
 .mobilePreview{display:none}
@@ -99,11 +108,12 @@ dialog.inboxPanel[open]{display:flex;flex-direction:column}
 @media(max-width:760px){
  .inboxPanel .dialoghead{padding:15px 20px 4px}
  .inboxPanel .tabs{padding-inline:20px;gap:17px}
- .inboxPanel #query{width:calc(100% - 40px);margin:6px 20px 10px}
+ .inboxPanel .query{width:calc(100% - 40px);margin:6px 20px 10px}
  .split{display:block}
  #preview{display:none}
  #results{padding:7px;height:100%}
  .row{padding:14px 13px 15px;position:relative}
+ .row .byline{padding-right:23px}
  .row strong{padding-right:14px}
  .row:after{content:'';position:absolute;right:17px;top:24px;width:6px;height:6px;border:solid #516654;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
  .row.viewing:after{transform:rotate(225deg)}
@@ -112,8 +122,14 @@ dialog.inboxPanel[open]{display:flex;flex-direction:column}
  .read{padding:1px 14px 18px}
  .read .byline,.read h3{display:none}
  .read h4{margin-top:14px}.read p{font-size:.95rem;line-height:1.45}
- .read .actions{margin-top:17px}
- .read button{padding-inline:16px}
+ .read .actions{margin-top:17px;gap:7px}
+ .read .primary,.read .outline{padding-inline:16px}
+ .read .quiet{padding-inline:10px}
+ .taskLinks{margin-left:0;gap:18px}
+ .read .also{gap:2px 18px;margin-top:10px;padding-top:8px}
+ .read .also .link{min-height:40px}
+ .read .actions{row-gap:2px}
+ .inboxPanel .dialoghead{gap:8px}
 }
 @media(prefers-reduced-motion:reduce){.read,.summary{animation:none}}
 .lastReply p{margin-top:10px;overflow-wrap:anywhere;white-space:pre-wrap}
@@ -164,6 +180,12 @@ dialog.policy[open]{display:flex;flex-direction:column}
  nav{gap:13px}
  .autonomyNav svg{display:none}
 }
+@media(max-width:520px){
+ .inboxPanel .autonomyNav span{display:none}
+ .inboxPanel .autonomyNav svg{display:block}
+ .inboxPanel .autonomyNav{min-width:32px}
+ .inboxPanel .voiceNav{min-width:32px}
+}
 @media(max-width:390px){
  nav{gap:9px}nav button{font-size:.87rem;gap:6px}.wordmark{font-size:1.24rem}
  .inboxPanel .tabs{gap:9px;padding-inline:10px}.inboxPanel .tabs button{font-size:.82rem}
@@ -171,7 +193,7 @@ dialog.policy[open]{display:flex;flex-direction:column}
 }
 
 /* Acting in T3 */
-.focus .exact{max-width:620px;max-height:24svh;overflow:auto;margin:20px auto 0;padding:13px 17px;text-align:left;font:.9rem/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#fffdf8;border:1px solid var(--line);border-radius:12px}
+.exact{max-width:620px;max-height:24svh;overflow:auto;margin:20px auto 0;padding:13px 17px;text-align:left;font:.9rem/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#fffdf8;border:1px solid var(--line);border-radius:12px}
 .exact:focus-visible{outline:2px solid #6b8a78;outline-offset:3px}
 .also{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:6px 22px;margin-top:18px}
 .also .link{display:inline-flex;align-items:center;gap:7px;min-height:32px;text-decoration:none}
@@ -251,7 +273,7 @@ h1,.read h3,.row strong,.fact,.details,#vQuestion,#vTranscript{overflow-wrap:any
 .details .miniReview{border:0}
 .syncNote{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);width:max-content;max-width:92vw;padding:7px 16px;border-radius:20px;background:var(--paper);color:var(--sub);font-size:.87rem;text-align:center}
 .syncNote:empty{display:none}
-.scope #query{margin-bottom:8px}
+.scope .query{margin-bottom:8px}
 .pin{border:1px solid #263d2a29;border-radius:19px;padding:7px 12px;font-size:.86rem;color:var(--sub);white-space:nowrap}
 .pin[aria-pressed=true]{color:#284d39;border-color:#aec6af;background:#e8f0e5}
 .controls{display:flex;align-items:center;gap:8px;flex-shrink:0}
@@ -261,7 +283,7 @@ h1,.read h3,.row strong,.fact,.details,#vQuestion,#vTranscript{overflow-wrap:any
 .mode{flex:none;max-width:55%;min-height:40px;color:var(--sub);cursor:pointer}
 .mode.set{color:#284d39;border-color:#aec6af;background:#e8f0e5;font-weight:550}
 .modes{border:0;padding:0;margin:0 0 10px;min-width:0}.modes legend{padding:0;margin-bottom:6px}
-.policy #query{margin-bottom:4px}
+.policy .query{margin-bottom:4px}
 .details .ruleLine{border-block:1px solid var(--line);margin-top:14px}.details .ruleLine small{display:block;color:var(--sub);font-size:.88rem;line-height:1.45;margin-top:3px}
 .decision strong{display:inline;color:var(--ink)}.details .decision{margin:0}.assurance+.types{border-top:0}.policyBody section+section{border-top:1px solid #253d3115}.policyBody section h3{margin-top:14px}.policyBody .decision{margin:6px 0 14px}
 .decision small{color:var(--sub);font-size:.86rem}
