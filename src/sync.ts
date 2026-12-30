@@ -1,7 +1,7 @@
 import { MemorySearch } from './memory.js'
 import type { HistorySearch } from './memory-types.js'
 import { actionRecord } from './local-memory.js'
-import { decide, modeFor, requestKey, supervisor } from './supervisor.js'
+import { decide, modeFor, requestKey } from './supervisor.js'
 import type { Provider } from './model.js'
 import { randomUUID } from 'node:crypto'
 import { analyze } from './intelligence.js'
@@ -59,7 +59,7 @@ export class Observer {
   constructor(
     public store: Store,
     public source: Source,
-    private lead: Provider | undefined = supervisor,
+    private lead: Provider | undefined = undefined,
     private analyst: Provider | undefined = provider,
   ) {
     this.index = store.get('index', { projects: [], threads: [], lastSync: '' })
@@ -76,6 +76,8 @@ export class Observer {
     )
     const history = this.store.history()
     const visible = tasks.map((t) => {
+      if (this.store.get('managed/' + t.id, false) && !t.pending.length)
+        return {...t,state: 'completed' as const, judgment: undefined, analysis: undefined}
       if (
         this.analyst &&
         (t.analysis || (!t.judgment && !t.settled && t.status !== 'running')) &&
@@ -427,8 +429,10 @@ export class Observer {
       for (const id of this.tasks.keys())
         if (!current.has(id)) {
           this.version = randomUUID()
+          const beforeProject=this.tasks.get(id)?.projectId
           this.tasks.delete(id)
-          this.store.forget(id)
+          // A scoped session can omit whole projects. Keep their history for the next session.
+          if (!process.env.T3NFOLD_ROOTS || projects.some(p=>p.id===beforeProject)) this.store.forget(id)
         }
       const before = this.index
       this.index = {

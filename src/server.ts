@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { Fleet } from './fleet.js'
+import { Chief } from './chief.js'
+import { listen } from './chief-protocol.js'
+import { join, delimiter } from 'node:path'
 import { MemorySearch } from './memory.js'
 import { Store } from './store.js'
 import { check, Observer } from './sync.js'
@@ -14,7 +17,10 @@ process.umask(0o077)
 const home = process.env.RELAY_HOME || join(homedir(), '.relay')
 mkdirSync(home, { recursive: true, mode: 0o700 })
 const store = new Store(join(home, 'relay.sqlite'))
-const source = new T3(home)
+const roots = process.env.T3NFOLD_ROOTS?.split(delimiter) ?? [process.cwd()]
+const source = new T3(home, process.env.T3NFOLD_ROOTS ? roots : undefined)
+const chief = new Chief(store, new Fleet(source, store, roots), home, process.cwd())
+await listen(chief.socket, (r) => chief.tool(r))
 const observer = new Observer(store, source)
 const memory = new MemorySearch(store, source, observer.tasks)
 const port = Number(process.env.RELAY_PORT || 4189)
@@ -52,6 +58,7 @@ createServer(async (req, res) => {
     if (path === '/') res.setHeader('Set-Cookie', cookie + '; HttpOnly; SameSite=Strict; Path=/api')
     if (path.startsWith('/api/') && !req.headers.cookie?.split('; ').includes(cookie)) return end(401, null)
     if (req.method === 'GET') {
+      if (path === '/api/chief') return end(200, chief.view())
       const asset = assets.get(path)
       if (asset) {
         res.setHeader('content-type', asset[1])
@@ -63,14 +70,16 @@ createServer(async (req, res) => {
         res.setHeader('X-Relay-Version', observer.version)
         return end(200, observer.snapshot())
       }
-      if (path === '/api/memory')
-        return end(200, await memory.search(url.searchParams.get('q') ?? ''))
+      if (path === '/api/memory') return end(200, await memory.search(url.searchParams.get('q') ?? ''))
       if (path === '/api/memory/context')
-        return end(200, await memory.context({
-          thread: url.searchParams.get('thread') ?? '',
-          ref: url.searchParams.get('ref') ?? undefined,
-          at: url.searchParams.get('at') ?? undefined,
-        }))
+        return end(
+          200,
+          await memory.context({
+            thread: url.searchParams.get('thread') ?? '',
+            ref: url.searchParams.get('ref') ?? undefined,
+            at: url.searchParams.get('at') ?? undefined,
+          }),
+        )
       const id = url.searchParams.get('id')
       if (path === '/api/chat' && id && observer.tasks.has(id)) {
         await observer.expand(id).catch(() => {})
@@ -86,6 +95,15 @@ createServer(async (req, res) => {
         if (body.length > 1000000) return end(413, null)
       }
       const data = JSON.parse(body)
+      if (path === '/api/chief') {
+        try {
+          if (typeof data.summary === 'string') await chief.editSummary(data.summary)
+          else return end(200, await chief.owner(data.text, data.command))
+          return end(200, chief.view())
+        } catch (e) {
+          return end(e instanceof Rejected ? 409 : 502, { error: (e as Error).message })
+        }
+      }
       if (path === '/api/prefs') {
         observer.configure(data)
         if (data.excludedProjects || data.excludedThreads) void observer.sync()
@@ -144,7 +162,12 @@ createServer(async (req, res) => {
   }
 }).listen(port, '127.0.0.1', () => {
   console.log('t3nfold · http://' + host)
-  source.changed = () => void observer.sync()
+  source.changed = () => {
+    void observer.sync()
+    void chief.tick()
+  }
+  void chief.tick()
+  setInterval(() => void chief.tick(), 15000)
   void observer.sync()
   setInterval(() => void observer.sync(), 30000)
 })

@@ -1,0 +1,688 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { Beads, type Issue } from './beads.js'
+import { ChiefMemory } from './chief-memory.js'
+import { mission, type Request } from './chief-protocol.js'
+import type { Fleet } from './fleet.js'
+import { modeFor } from './supervisor.js'
+import { Store, observes } from './store.js'
+import { redact, Rejected } from './t3.js'
+import type { Target, Thread, Message, Action } from './types.js'
+import { Verification } from './verification.js'
+
+type Link = { project: string; issue: string; actor: string }
+type Delivery = {
+  id: string
+  target: Target
+  action: Action
+  origin: 'owner' | 'event' | 'worker'
+  issue?: string
+  generation: number
+  criteria?: string
+  sent?: boolean
+  rejected?: string
+}
+const criteria = (i: Issue) => [i.title, i.description, i.acceptance_criteria].join('\n')
+const required = (s?: string) => {
+  if (typeof s !== 'string' || !s.trim()) throw Error('Missing required text or identifier')
+  return s.trim()
+}
+const identity = (t: Target, id: string) => t.environmentId + '/' + id
+const error = (e: unknown) => redact((e as Error).message)
+
+export class Chief {
+  memory: ChiefMemory
+  verification: Verification
+  socket: string
+  private tail = Promise.resolve()
+  private live?: Thread
+  private lastError = ''
+  private online = false
+  private checking = false
+  private trackers = new Map<string, Beads>()
+  constructor(
+    public store: Store,
+    public fleet: Fleet,
+    public home: string,
+    public cwd: string,
+  ) {
+    this.memory = new ChiefMemory(store)
+    this.verification = new Verification(store)
+    this.socket = join(home, 'chief.sock')
+    store.db.exec(`
+      create table if not exists deliveries(id text primary key, body text not null);
+      create table if not exists links(project text, issue text, actor text, primary key(project,issue));
+      create table if not exists events(key text primary key, project text, body text, delivery text);
+    `)
+  }
+  private get session() {
+    return this.store.get('chief/session', '')
+  }
+  private get generation() {
+    return this.store.get('chief/generation', 0)
+  }
+  private get project() {
+    const id = this.store.get('chief/project', '')
+    if (id) return id
+    for (const p of this.fleet.projects) {
+      try {
+        this.fleet.target(p.id, this.cwd, 'astra')
+        return p.id
+      } catch {}
+    }
+    throw Error('Open the supervisor workspace as a local T3 project first.')
+  }
+  private tracker(project: string) {
+    const start = this.fleet.projects.find((p) => p.id === project)?.start
+    if (!start) throw Error('Project unavailable or excluded')
+    if (!this.trackers.has(project)) this.trackers.set(project, new Beads(start.repo, this.home))
+    return this.trackers.get(project)!
+  }
+  private get links() {
+    return this.store.db.prepare('select * from links').all() as Link[]
+  }
+  get deliveries(): Delivery[] {
+    return this.store.db
+      .prepare('select body from deliveries order by rowid')
+      .all()
+      .map((r) => JSON.parse(String(r.body)))
+  }
+  private save(d: Delivery) {
+    this.store.db
+      .prepare('insert into deliveries values (?,?) on conflict(id) do update set body=excluded.body')
+      .run(d.id, JSON.stringify(d))
+    if (d.origin !== 'owner') this.store.set('automatic/' + d.id, true)
+    if (d.action.type === 'delegate') this.store.set('managed/' + d.target.id, true)
+  }
+  private transaction(fn: () => void) {
+    this.store.db.exec('begin immediate')
+    try {
+      fn()
+      this.store.db.exec('commit')
+    } catch (e) {
+      this.store.db.exec('rollback')
+      throw e
+    }
+  }
+  private serial<T>(fn: () => Promise<T>) {
+    const result = this.tail.then(fn)
+    this.tail = result.then(
+      () => {},
+      () => {},
+    )
+    return result
+  }
+  private event(key: string, project: string, body: string, issue?: string, thread?: string, ref?: string) {
+    this.transaction(() => {
+      this.store.db.prepare('insert or ignore into events values(?,?,?,null)').run(key, project, redact(body))
+      this.memory.record({ project, issue, thread, ref, key, kind: 'event', text: body })
+    })
+  }
+  private permitted(t: Target, text: string) {
+    const p = this.store.prefs()
+    if (!observes(p, t) || modeFor(p.supervision, t) === 'manual')
+      throw Error('Manual or excluded. Owner intervention required.')
+    const rule = p.rules.always.find((r) => r.trim() && text.toLowerCase().includes(r.trim().toLowerCase()))
+    if (rule) throw Error('Always ask the owner about ' + rule)
+  }
+  private async deliver(d: Delivery) {
+    if (d.sent || d.rejected) return
+    const { target: t, action: a, id } = d
+    const found = this.fleet.threads.find((x) => x.id === t.id)
+    if (found) {
+      this.fleet.assertTarget(found, t)
+      if (
+        a.type === 'delegate' ||
+        (a.type === 'reply' && (await this.fleet.read(t.id)).messages.some((m) => m.id === id))
+      ) {
+        d.sent = true
+        this.save(d)
+        return
+      }
+    }
+    if (d.origin === 'worker') {
+      const link = this.links.find((l) => l.project === t.projectId && l.issue === d.issue)!
+      const bd = this.tracker(link.project)
+      const i = await bd.show(link.issue)
+      if (
+        d.generation !== this.generation ||
+        d.criteria !== criteria(i) ||
+        !(
+          (i.status === 'open' && !i.assignee && a.type === 'delegate') ||
+          (i.status === 'in_progress' && i.assignee === link.actor)
+        )
+      ) {
+        d.rejected = 'Assignment changed before delivery'
+        this.save(d)
+        throw Error(d.rejected)
+      }
+      this.permitted(t, 'text' in a ? a.text : 'stop')
+      if (i.status === 'open') await bd.claim(i.id, link.actor)
+    }
+    try {
+      await this.fleet.send(t, a, id)
+      d.sent = true
+      this.save(d)
+    } catch (e) {
+      if (e instanceof Rejected) {
+        d.rejected = error(e)
+        this.save(d)
+      }
+      throw e
+    }
+  }
+  private async refresh() {
+    await this.fleet.refresh()
+    this.online = this.fleet.canAct
+    if (!this.online) throw Error('T3 operate access unavailable')
+    if (!this.session) return
+    const row = this.fleet.threads.find((t) => t.id === this.session)
+    if (!row) {
+      this.live = undefined
+      return
+    }
+    const launch = this.deliveries.find((d) => d.id === this.session.split('/')[1])!
+    this.fleet.assertTarget(row, launch.target)
+    if (this.live?.revision !== row.revision) this.live = await this.fleet.read(row.id)
+    this.observe(this.live)
+  }
+  private observe(t: Thread, issue?: string) {
+    for (const m of t.messages) {
+      if (this.store.get('automatic/' + m.id, false)) continue
+      const owner = m.role === 'user'
+      if (!owner && issue) continue
+      if (this.store.get('seen/' + m.id, false)) continue
+      this.transaction(() => {
+        this.store.set('seen/' + m.id, true)
+        this.memory.record({
+          project: t.projectId,
+          thread: t.id,
+          ref: m.id,
+          issue,
+          kind: owner ? 'instruction' : 'response',
+          text: m.text,
+          key: m.id,
+        })
+        if (owner) this.store.set('chief/generation', this.generation + 1)
+      })
+      if (owner && issue)
+        this.event(
+          'intervention/' + m.id,
+          t.projectId,
+          'Owner intervened in ' + issue + ': ' + m.text,
+          issue,
+          t.id,
+          m.id,
+        )
+    }
+  }
+  view() {
+    const project = this.store.get('chief/project', '')
+    const messages: Message[] = (this.live?.messages ?? []).map((m) => {
+      const text = this.store.get('owner/' + m.id, '')
+      if (text) return { ...m, text }
+      if (this.store.get('automatic/' + m.id, false))
+        return { ...m, role: 'system', text: 'Worker activity received' }
+      return m
+    })
+    return {
+      online: this.online,
+      status: this.live?.status ?? (this.session ? 'connecting' : 'idle'),
+      url: this.live?.url,
+      pending: this.live?.pending.map((p) => p.text),
+      messages,
+      error: this.lastError,
+      summary: project ? this.memory.summary(project) : '',
+    }
+  }
+  editSummary(text: string) {
+    return this.serial(async () => {
+      await this.refresh()
+      const project = this.project
+      this.store.set('chief/project', project)
+      this.memory.summary(project, text)
+      this.memory.record({ project, kind: 'summary edit', text })
+    })
+  }
+  owner(text: string, id: string) {
+    return this.serial(async () => {
+      required(text)
+      if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error('Expected a command UUID')
+      await this.refresh()
+      const previous = this.deliveries.find((d) => d.id === id)
+      if (previous) {
+        if (previous.origin !== 'owner' || this.store.get('owner/' + id, '') !== redact(text))
+          throw Error('Command ID already used')
+        await this.deliver(previous)
+        if (previous.rejected) throw Error(previous.rejected)
+        return this.view()
+      }
+      const project = this.project
+      const t = this.fleet.target(project, this.cwd, 'astra')
+      const launch = !this.session || !this.live
+      if (
+        this.session &&
+        !this.live &&
+        this.deliveries.some((d) => d.target.id === this.session && !d.sent && !d.rejected)
+      )
+        throw Error('First delivery is still pending')
+      t.id = launch ? identity(t, id) : this.session
+      const context = launch
+        ? mission(this.socket) + '\n' + JSON.stringify(await this.context(project)) + '\n'
+        : ''
+      const body = context + 'Owner instruction (generation ' + (this.generation + 1) + '):\n' + text
+      const d: Delivery = {
+        id,
+        target: t,
+        origin: 'owner',
+        generation: this.generation + 1,
+        action: launch ? { type: 'delegate', text: body } : { type: 'reply', text: body, when: 'now' },
+      }
+      this.transaction(() => {
+        this.store.set('chief/session', t.id)
+        this.store.set('chief/project', project)
+        this.store.set('chief/generation', d.generation)
+        this.store.set('owner/' + id, redact(text))
+        this.store.set('seen/' + id, true)
+        this.memory.record({ project, thread: t.id, ref: id, key: id, kind: 'instruction', text })
+        this.save(d)
+      })
+      await this.deliver(d)
+      await this.refresh()
+      return this.view()
+    })
+  }
+  private async context(project: string) {
+    const allowed = this.fleet.projects.map((p) => p.id)
+    const issues = await Promise.all(
+      this.links
+        .filter((l) => allowed.includes(l.project))
+        .map(async (l) => {
+          const i = await this.tracker(l.project).show(l.issue)
+          const attempts = this.deliveries
+            .filter(
+              (d) => d.issue === l.issue && d.target.projectId === l.project && d.action.type === 'delegate',
+            )
+            .map((d) => {
+              const t = this.fleet.threads.find((x) => x.id === d.target.id)
+              return {
+                thread: d.target.id,
+                model: t?.model,
+                cwd: t?.cwd,
+                url: t?.url,
+                run: t?.runId,
+                status: t?.status,
+                error: d.rejected,
+              }
+            })
+          return {
+            ...l,
+            title: i.title,
+            criteria: i.acceptance_criteria,
+            status: i.status,
+            assignee: i.assignee,
+            notes: i.notes,
+            attempts,
+          }
+        }),
+    )
+    const prefs = this.store.prefs()
+    return {
+      generation: this.generation,
+      project,
+      projects: this.fleet.projects.map((p) => ({ id: p.id, name: p.name, root: p.start?.repo })),
+      summary: this.memory.summary(project),
+      instructions: prefs.supervision.instructions,
+      alwaysAsk: prefs.rules.always,
+      issues: issues.filter((i) => i.status !== 'closed'),
+      recent: this.memory.recent(allowed, 8).map((e) => ({ ...e, text: e.text.slice(-900) })),
+    }
+  }
+  async tool(r: Request): Promise<unknown> {
+    // A long-running independent check must not block an owner redirect.
+    const prepared = await this.serial(async () => {
+      await this.refresh()
+      if (!this.live) throw Error('No active supervisor conversation')
+      const project = r.project || this.project
+      const bd = this.tracker(project)
+      const { op } = r
+      if (op === 'status') return { result: await this.context(project) }
+      if (op === 'read') {
+        const thread = await this.fleet.read(required(r.thread))
+        return {
+          result: {
+            ...thread,
+            messages: thread.messages.map((m) => ({
+              ...m,
+              author: this.store.get('automatic/' + m.id, false)
+                ? 'supervisor'
+                : m.role === 'user'
+                  ? 'owner'
+                  : m.role,
+            })),
+          },
+        }
+      }
+      if (op === 'search') {
+        const query = required(r.query)
+        return {
+          result: {
+            memory: this.memory.search(
+              query,
+              this.fleet.projects.map((p) => p.id),
+            ),
+            threads: await this.fleet.search(query),
+          },
+        }
+      }
+      if (op === 'summary') return { result: this.memory.summary(project, r.text) }
+      if (op === 'remember')
+        return {
+          result: this.memory.record({
+            project,
+            kind: required(r.kind),
+            text: required(r.text),
+            issue: r.issue,
+            thread: r.thread,
+            ref: r.ref,
+          }),
+        }
+      const source = this.fleet.projects.find((p) => p.id === project)!.start!
+      this.permitted({ ...source, id: this.session }, [r.title, r.text, r.argv?.join(' ')].join(' '))
+      if (op === 'create' || op === 'enroll') {
+        const i =
+          op === 'create'
+            ? await bd.create({
+                title: required(r.title),
+                description: required(r.text),
+                acceptance: required(r.acceptance),
+                next: required(r.next),
+                blockedBy: r.blockedBy,
+              })
+            : await bd.show(required(r.issue))
+        this.store.db
+          .prepare('insert or ignore into links values(?,?,?)')
+          .run(project, i.id, 't3nfold-' + randomUUID())
+        this.memory.record({
+          project,
+          issue: i.id,
+          thread: this.session,
+          kind: 'commitment',
+          text: criteria(i),
+          key: 'commit/' + i.id,
+        })
+        return { result: i }
+      }
+      const previous = this.deliveries.filter(
+        (d) => d.origin === 'worker' && !d.rejected && d.target.projectId === project,
+      )
+      const issue = required(r.issue ?? previous.find((d) => d.target.id === r.thread)?.issue)
+      const link = this.links.find((l) => l.issue === issue && l.project === project)
+      if (!link) throw Error('Enroll this issue first')
+      const i = await bd.show(issue)
+      const latest = previous.filter((d) => d.issue === issue).at(-1)
+      const row = this.fleet.threads.find((t) => t.id === latest?.target.id)
+      if (row && latest) {
+        this.fleet.assertTarget(row, latest.target)
+        this.observe(await this.fleet.read(row.id), issue)
+      }
+      if (op === 'note') return { result: await bd.note(issue, required(r.text)) }
+      if (r.generation !== this.generation)
+        throw Error('Read status and honor the latest owner instruction before continuing.')
+      if (op === 'assign') {
+        if (latest && (!latest.sent || (row && row.status !== 'error' && row.status !== 'stopped')))
+          throw Error('Already assigned. Use follow or redirect on ' + latest.target.id)
+        if (!['opus', 'sol', 'fable'].includes(required(r.model))) throw Error('Choose opus, sol or fable')
+        const target = this.fleet.target(project, r.cwd || source.repo, r.model!)
+        const id = randomUUID()
+        target.id = identity(target, id)
+        const text =
+          'Assignment from Astra for ' +
+          issue +
+          '. Work only in ' +
+          target.cwd +
+          '. Do not delegate, merge or update Beads. Report evidence and remaining gaps.\n' +
+          required(r.text)
+        const d: Delivery = {
+          id,
+          target,
+          origin: 'worker',
+          action: { type: 'delegate', text },
+          issue,
+          criteria: criteria(i),
+          generation: this.generation,
+        }
+        this.permitted(target, text)
+        if (i.status === 'open' && !(await bd.ready()).some((x) => x.id === issue))
+          throw Error('Dependencies or blockers remain')
+        this.transaction(() => {
+          this.save(d)
+          this.memory.record({ project, thread: target.id, issue, ref: id, kind: 'assignment', text })
+        })
+        await this.deliver(d)
+        this.consume(project, issue, id)
+        return { result: { issue, thread: target.id, model: r.model, cwd: target.cwd } }
+      }
+      if (!latest || !row || !latest.sent || i.status !== 'in_progress' || link.actor !== i.assignee)
+        throw Error('No current assignment owned by this supervisor')
+      this.permitted(row, r.text || op)
+      if (['follow', 'redirect', 'stop'].includes(op)) {
+        if (row.id !== r.thread) throw Error('Use the current assignment thread')
+        const id = randomUUID()
+        const action: Action =
+          op === 'stop'
+            ? { type: 'stop' }
+            : { type: 'reply', text: required(r.text), when: op === 'redirect' ? 'now' : 'next' }
+        const d: Delivery = {
+          id,
+          target: latest.target,
+          origin: 'worker',
+          action,
+          issue,
+          criteria: criteria(i),
+          generation: this.generation,
+        }
+        this.transaction(() => {
+          this.save(d)
+          this.memory.record({ project, thread: row.id, issue, ref: id, kind: op, text: r.text || op })
+        })
+        await this.deliver(d)
+        this.consume(project, issue, id)
+        return { result: { thread: row.id, id } }
+      }
+      if (row.status !== 'idle' || row.pending.length || !row.runId)
+        throw Error('Wait for the worker to finish')
+      const subject = {
+        project,
+        issue,
+        criteria: criteria(i),
+        generation: this.generation,
+        attempt: latest.id + '/' + row.runId,
+        cwd: row.cwd,
+      }
+      if (op === 'verify' && Array.isArray(r.argv)) return { subject, thread: row.id }
+      if (op === 'close') {
+        const receipt = this.verification.require(subject, required(r.receipt))
+        const evidence =
+          required(r.text) +
+          '\n' +
+          row.url +
+          '\n' +
+          receipt.cmd.join(' ') +
+          ' exited 0 at ' +
+          receipt.revision +
+          ' • ' +
+          receipt.id
+        await bd.close(issue, link.actor, evidence)
+        this.memory.record({
+          project,
+          issue,
+          thread: row.id,
+          kind: 'verified',
+          text: evidence,
+          ref: receipt.id,
+        })
+        this.consume(project, issue, 'verified/' + receipt.id)
+        return { result: { closed: issue, evidence } }
+      }
+      throw Error('Unknown operation or missing arguments')
+    })
+    if (!prepared.subject) return prepared.result
+    const receipt = await this.verification.run(prepared.subject, r.argv!)
+    this.memory.record({
+      project: receipt.project,
+      issue: receipt.issue,
+      thread: prepared.thread,
+      kind: 'check',
+      ref: receipt.id,
+      text: receipt.text,
+    })
+    return {
+      id: receipt.id,
+      passed: receipt.passed,
+      exit: receipt.exit,
+      revision: receipt.revision,
+      output: redact(receipt.output).slice(-6000),
+    }
+  }
+
+  private consume(project: string, issue: string, delivery: string) {
+    const prefix = project + '/' + issue + '/'
+    this.store.db
+      .prepare('update events set delivery=? where delivery is null and instr(key,?)=1')
+      .run(delivery, prefix)
+  }
+  private async reconcile(link: Link, ready: Set<string>, claimed: Set<string>) {
+    const { project, issue, actor } = link
+    const bd = this.tracker(project)
+    const i = await bd.show(issue)
+    const last = this.deliveries
+      .filter((d) => d.target.projectId === project && d.issue === issue && !d.rejected)
+      .at(-1)
+    const key = project + '/' + issue + '/'
+    const notice = (why: string, body: string, ref?: string) =>
+      this.event(key + why, project, issue + ' ' + body, issue, last?.target.id, ref)
+    if (i.status === 'closed') {
+      this.consume(project, issue, 'closed')
+      return
+    }
+    if (i.due_at && Date.parse(i.due_at) <= Date.now())
+      notice('due/' + i.due_at, 'is due. Check outstanding work.')
+    if (ready.has(issue)) {
+      notice('ready/' + i.updated_at, 'is ready: ' + i.title)
+      return
+    }
+    if (!claimed.has(issue)) return
+    if (i.assignee !== actor) {
+      notice('foreign/' + i.assignee, 'is assigned to another actor. Do not duplicate.')
+      return
+    }
+    if (!last) {
+      notice('orphan', 'has a claim without a recorded dispatch. Investigate.')
+      return
+    }
+    const t = this.fleet.threads.find((t) => t.id === last.target.id)
+    if (!t) {
+      if (last.sent) notice('missing/' + last.id, 'worker is missing. Investigate before reassigning.')
+      return
+    }
+    this.fleet.assertTarget(t, last.target)
+    const full = await this.fleet.read(t.id)
+    this.observe(full, issue)
+    if (last.criteria !== criteria(i)) notice('criteria/' + i.updated_at, 'criteria changed: ' + criteria(i))
+    if (t.pending.length) {
+      const id = t.pending[0].id
+      const message = 'Blocked on T3 request ' + id + ' at ' + t.url
+      if (!i.notes?.includes(message)) await bd.note(issue, message)
+      notice(id, message, id)
+      return
+    }
+    if (t.status === 'running') {
+      const heartbeat = 'heartbeat/' + actor
+      if (Date.now() - this.store.get(heartbeat, 0) > 60000) {
+        await bd.heartbeat(issue, actor)
+        this.store.set(heartbeat, Date.now())
+      }
+      return
+    }
+    if (!t.runId || t.status === 'unknown') return
+    if (full.runId !== t.runId || full.status !== t.status) return
+    const answer = full.messages.filter((m) => m.role === 'assistant').at(-1)
+    notice(
+      'result/' + t.id + '/' + t.runId,
+      t.status === 'idle'
+        ? 'worker finished. Report only, verify independently. ' +
+            t.url +
+            '\n' +
+            (answer?.text.slice(-1800) || 'No final message')
+        : 'worker ' + t.status + '. Inspect the interruption and respect owner stops. ' + t.url,
+      answer?.id,
+    )
+  }
+  private async dispatchEvents() {
+    if (!this.live || this.live.status !== 'idle' || this.live.pending.length) return
+    const events = this.store.db
+      .prepare('select * from events where delivery is null order by rowid')
+      .all()
+      .filter((e) => this.fleet.projects.some((p) => p.id === e.project))
+    if (!events.length) return
+    this.permitted(this.live, '')
+    const text =
+      'Automated t3nfold update. Evidence only. Continue authorized work and verify before closure.\n' +
+      events.map((e) => e.body).join('\n') +
+      '\nRecovery context:\n' +
+      JSON.stringify(await this.context(this.project))
+    const id = randomUUID()
+    const target = this.fleet.target(this.project, this.cwd, 'astra')
+    target.id = this.session
+    const d: Delivery = {
+      id,
+      target,
+      origin: 'event',
+      action: { type: 'reply', text, when: 'next' },
+      generation: this.generation,
+    }
+    this.transaction(() => {
+      this.save(d)
+      for (const e of events) this.store.db.prepare('update events set delivery=? where key=?').run(id, e.key)
+    })
+    await this.deliver(d)
+  }
+  async tick() {
+    if (this.checking) return
+    this.checking = true
+    try {
+      await this.serial(async () => {
+        await this.refresh()
+        const failures: string[] = []
+        const attempt = async (fn: () => Promise<void>) => {
+          try {
+            await fn()
+          } catch (e) {
+            failures.push(error(e))
+          }
+        }
+        for (const d of this.deliveries.filter((d) => !d.sent && !d.rejected))
+          await attempt(() => this.deliver(d))
+        if (this.live) {
+          for (const project of new Set(this.links.map((l) => l.project)))
+            await attempt(async () => {
+              const bd = this.tracker(project)
+              const ready = new Set((await bd.ready()).map((i) => i.id))
+              const claimed = new Set((await bd.claimed()).map((i) => i.id))
+              for (const l of this.links.filter((l) => l.project === project))
+                await attempt(() => this.reconcile(l, ready, claimed))
+            })
+          await attempt(() => this.dispatchEvents())
+        } else if (this.session)
+          failures.push('Supervisor conversation missing. Send a message to resume from memory.')
+        this.lastError = failures.join('\n')
+      })
+    } catch (e) {
+      this.online = false
+      this.lastError = error(e)
+    } finally {
+      this.checking = false
+    }
+  }
+}
