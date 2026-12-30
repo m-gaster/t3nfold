@@ -5,6 +5,7 @@ import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { asks } from './authority.js'
 import type { Chief } from './chief.js'
+import { routineLine } from './routine.js'
 import { Rejected } from './t3.js'
 import type { ChiefVoiceEvent } from './types.js'
 
@@ -57,8 +58,6 @@ function stop(w: string[]) {
  */
 const unclear = (w: string[], interrupting: boolean, question: boolean) =>
   stop(w) === 'unclear' || (!question && (interrupting ? w.length <= 3 : w.length === 1 && !/^(?:yes|no)$/.test(w[0])))
-/** Astra's own label, asked for in every machine update. */
-const routine = /^\W*routine:/i
 const service = (l?: Line) => !!l?.message.startsWith('service/')
 
 /** Turns recognized speech into messages to Astra, and Astra's replies into sentences to play. */
@@ -209,7 +208,7 @@ export class Conversation {
         const last = turn.findLast((x) => x.role === 'assistant') === m && turn.every((x) => x.role !== 'assistant' || x.interim)
         return ended && last ? [{ id: m.id, text: 'Astra ended without a final answer. The last note was: ' + m.text }] : []
       }
-      if (routine.test(m.text) && turn.some((x) => x.role === 'system') && !turn.some((x) => x.role === 'user')) return []
+      if (m.text.trim() === routineLine && turn.some((x) => x.role === 'system') && !turn.some((x) => x.role === 'user')) return []
       // An owner message can join a reply still being written. A worker update waits for the turn to end.
       return status !== 'running' || later.some((x) => x.role !== 'user') ? [{ id: m.id, text: m.text }] : []
     })

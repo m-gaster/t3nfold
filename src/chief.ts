@@ -12,7 +12,7 @@ import { modeFor } from './supervisor.js'
 import { Store, observes } from './store.js'
 import { canonical, redact, Rejected } from './t3.js'
 import type { Target, Thread, Message, Action } from './types.js'
-import { routineTurns, type Work } from './routine.js'
+import { routineLine, routineTurns, type Work } from './routine.js'
 import { Verification, type Receipt } from './verification.js'
 
 type Link = { project: string; issue: string; actor: string }
@@ -66,7 +66,7 @@ const stamp = (r: {
     .join(' ')
 const paused = (i: Issue) => `${i.id} is paused. Only an explicit owner instruction to resume it can restart this work.`
 const error = (e: unknown) => redact((e as Error).message)
-const spokenUpdate = 'Your final reply may be read aloud. Start it with "Routine:" only if it holds no answer, verified result, failure, blocker, refusal or question for the owner.\n'
+const spokenUpdate = `Your final reply may be read aloud. Start it with "Routine:" only if it holds no answer, verified result, failure, blocker, refusal or question for the owner. Then the whole reply must be exactly "${routineLine}" Anything else is read aloud.\n`
 const aloud = '\nThe owner is listening, not reading. Reply in a few short plain sentences, without links, paths, IDs or formatting.'
 const trackerErrors = new WeakSet<object>()
 /** For the app. Tracker output can hold private paths and text, so only Astra's tool gets the original error. */

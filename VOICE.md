@@ -70,11 +70,11 @@ T3 records which turn each message belongs to and whether Astra sent it as a pro
 | --- | --- |
 | Answer, or a message T3 did not label | yes, once finished |
 | Progress note | no. If a turn ends with nothing else, its last note is read and introduced as such |
-| Reply to a machine update that starts with "Routine:" | no, unless the owner wrote or spoke in that turn |
-| Any other reply to a machine update, such as a verified result, blocker or refusal | yes |
+| Exactly "Routine: update recorded.", in a turn T3 shows holds only machine updates | no |
+| Any other reply to a machine update, such as a verified result, blocker or refusal, also after that line | yes |
 | Urgent question or a request waiting in T3 | yes |
 
-- Each machine update asks Astra to start with "Routine:" only when the reply holds no answer, verified result, failure, blocker, refusal or question. An unmarked reply is read.
+- Each machine update asks Astra to start with "Routine:" only when the reply holds no answer, verified result, failure, blocker, refusal or question, and then to send only that exact line. With any other wording or more text, or if the owner joined the turn or the turn is unknown, the whole reply is read.
 - "About your earlier message" and its words introduce an answer only if its turn holds exactly one message, from the owner, and the owner has started another turn since. Otherwise the answer is read without a topic.
 
 ### Dependencies
@@ -102,7 +102,8 @@ These would let speech do more, so they are not built.
 - **Spoken words.** The scope check compares words, not meaning. It misses a paraphrase ("erase client records" for "delete the customer archive") and short words, and it refuses an innocent word that happened to be spoken first. It looks at the last 50 spoken messages.
 - For work that does not exist yet, any later typed message ends the restriction on standing instructions.
 - A safety stop rests on what Astra states. The service cannot tell whether the problem is real.
-- "Routine:" is Astra's judgment. A blocker marked routine by mistake is only on screen, and so is anything said only in a progress note of a turn that later answers.
+- Whether an update is routine is Astra's judgment. If it sends the exact line and leaves out a blocker, that reply tells the owner nothing.
+- Something said only in a progress note is not read aloud if the same turn later gives an answer.
 - Without echo cancellation, a real "stop" that matches the sentence being read is ignored, and speech mixed with an echo may be misheard. Use headphones there.
 - If the service, the recognizer or the microphone fails, the page turns the microphone off, plays three falling tones and shows why. The tones need the page to stay open and do not say what failed. A recognizer that hangs without stopping is not noticed.
 - After a crash, words recognized in the moment before they were saved are known to the open page alone.
@@ -129,6 +130,6 @@ npm run build && node --experimental-sqlite tests/chief-voice-browser.mjs   # ab
 
 The browser test runs the real page, service, recognizer, `say`, command socket and Beads. T3 and what Astra and the worker say are scripted, so it does not show how the real Astra follows the guide. The microphone is synthetic, and the page's audio output is replaced by a node that can feed it, so nothing is recorded or played.
 
-- With the current rules, full runs passed on 2026-12-30 at loop volumes 0.15, 0.5 and 1. Each kills the recognizer once, and the service once during a delivery. They include a progress note and a routine reply, which stay silent. Interleaved, late and ambiguous turns are covered by `tests/chief-voice.test.ts` with invented messages.
+- With the current rules, full runs passed on 2026-12-30 at loop volumes 0.15, 0.5 and 1. Each kills the recognizer once, and the service once during a delivery. They include a progress note and the exact routine line, which stay silent, and that line with a failure after it, which is read. Interleaved, late and ambiguous turns are covered by `tests/chief-voice.test.ts` with invented messages.
 - In an early run the feedback loop made the reading interrupt itself without end: the pause cut each echo down to an unrecognizable fragment. The rules above come from that run.
 - The synthetic loop bypasses the browser's own echo cancellation. Real speakers, a real microphone, room noise and other voices are untested.
