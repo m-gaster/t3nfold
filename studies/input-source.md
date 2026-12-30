@@ -40,7 +40,7 @@ The refusal in the fifth row is intended, and it has a cost. A handoff that adds
 
 **Observed.** Supplied by overseeing Astra, who checked the live records. This report did not read them.
 
-| | Handoff R37 | Return `971c4a1b` |
+| | Handoff R37 | Return `971c4a1b` (R620) |
 | --- | --- | --- |
 | Purpose | gave authority for the epic (`handoff.txt`) | controlled return for .16, recorded as an experiment (R622) |
 | Did it change authority? | yes | no, and it said so |
@@ -48,7 +48,7 @@ The refusal in the fifth row is intended, and it has a cost. A handoff that adds
 | In `ownerMessages` in `status` | yes | yes |
 | Generation | not supplied | raised from 6 to 7 |
 
-Neither was marked as coming from an agent. Saying "no authority change" did not stop the return from being listed as an owner message or from raising the generation.
+Both are confirmed to be stored as instructions. Neither was marked as coming from an agent. Saying "no authority change" did not stop the return from being listed as an owner message or from raising the generation.
 
 **Simulated.** Neither message was replayed. What follows applies the fixture results above to them, and did not happen.
 
@@ -61,7 +61,7 @@ An independent paired run, receipt `a55c433c` (supplied by overseeing Astra), co
 
 | What the caller has | What it does |
 | --- | --- |
-| A result, status or return about work already authorized | Sends `{"from":"agent","text","command"}`. Names the task and says what was observed. |
+| A result, status or return about work already authorized | Sends `{"from":"agent","text":"…","command":"<new UUID>"}`. Names the task and says what was observed. |
 | New work, wider scope, an approval, an answer, a cancellation or a preference | Sends nothing in the owner's place. The owner types it or presses the button. |
 | A test or staged message | Uses an isolated service. If a staged report belongs to real work, Astra records it with `experiment`. |
 | A refusal (400 or 409) | Stops and reports it. Never sends the same words through the page instead. |
@@ -72,7 +72,7 @@ An independent paired run, receipt `a55c433c` (supplied by overseeing Astra), co
 
 These are rules for callers. The service cannot enforce the first two, because an undeclared message looks like the owner's.
 
-**Acceptance check before oversight adopts this.** Not yet done. Run it on the exact build to be used, in an isolated service with a temporary `HOME` and `RELAY_HOME` and stand-ins for T3 and Beads. Adopt only if all of these hold:
+**Acceptance check before a caller adopts this.** One oversight caller has since used the route, and [was checked afterwards](#adoption-evidence-2026-12-30). For any other caller or build, run it first, on the exact build to be used, in an isolated service with a temporary `HOME` and `RELAY_HOME` and stand-ins for T3 and Beads. Adopt only if all of these hold:
 
 1. The caller's own code sends the declared request. It has no path that types in the page, omits `from` or falls back to either.
 2. After its message, the generation is unchanged and a receipt that passed before still closes its task.
@@ -83,6 +83,27 @@ These are rules for callers. The service cannot enforce the first two, because a
 `input-source.mjs` covers 2 to 4 for the route. Items 1 and 5 depend on the caller and need a look at its code. Passing shows the caller behaves this way, not that the page knows who is typing.
 
 **Volume.** There is no rate limit. A request can hold up to 1,000,000 characters. Each accepted message is sent to Astra in full, can start a model turn, and is stored permanently. `status` shows Astra the last eight records of any kind, so eight agent messages push out everything else there. Send one short report per result.
+
+## Adoption evidence, 2026-12-30
+
+Everything here was supplied by overseeing Astra, with independent receipts `4bf71583` and `1e01284a`. This report did not read the live records, the caller's code or the receipts.
+
+**Observed.** One oversight caller, `agent.mjs`, sent two reports through the declared route: R654 and R669. Both are stored as agent messages. The generation stayed at 7, and neither is in `ownerMessages`. R654 is a single record after a reported retry. `declared-origin.delivery.json` shows the session, feedback and generation unchanged. By contrast, the return R620, entered in the page, had raised the generation from 6 to 7.
+
+| Acceptance item | Evidence | State |
+| --- | --- | --- |
+| 1. The caller only declares, with no way back to the page | `agent.mjs` was inspected. It sends the declared request, throws on a refusal and does not fall back to the page. | Met for this caller |
+| 2. Generation unchanged, earlier receipt still valid | Live: generation stayed at 7. Receipt validity: only in an isolated replay at `dd4f45c`, which matched [the "after" results](input-source-after.json). | Generation met live, receipt met in replay |
+| 3. Not an owner message, and cannot be cited | Live: absent from `ownerMessages`. Refusal of a citation: only in the replay. | Absence met live, refusal met in replay |
+| 4. Earlier typed work still starts | The replay only. | Met in replay |
+| 5. The caller's tests cannot reach the live service | This study sets its own `HOME`, `RELAY_HOME` and port. | **Not shown** for the caller's tests in general |
+
+**What this does not show.**
+
+- That the check came before adoption. The replay was done afterwards.
+- That other callers follow the rules, or that all tests are isolated.
+- Any effect on the owner, or how well Astra used the reports. Two messages from one caller are too few to generalize from.
+- That `dd4f45c` carries this guidance. It does not contain `8e3dfa8`, which added the decision and caller rules to these documents.
 
 ## Run it again
 
@@ -106,8 +127,8 @@ An independent run first failed when the script read SQLite while the service he
 
 ## Not measured
 
-- Live use. Nothing here ran against the live service, and no caller is known to have adopted the route.
-- Any effect on the owner's attention, interruptions, confidence or trust. The owner in these runs is simulated.
+- Live use, beyond the two supplied messages under [Adoption evidence](#adoption-evidence-2026-12-30). The runs for this study never touched the live service.
+- Any effect on the owner's attention, interruptions, confidence or trust. The owner in these runs is simulated, and the adoption evidence does not measure it either.
 - Whether live Astra treats agent evidence correctly. The guide tells it how, and the service refuses citations, but a model could still act on a claim within work it may already do.
 - Which `createdBy` value the installed T3 gives to messages from its own agent tools. The rows use the two values that the code distinguishes.
 
