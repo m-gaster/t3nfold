@@ -1259,7 +1259,7 @@ function ChiefTalk() {
         unsent = state === 'sending' ? text : ''
         setNote(`${heardStates[state]}: “${text}”`)
       }
-    }).catch((e: Error) => (mine.signal.aborted ? 'Conversation ended. It continues here in text.' : e.message))
+    }).catch((e: Error) => (mine.signal.aborted ? 'Conversation ended. It continues here in text.' : 'Listening has stopped. ' + e.message))
     setState('off')
     setNote((why ?? '') + (unsent && ` “${unsent}” may not have reached Astra. It will not be sent again.`))
   }

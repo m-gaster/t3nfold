@@ -21,7 +21,7 @@ export async function talkToAstra(signal: AbortSignal, on: (event: ChiefVoiceEve
   /** Repeats a lost request unchanged. The service ignores one that did arrive. */
   async function deliver(body: object) {
     for (let attempt = 1; !over.aborted; attempt++) {
-      const res = await post(body, over).catch(() => undefined)
+      const res = await post(body, AbortSignal.any([over, AbortSignal.timeout(10000)])).catch(() => undefined)
       if (res?.ok || over.aborted) return
       if (res || attempt === 5) return ending.abort(Error('The connection to t3nfold was lost.'))
       await wait(300)
@@ -44,13 +44,19 @@ export async function talkToAstra(signal: AbortSignal, on: (event: ChiefVoiceEve
     playing.start()
   }
   /** A short tone, because someone away from the screen needs to know that the words were sent. */
-  function tone() {
+  function tone(after = 0, seconds = 0.12, pitch = 440) {
     const note = speaker.createOscillator()
     const volume = speaker.createGain()
     volume.gain.value = 0.08
+    note.frequency.value = pitch
     note.connect(volume).connect(speaker.destination)
-    note.start()
-    note.stop(speaker.currentTime + 0.12)
+    note.start(speaker.currentTime + after)
+    note.stop(speaker.currentTime + after + seconds)
+  }
+  /** Three long falling tones made here, so a stopped service or recognizer is heard too. */
+  async function alarm() {
+    ;[660, 440, 294].forEach((pitch, i) => tone(i * 0.4, 0.35, pitch))
+    await wait(1300)
   }
   async function upload() {
     for (let seq = 0; !over.aborted; seq++) {
@@ -67,6 +73,7 @@ export async function talkToAstra(signal: AbortSignal, on: (event: ChiefVoiceEve
   try {
     mic = await microphone({ echoCancellation: true, noiseSuppression: true, autoGainControl: true })
     signal.throwIfAborted()
+    for (const track of mic.getTracks()) track.onended = () => ending.abort(Error('The microphone stopped.'))
     await input.audioWorklet.addModule('/microphone.js')
     const tap = new AudioWorkletNode(input, 'microphone')
     tap.port.onmessage = (e) => waiting.push(e.data)
@@ -89,6 +96,7 @@ export async function talkToAstra(signal: AbortSignal, on: (event: ChiefVoiceEve
     hush()
     mic?.getTracks().forEach((track) => track.stop())
     void input.close()
-    void speaker.close()
+    // The microphone is already off, and the page need not wait for the sound.
+    void (signal.aborted ? Promise.resolve() : alarm()).finally(() => speaker.close())
   }
 }

@@ -170,7 +170,7 @@ test('a new conversation says what the last one could not confirm, and ending on
 })
 
 test('a bare or misheard stop pauses the reading, asks aloud and cancels nothing', async () => {
-  for (const word of ['Stop.', 'Job.', 'Stock', 'Cancel that.', 'Yes.', 'Stop the worker.']) {
+  for (const word of ['Stop.', 'Job.', 'Stock', 'Cancel that.', 'Yes.', 'Stop the worker.', 'Okay, please just stop all the work right now.', 'No, no, wait, stop it.']) {
     const f = await start()
     await f.reply('The worker is changing the export. It should finish soon.')
     await f.hear(word)
@@ -201,6 +201,39 @@ test('a bare or misheard stop pauses the reading, asks aloud and cancels nothing
   await quiet(f)
   await f.hear('Yes.') // an answer to a question that was not being read aloud
   assert.deepEqual(f.sent.map((s) => s.text), ['Yes.'])
+})
+
+test('short questions get through the reading, but never as an echo of it', async () => {
+  for (const text of ["What's the evidence?", 'Why?', 'Which tests?', 'Is it verified?']) {
+    const f = await start()
+    await f.reply('The evidence is the tracker record. Nothing else changed.')
+    await f.hear(text)
+    assert.deepEqual(f.sent, [{ text, id: f.sent[0]?.id, cut: 'The evidence is the tracker record.' }])
+  }
+  const f = await start()
+  await f.reply('What changed is the export. Should I check who asked?')
+  for (const fragment of ['What change', 'Who asked?']) {
+    f.talk.hear({ speech: true })
+    f.talk.hear({ at: f.events.length, text: fragment })
+    await settle()
+    if (f.last().startsWith('I heard')) await f.play()
+    await f.hear('Go on.')
+    await f.play()
+  }
+  assert.equal(f.sent.length, 0)
+})
+
+test('a longer request to stop the reading stays with the reading, also when nothing is being read', async () => {
+  for (const text of ['Stop the reading right now.', 'Okay, please stop talking for a minute.', 'Can you stop the briefing, please?'])
+    for (const reading of [true, false]) {
+      const f = await start()
+      if (reading) await f.reply('The worker is changing the export. It should finish soon.')
+      await f.hear(text)
+      assert.deepEqual([f.sent.length, f.heard()], [0, ['playback']], text)
+    }
+  const f = await start()
+  await f.hear('Stop reading and cancel the export work.')
+  assert.equal(f.sent.length, 1)
 })
 
 test('a late reply is introduced as such, and worker results are not', async () => {

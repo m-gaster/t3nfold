@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
 import { ChiefBriefings, type VerificationAtCapture } from './chief-briefing.js'
 import { briefingOverview, briefingPrompt } from './chief-briefing-synthesis.js'
-import { Authority, declines, names, routes, type Choice } from './authority.js'
+import { Authority, cancels, declines, names, onlySpoken, routes, type Choice } from './authority.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
 import type { Fleet } from './fleet.js'
@@ -379,10 +379,7 @@ export class Chief {
           text: m.text,
           key: m.id,
         })
-        if (owner) {
-          this.store.set('chief/generation', this.generation + 1)
-          this.store.set('chief/spoken-last', false)
-        }
+        if (owner) this.store.set('chief/generation', this.generation + 1)
       })
       if (owner && issue)
         this.event(
@@ -610,7 +607,6 @@ export class Chief {
         this.store.set('chief/session', t.id)
         this.store.set('chief/project', project)
         this.store.set('chief/generation', d.generation)
-        this.store.set('chief/spoken-last', !!voice)
         this.store.set('chief/mission', guide)
         this.store.set('owner/' + id, redact(text))
         this.store.set('seen/' + id, true)
@@ -776,6 +772,7 @@ export class Chief {
             d.target.projectId === project,
         )
         if (!launch) throw Error('Choose an assigned worker')
+        const why = this.stoppable(project, launch.issue!, r)
         const id = randomUUID()
         const d: Delivery = {
           ...launch,
@@ -801,7 +798,7 @@ export class Chief {
             issue: d.issue,
             ref: id,
             kind: op,
-            text: r.text || op,
+            text: [r.text || op, why].filter(Boolean).join('\n'),
           })
         })
         await this.retire(old)
@@ -828,8 +825,9 @@ export class Chief {
       }
       if (op === 'resume') return { result: await this.resume(project, r) }
       if (op === 'create' || op === 'enroll') {
-        const title = op === 'enroll' ? (await bd.show(required(r.issue))).title : r.review ? undefined : required(r.title)
-        const owner = this.cite(r.owner, title)
+        const owner = op === 'enroll' ? this.authorize(project, r.owner, await bd.show(required(r.issue)), '')
+          : r.review ? this.cite(r.owner)
+          : this.authorize(project, r.owner, { title: required(r.title) }, [r.title, r.text, r.acceptance, r.next].join('\n'))
         const reason = required(r.reason)
         const review = op === 'create' && r.review ? await this.propose(project, r) : undefined
         const i = review
@@ -910,9 +908,9 @@ export class Chief {
           throw Error('Assign a review to fable with readOnly.')
       }
       if (op === 'assign') {
-        const owner = this.cite(r.owner)
+        this.uncancelled(project, issue, this.authority.cite(r.owner))
+        const owner = this.authorize(project, r.owner, i, review ? '' : required(r.text), criteria(subject))
         const reason = required(r.reason)
-        this.uncancelled(project, issue, owner)
         if (!r.readOnly) this.unheld(project, issue)
         if (latest && (!latest.sent || !replaceable))
           throw Error('Already assigned. Use follow or redirect on ' + latest.target.id)
@@ -982,6 +980,8 @@ export class Chief {
         if (row.id !== r.thread) throw Error('Use the current assignment thread')
         this.uncancelled(project, issue)
         if (this.writable(latest)) this.unheld(project, issue)
+        const steered = this.spokenSince(project, issue).length > 0
+        const owner = steered ? this.authorize(project, r.owner, i, required(r.text), criteria(subject)) : []
         const id = randomUUID()
         const action: Action = {
           type: 'reply',
@@ -1000,7 +1000,7 @@ export class Chief {
         }
         this.transaction(() => {
           this.save(d)
-          this.memory.record({ project, thread: row.id, issue, ref: id, kind: op, text: r.text || op })
+          this.memory.record({ project, thread: row.id, issue, ref: id, kind: op, text: (r.text || op) + (owner.length ? '\nOwner: ' + this.authority.quote(owner) : '') })
         })
         await this.dispatch(d)
         this.consume(project, issue, id)
@@ -1094,6 +1094,8 @@ export class Chief {
     if (!said) throw Error('Give the owner message that cancels this')
     if (!this.links.some((l) => l.issue === issue && l.project === project)) throw Error('Enroll this issue first')
     const i = await this.tracker(project).show(issue)
+    if (said.kind === 'spoken' && !cancels(said.text))
+      throw Error('That message does not clearly cancel work. Nothing was cancelled. Ask what the owner means.')
     if (!names(said.text, i.title)) throw Error(`That message does not name "${i.title}". Nothing was cancelled. Ask which work the owner means.`)
     const mine = (d: Delivery) => d.target.projectId === project && d.issue === issue
     let old: Delivery[] = []
@@ -1109,15 +1111,59 @@ export class Chief {
       running: this.fleet.threads.filter((t) => t.status === 'running' && this.deliveries.some((d) => mine(d) && d.target.id === t.id)).map((t) => t.id),
     }
   }
-  /** Standing instructions, or a typed message about something else, must not turn speech into new work. */
-  private cite(refs?: string[], title?: string) {
+  /** Speech that could have prompted this: after the last typed message, or after this issue was taken on. */
+  private spokenSince(project: string, issue?: string) {
+    const all = this.fleet.projects.map((p) => p.id)
+    const typed = this.memory.recent(all, 1, 'instruction')[0]?.id ?? 0
+    const taken = (issue && this.memory.commitment(project, issue)?.id) || typed
+    return this.memory.recent(all, 50, 'spoken').filter((e) => e.id > Math.min(typed, taken))
+  }
+  /** After speech, a standing instruction alone cannot support a choice about work. */
+  private cite(refs?: string[]) {
     const owner = this.authority.cite(refs)
-    if (!this.store.get('chief/spoken-last', false)) return owner
-    const typed = owner.flatMap((ref) => this.memory.instruction(ref) ?? [])
-    if (!typed.length) throw Error('The owner last spoke to you, so cite the typed message that asks for this work, not only "global".')
-    if (title && !typed.some((e) => names(e.text, title)))
-      throw Error(`No typed message you cited names "${title}". Nothing was started. Ask the owner to type it.`)
+    if (this.spokenSince('').length && owner.every((ref) => ref === 'global'))
+      throw Error('The owner last spoke to you, so cite the typed message that asks for this work, not only "global".')
     return owner
+  }
+  /**
+   * After speech, starting or steering work needs typed authority for this work, and cannot carry anything that was
+   * only spoken. `known` is what the work already covers.
+   */
+  private authorize(project: string, refs: string[] | undefined, i: Pick<Issue, 'title'> & { id?: string }, request: string, known = '') {
+    const owner = this.authority.cite(refs)
+    if (!this.spokenSince(project, i.id).length) return owner
+    const taken = i.id ? this.memory.commitment(project, i.id) : undefined
+    const basis = taken?.text.slice(taken.text.lastIndexOf('\nOwner: ')) ?? ''
+    const typed = owner.flatMap((ref) => this.memory.instruction(ref) ?? [])
+      .filter((e) => !declines(e.text) && ((i.id && e.issue === i.id) || names(e.text, i.title) || basis.includes(`(${e.ref})`)))
+    // Work taken on under the standing instructions before the speech can go on under them.
+    const standing = owner.includes('global') && basis === '\nOwner: standing instructions'
+    if (!typed.length && !standing)
+      throw Error(`The owner has spoken since, and nothing typed that you cited covers "${i.title}". "global" alone is not enough. Nothing was sent. Ask the owner to type it.`)
+    const from = taken?.id ?? Math.min(...typed.map((e) => e.id))
+    const spoken = this.memory.recent(this.fleet.projects.map((p) => p.id), 50, 'spoken').filter((e) => e.id > from)
+    const sent = this.deliveries.filter((d) => d.origin === 'worker' && d.sent && d.issue === i.id && d.target.projectId === project)
+    const extra = onlySpoken(request, spoken.map((e) => e.text).join('\n'), [
+      known, ...typed.map((e) => e.text), standing && this.store.prefs().supervision.instructions,
+      ...sent.map((d) => d.request ?? ('text' in d.action ? d.action.text : '')),
+      i.id && this.verification.latest(project, i.id)?.receipt,
+    ].join('\n'))
+    if (extra.length)
+      throw Error(`"${extra.join('", "')}" was only spoken, not typed. Nothing was sent. Leave it out, or ask the owner to type it.`)
+    return owner
+  }
+  /** Why a worker may be stopped after speech: the work was cancelled by name, or Astra found a problem itself. */
+  private stoppable(project: string, issue: string, r: Request) {
+    const spoken = this.spokenSince(project, issue)
+    if (!spoken.length) return
+    const work = [issue, this.reviews(project).find((x) => x.issue === issue)?.body.subject]
+    if (work.some((id) => id && ['cancelled/', 'paused/'].some((k) => this.store.get(k + project + '/' + id, null) !== null))) return
+    const evidence = (r.evidence ?? []).map(required)
+    const quoted = [r.text, r.reason, ...evidence].join('\n').toLowerCase()
+    if (!r.reason?.trim() || !evidence.length ||
+        spoken.some((e) => quoted.includes(e.ref!) || quoted.includes(e.text.toLowerCase().replace(/\W+$/, ''))))
+      throw Error('Speech alone cannot stop a worker. Nothing was stopped. Use cancel with a message that names the work. If you found a problem yourself, give reason and evidence that do not rest on what was spoken.')
+    return `Safety stop by Astra, not requested by the owner: ${r.reason.trim()}\nEvidence: ${evidence.join('; ')}`
   }
   /** A cancellation outlasts restarts. Only a message the owner typed afterwards can start the work again. */
   private uncancelled(project: string, issue: string, owner: string[] = []) {
