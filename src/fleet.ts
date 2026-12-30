@@ -105,6 +105,8 @@ export class Fleet {
       : threads.find((t) => t.id === target.id)
     if (!current || current.environmentId !== target.environmentId || current.repo !== target.repo)
       throw Error('This destination is outside the allowed scope.')
+    if (action.type === 'stop' && target.runId && current.runId !== target.runId)
+      throw Error('The worker run changed before stop.')
     if (action.type === 'delegate') {
       if (!target.launch) throw Error('Choose a model for this work.')
       checkout(target.repo, target.cwd)

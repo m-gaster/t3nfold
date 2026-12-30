@@ -501,3 +501,23 @@ test('an owner can replace a mismatched supervisor and recover the editable summ
   assert.notEqual(view.url, f.fleet.thread(leader).url)
   assert.match(f.fleet.thread(f.fleet.calls.at(-1)!.target.id).messages[0].text, /Check the export/)
 })
+
+test('a model change allows stopping a managed worker, but a lost stop cannot kill a later run', async (t) => {
+  const f = fixture(t)
+  await supervisor(f.chief)
+  const i = await create(f.chief, 'Handle changed worker')
+  const current = await generation(f.chief)
+  const { thread } = await assign(f.chief, i, current)
+  const worker = f.fleet.thread(thread)
+  worker.model = 'different'
+  await f.chief.tick()
+  assert.equal(f.chief.memory.search('worker destination changed', [project]).length, 1)
+  await f.chief.tool({ op: 'stop', thread })
+  assert.equal(worker.status, 'stopped')
+  const next = await assign(f.chief, i, current)
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(f.chief.tool({ op: 'stop', thread: next.thread }), /before dispatch/)
+  f.fleet.thread(next.thread).runId = randomUUID()
+  await f.restart().tick()
+  assert.equal(f.fleet.thread(next.thread).status, 'running')
+})

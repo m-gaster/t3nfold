@@ -6,7 +6,7 @@ import { mission, type Request } from './chief-protocol.js'
 import type { Fleet } from './fleet.js'
 import { modeFor } from './supervisor.js'
 import { Store, observes } from './store.js'
-import { redact, Rejected } from './t3.js'
+import { canonical, redact, Rejected } from './t3.js'
 import type { Target, Thread, Message, Action } from './types.js'
 import { Verification } from './verification.js'
 
@@ -19,6 +19,7 @@ type Delivery = {
   issue?: string
   generation: number
   criteria?: string
+  readOnly?: boolean
   sent?: boolean
   rejected?: string
 }
@@ -136,6 +137,7 @@ export class Chief {
         thread: d.target.id,
         issue: d.issue,
         kind: 'delivery refused',
+        key: d.origin === 'event' ? 'refused/' + d.target.id + '/' + reason : d.id + '/refusal',
         text: reason,
         ref: d.id,
       })
@@ -149,7 +151,17 @@ export class Chief {
       return
     }
     const found = this.fleet.threads.find((x) => x.id === t.id)
-    if (found) {
+    if (a.type === 'stop') {
+      if (!found || !t.runId || found.runId !== t.runId || d.generation !== this.generation) {
+        this.reject(d, 'Worker or instructions changed before stop')
+        throw Error(d.rejected)
+      }
+      if (found.status !== 'running' && !found.pending.length) {
+        d.sent = true
+        this.save(d)
+        return
+      }
+    } else if (found) {
       this.fleet.assertTarget(found, t)
       const fresh = await this.fleet.read(t.id)
       this.observe(fresh, d.issue)
@@ -443,6 +455,10 @@ export class Chief {
         const id = randomUUID()
         const d: Delivery = {
           ...launch,
+          target: {
+            ...launch.target,
+            runId: this.fleet.threads.find((t) => t.id === launch.target.id)?.runId,
+          },
           id,
           action: { type: 'stop' },
           sent: false,
@@ -497,7 +513,8 @@ export class Chief {
       const latest = previous.filter((d) => d.issue === issue).at(-1)
       const row = this.fleet.threads.find((t) => t.id === latest?.target.id)
       if (row && latest) {
-        this.fleet.assertTarget(row, latest.target)
+        if (op !== 'note' && !(op === 'assign' && ['stopped', 'error'].includes(row.status)))
+          this.fleet.assertTarget(row, latest.target)
         this.observe(await this.fleet.read(row.id), issue)
       }
       if (op === 'note') return { result: await bd.note(issue, required(r.text)) }
@@ -509,10 +526,12 @@ export class Chief {
         if (!['opus', 'sol', 'fable'].includes(required(r.model))) throw Error('Choose opus, sol or fable')
         if (!r.cwd && !r.readOnly) throw Error('Select an explicit worktree for implementation.')
         const target = this.fleet.target(project, r.cwd || source.repo, r.model!)
-        if (r.cwd && target.cwd === this.cwd && !r.readOnly)
+        if (r.cwd && canonical(target.cwd) === canonical(this.cwd) && !r.readOnly)
           throw Error('Use a separate checkout for edits or specify readOnly for investigation.')
         if (r.cwd && !r.readOnly) {
-          const other = previous.filter((d) => d.issue !== issue && d.target.cwd === target.cwd)
+          const other = previous.filter(
+            (d) => !d.readOnly && d.issue !== issue && canonical(d.target.cwd) === canonical(target.cwd),
+          )
           if (other.length) {
             const tracked = await bd.snapshot(other.map((d) => d.issue!))
             const active = other.find(
@@ -538,6 +557,7 @@ export class Chief {
           target,
           origin: 'worker',
           action: { type: 'delegate', text },
+          readOnly: r.readOnly === true,
           issue,
           criteria: criteria(i),
           generation: this.generation,
@@ -567,6 +587,7 @@ export class Chief {
         const d: Delivery = {
           id,
           target: latest.target,
+          readOnly: latest.readOnly,
           origin: 'worker',
           action,
           issue,
@@ -676,7 +697,15 @@ export class Chief {
       if (last.sent) notice('missing/' + last.id, 'worker is missing. Investigate before reassigning.')
       return
     }
-    this.fleet.assertTarget(t, last.target)
+    try {
+      this.fleet.assertTarget(t, last.target)
+    } catch (e) {
+      notice(
+        'mismatch/' + t.id + '/' + t.runId,
+        'worker destination changed. Stop it before reassigning. ' + error(e),
+      )
+      return
+    }
     const full = await this.fleet.read(t.id)
     this.observe(full, issue)
     if (last.criteria !== criteria(i)) notice('criteria/' + i.updated_at, 'criteria changed: ' + criteria(i))
