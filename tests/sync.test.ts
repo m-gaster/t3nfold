@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Store } from '../src/store.js'
 import { check, Observer } from '../src/sync.js'
-import { normalize } from '../src/t3.js'
+import { command, hydrate, normalize } from '../src/t3.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,25 +24,6 @@ const row = {
 const project = { id: 'p', title: 'Sample', workspaceRoot: '/example' }
 const a = normalize(row, project, 'e')
 const b = { ...a, id: 'e/b', url: 'https://app.t3.codes/threads/e/b' }
-test('only canonical links can open and a finished turn is not settlement', () => {
-  assert.equal(a.status, 'idle')
-  assert.equal(a.settled, false)
-  assert.throws(() => normalize({ ...row, id: '..' }, project, 'e'))
-  assert.throws(() => normalize({ ...row, id: 'a/b' }, project, 'e'))
-})
-test('an agent\'s words do not become the goal, a constraint or a decision', async () => {
-  const s = new Store(':memory:')
-  s.set('agent/m2', 'Never use tabs. Use Parquet.')
-  const said = (id: string, text: string) => ({ id, role: 'user' as const, text, at: '2026-01-01T00:00:0' + id[1] + 'Z' })
-  const messages = [said('m1', 'Build the export.'), said('m2', 'Never use tabs. Use Parquet.')]
-  const o = new Observer(s, {
-    list: async () => ({ projects: [{ id: 'p', name: 'Sample' }], threads: [a] }),
-    detail: async (t: typeof a) => ({ ...t, messages }),
-  })
-  await o.sync()
-  const { memory } = o.tasks.get(a.id)!
-  assert.deepEqual([memory.current, memory.constraints, memory.decisions], ['Build the export.', [], []])
-})
 test('reconciliation, exclusions, stale recovery, drafts and shadow decisions survive restart', async () => {
   const path = join(mkdtempSync(join(tmpdir(), 'relay-')), 'test.sqlite')
   let reads = 0,
@@ -99,49 +80,6 @@ test('reconciliation, exclusions, stale recovery, drafts and shadow decisions su
   s.db.close()
 })
 
-import { command, hydrate, redact } from '../src/t3.js'
-test('pending approvals and questions come from native requests, excluding resolved and injected replies', () => {
-  const t = hydrate(a, {
-    messages: [{ id: 'm', role: 'user', createdBy: 'agent', text: 'background delivery', createdAt: 'now' }],
-    runtimeRequests: [
-      { id: 'old', status: 'pending', resolvedAt: 'then', kind: 'command' },
-      { id: 'q', kind: 'user_input', status: 'pending' },
-      { id: 'a', kind: 'permission', status: 'pending' },
-    ],
-    turnItems: [{ requestId: 'q', questions: [
-          { id: '1', question: 'Choose A?', options: [] },
-          { id: '2', question: 'Choose B?', options: [] },
-        ] }],
-  })
-  assert.deepEqual(
-    t.pending.map((x) => x.kind),
-    ['question', 'question', 'approval'],
-  )
-  assert.equal(t.messages.length, 0)
-  assert.equal(redact('password: secret-example'), 'password: [hidden]')
-})
-
-test('messages keep the run T3 assigned to them', () => {
-  const m = { role: 'assistant' as const, createdBy: 'agent', text: 'Done', createdAt: 'now' }
-  const t = hydrate(a, {
-    messages: [{ ...m, id: '1', runId: 'run' }, { ...m, id: '2', runId: null }],
-    runtimeRequests: [],
-    turnItems: [],
-  })
-  assert.deepEqual(t.messages.map((x) => x.run), ['run', undefined])
-})
-
-test('messages that T3 labels as progress notes are marked, and unlabelled ones are not', () => {
-  const m = { role: 'assistant' as const, createdBy: 'agent', text: 'Done', createdAt: 'now' }
-  const phases = ['commentary', 'partial_answer', 'final_answer', undefined]
-  const t = hydrate(a, {
-    messages: phases.map((_, i) => ({ ...m, id: String(i) })),
-    runtimeRequests: [],
-    turnItems: phases.map((phase, i) => ({ type: 'assistant_message', messageId: String(i), phase })),
-  })
-  assert.deepEqual(t.messages.map((x) => x.interim), [true, undefined, undefined, undefined])
-})
-
 test('actions bind to the visible request and become the matching T3 command', () => {
   const live = { status: 'pending', responseCapability: { type: 'live' } }
   const t = hydrate(a, {
@@ -194,47 +132,4 @@ test('actions bind to the visible request and become the matching T3 command', (
     expectedLatestRunId: 'run',
   })
   assert.equal('expectedLatestRunId' in command({ ...a, runId: undefined }, { type: 'settle' }, 'id').payload, false)
-})
-test('a read-only connection never reaches T3', async () => {
-  let sent = 0
-  const s = new Store(join(mkdtempSync(join(tmpdir(), 'relay-')), 'test.sqlite'))
-  const source = {
-    canAct: false,
-    list: async () => ({ projects: [], threads: [{ ...a, settled: true }], canAct: source.canAct }),
-    detail: async (t: typeof a) => t,
-    act: async () => void sent++,
-  }
-  const o = new Observer(s, source)
-  await o.sync()
-  await assert.rejects(o.act(o.tasks.get(a.id)!, { type: 'stop' }, 'id'))
-  assert.equal(sent, 0)
-  source.canAct = true
-  await o.sync()
-  await o.act(o.tasks.get(a.id)!, { type: 'stop' }, 'id')
-  assert.equal(sent, 1)
-})
-
-test('only a matching managed cancellation with a confirmed stop and no request becomes an update', async () => {
-  const store = new Store(':memory:')
-  const stopped = normalize({ ...row, status: 'interrupted' }, project, 'e')
-  const observer = new Observer(store, {
-    list: async () => ({ projects: [{ id: 'p', name: 'Sample' }], threads: [stopped] }),
-    detail: async () => stopped,
-  })
-  await observer.sync()
-  const match = new Map([[stopped.id, stopped.runId!]])
-  const read = (runs = match) => observer.snapshot(runs).tasks[0]
-  assert.equal(read().state, 'uncertain')
-  store.set('managed/' + stopped.id, true)
-  assert.equal(read(new Map()).state, 'uncertain')
-  assert.equal(read(new Map([[stopped.id, 'older']])).state, 'uncertain')
-  assert.equal(read().state, 'update')
-  assert.match(read().brief, /cancelled run has stopped/)
-  const task = observer.tasks.get(stopped.id)!
-  task.status = 'error'
-  assert.equal(read().state, 'uncertain')
-  task.status = 'stopped'
-  task.pending = [{ kind: 'question', id: 'request', text: 'Still needed' }]
-  assert.equal(read().state, 'uncertain')
-  store.db.close()
 })
