@@ -102,6 +102,10 @@ type Overview = ReturnType<typeof briefingOverview>
 const lookupLimit = 12_000
 const outputSize = (data: unknown) => Buffer.byteLength(JSON.stringify(data, null, 2))
 
+// A partial setup can invert which failure was staged. Send the entire setup
+// or direct Astra to its original, with no fragment that could be misread.
+const wholeSetup = (id: number) => `Read experiment setup in full with "source":${id} before describing the result.`
+
 function directory(overview: Overview, offset: number, budget = lookupLimit) {
   const { id, at, partial, scopeChanged, offline, groups, projects } = overview
   if (!Number.isSafeInteger(offset) || offset < 0 || offset >= groups.length)
@@ -127,7 +131,8 @@ function directory(overview: Overview, offset: number, budget = lookupLimit) {
       group: index + 1, project: excerpt(project, 160), objective, title, verification, sourceCount, checks,
       asks: asksAtCapture.length, firstAsk: asksAtCapture[0] && { text: asksAtCapture[0].text, url: asksAtCapture[0].url },
       highlights: highlights.slice(0, 3).map((s) => ({
-        id: s.id, roles: s.roles, excerpt: excerpt(s.excerpt, 260), closureExplanation: s.closureExplanation,
+        id: s.id, roles: s.roles, closureExplanation: s.closureExplanation,
+        excerpt: s.label === 'Experiment setup' && s.excerpt.length > 260 ? wholeSetup(s.id) : excerpt(s.excerpt, 260),
       })),
       moreHighlights: highlights.length > 3, latest: timeline.at(-1)?.id,
     }
@@ -153,7 +158,11 @@ function details(group: Overview['groups'][number], offset: number) {
   })
   let end = Math.min(offset + 250, total)
   while (end > offset + 1 && outputSize(page(end)) > lookupLimit) end = Math.floor((offset + end) / 2)
-  return page(end)
+  const result = page(end)
+  const single = result.timeline[0]
+  if (single?.label === 'Experiment setup' && outputSize(result) > lookupLimit)
+    result.timeline[0] = { ...single, excerpt: wholeSetup(single.id) }
+  return result
 }
 
 export function briefingLookup(packet: ChiefBriefingView, group?: number, offset?: number) {

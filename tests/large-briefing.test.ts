@@ -88,3 +88,26 @@ test('the directory shows failed checks without questions and refuses stale posi
   assert.throws(() => briefingLookup(packet, 1), /coverage changed/)
   assert.throws(() => briefingLookup(packet, undefined, 0), /coverage changed/)
 })
+
+test('an oversized setup is referred to intact instead of dropping its qualifications or overflowing one lookup', () => {
+  const packet = capture(2)
+  const setup = packet.evidence[0]
+  setup.label = 'Experiment setup'
+  setup.text = 'We staged ' + '🌙'.repeat(35_000) + ' only on the first run.'
+  packet.groups[0].sources.push(2)
+  packet.groups.pop()
+  const prompt = briefingPrompt(packet)
+  assert.ok(Buffer.byteLength(prompt) <= 120_000)
+  assert.match(prompt, /Read experiment setup in full/)
+  assert.doesNotMatch(prompt, /We staged/)
+  const page = briefingLookup(packet, 1)
+  assert.ok('timeline' in page)
+  assert.ok(Buffer.byteLength(JSON.stringify(page, null, 2)) <= 12_000)
+  assert.match(page.timeline[0].excerpt, /"source":1/)
+  assert.deepEqual(page.sourceIds, [1])
+  assert.equal(page.nextOffset, 1)
+  const next = briefingLookup(packet, 1, page.nextOffset)
+  assert.ok('timeline' in next)
+  assert.equal(next.timeline[0].id, 2)
+  assert.ok(packet.evidence[0].text.endsWith('only on the first run.'))
+})
