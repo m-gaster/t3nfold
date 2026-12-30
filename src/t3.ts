@@ -88,7 +88,7 @@ function sidebarProjects(projects: Project[], threads: Row[]) {
 }
 
 type Projection = {
-  messages: { id: string; role: Message['role']; createdBy: string; text: string; createdAt: string }[]
+  messages: { id: string; role: Message['role']; createdBy: string; text: string; createdAt: string; runId?: string | null }[]
   runtimeRequests: (Request & {
     status: string
     resolvedAt?: string
@@ -240,7 +240,7 @@ export function hydrate(t: Thread, p: Projection): Thread {
   const messages: Message[] = p.messages
     .filter((m) => m.text && m.createdBy !== 'system' && !(m.role === 'user' && m.createdBy === 'agent'))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map((m) => ({ id: m.id, role: m.role, at: m.createdAt, text: redact(m.text) }))
+    .map((m) => ({ id: m.id, role: m.role, at: m.createdAt, text: redact(m.text), ...(m.runId && { run: m.runId }) }))
   const requests = p.runtimeRequests
     .filter((r) => !r.resolvedAt && r.status === 'pending')
     .flatMap((r) => pending(r, p))

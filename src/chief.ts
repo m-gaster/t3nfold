@@ -32,13 +32,14 @@ const required = (s?: string) => {
 const identity = (t: Target, id: string) => t.environmentId + '/' + id
 /** One line for the record, so that an absent review cannot pass for a finished one. */
 const stamp = (r: {
-  issue: string; round: number; state: string; reason?: string; verdict?: string; disposed: boolean
+  issue: string; round: number; state: string; reason?: string; verdict?: string; disposed: boolean; destination?: string
   model?: string; run?: string; thread?: string; url?: string; change?: Review['change']
 }) =>
   [
     `Fable review ${r.round} (${r.issue}): ${r.state}${r.reason ? ', ' + r.reason : ''}.`,
     r.verdict && `Verdict: ${r.verdict}.`,
     r.verdict && !r.disposed && 'Response not yet recorded.',
+    r.destination && r.destination + '.',
     r.thread && [r.model, r.run, r.url ?? r.thread].filter(Boolean).join(' · '),
     r.change && `Change ${r.change.base}..${r.change.head}${r.change.path ? ' ' + r.change.path : ''}`,
   ]
@@ -539,6 +540,7 @@ export class Chief {
       const link = this.links.find((l) => l.issue === issue && l.project === project)
       if (!link) throw Error('Enroll this issue first')
       const i = await bd.show(issue)
+      if (op === 'close' && r.abandon) return { result: await this.abandon(project, i, link, r) }
       const latest = previous.filter((d) => d.issue === issue).at(-1)
       const row = this.fleet.threads.find((t) => t.id === latest?.target.id)
       if (row && latest) {
@@ -562,20 +564,13 @@ export class Chief {
         return { result: { recommendation: text } }
       }
       const review = this.reviews(project).find((x) => x.issue === issue)?.body
-      if (review) {
-        const subject = await bd.show(review.subject)
-        const round = (await this.rounds(project, subject)).find((x) => x.issue === issue)!
-        if (op === 'close') {
-          if (!round.answer) throw Error(stamp(round))
-          const evidence = required(r.text) + '\n' + stamp({ ...round, disposed: true })
-          await bd.close(issue, link.actor, evidence)
-          this.memory.record({
-            project, issue, thread: round.thread, ref: round.answer.id, kind: 'review response', text: evidence,
-          })
-          this.consume(project, issue, 'closed')
-          return { result: { closed: issue, evidence } }
-        }
-        if (round.answer) throw Error('This round has its answer. Close it, then create another review.')
+      const round =
+        review &&
+        (await this.rounds(project, await bd.show(review.subject))).find((x) => x.issue === issue)!
+      if (review && round) {
+        if (review.abandoned) throw Error('This round was abandoned. Close it with abandon.')
+        if (op === 'close' && !round.answer) throw Error(stamp(round))
+        if (round.answer && ['assign', 'follow', 'redirect'].includes(op)) throw Error('This round has its answer. Close it, then create another review.')
         if (op === 'assign' && (r.model !== 'fable' || !r.readOnly))
           throw Error('Assign a review to fable with readOnly.')
       }
@@ -683,7 +678,8 @@ export class Chief {
           ' exited 0 at ' +
           receipt.revision +
           ' • ' +
-          receipt.id
+          receipt.id +
+          (round ? '\n' + stamp({ ...round, disposed: true }) : '')
         await bd.close(issue, link.actor, evidence)
         this.memory.record({
           project,
@@ -733,14 +729,14 @@ export class Chief {
     const subject = await this.tracker(project).show(required(r.review))
     if (!Array.isArray(r.evidence) || !r.evidence.length) throw Error('Cite the evidence to review')
     if (r.path && !r.base) throw Error('Choose a base commit for this path')
-    const last = (await this.rounds(project, subject)).at(-1)
-    if (last && !last.disposed && (last.answer || ['pending', 'running', 'blocked'].includes(last.state)))
-      throw Error(`Finish and close review ${last.issue} first`)
+    const rounds = await this.rounds(project, subject)
+    const open = rounds.find((x) => !x.disposed)
+    if (open) throw Error(`Finish and close review ${open.issue} first. It is ${open.state}.`)
     const root = this.fleet.projects.find((p) => p.id === project)!.start!.repo
     const { cwd } = this.fleet.target(project, r.cwd || root, 'fable')
     const body: Review = {
       subject: subject.id,
-      round: (last?.round ?? 0) + 1,
+      round: rounds.length + 1,
       criteria: criteria(subject),
       cwd,
       change: r.base ? pin(cwd, r.base, r.path) : undefined,
@@ -752,6 +748,27 @@ export class Chief {
       next: 'Assign to fable with readOnly.',
     }
     return { body, task }
+  }
+  /** Closes a round that cannot give an answer, so that another can start. Records it as unfinished. */
+  private async abandon(project: string, i: Issue, link: Link, r: Request) {
+    const bd = this.tracker(project)
+    const review = this.reviews(project).find((x) => x.issue === i.id)?.body
+    if (!review) throw Error('Only a review can be abandoned')
+    const round = (await this.rounds(project, await bd.show(review.subject))).find((x) => x.issue === i.id)!
+    if (r.generation !== this.generation)
+      throw Error('Read status and honor the latest owner instruction before continuing.')
+    const thread = this.fleet.threads.find((t) => t.id === round.thread)
+    if (round.state === 'pending' || thread?.status === 'running' || thread?.pending.length)
+      throw Error('Wait for this review or stop it first. ' + stamp(round))
+    if (round.answer && !round.destination) throw Error('Respond to this answer and close it with a receipt.')
+    const evidence = `${required(r.text)}\nAbandoned. ${stamp({ ...round, disposed: true })}`
+    if (i.status === 'open') await bd.claim(i.id, link.actor)
+    review.abandoned ??= { state: round.state, reason: round.reason }
+    this.saveReview(project, i.id, review)
+    await bd.close(i.id, link.actor, evidence)
+    this.memory.record({ project, issue: i.id, thread: round.thread, kind: 'review abandoned', text: evidence })
+    this.consume(project, i.id, 'closed')
+    return { closed: i.id, evidence }
   }
   /** The tracked request, with earlier answers and Astra's responses. */
   private async request(project: string, i: Issue, { subject, round }: Review) {
@@ -775,8 +792,8 @@ export class Chief {
     for (const { issue, body } of reviews) {
       const i = issues.get(issue)
       const { round, change, cwd } = body
-      const assessment = await this.assess(project, issue, body, subject)
       const disposed = i?.status === 'closed'
+      const assessment = await this.assess(project, issue, body, subject, disposed)
       result.push({
         issue, round, change, cwd, ...assessment, disposed,
         request: i?.description, disposition: disposed ? i.notes : undefined,
@@ -784,7 +801,7 @@ export class Chief {
     }
     return result
   }
-  private async assess(project: string, issue: string, review: Review, subject: Issue) {
+  private async assess(project: string, issue: string, review: Review, subject: Issue, disposed: boolean) {
     const d = this.deliveries
       .filter(
         (d) =>
@@ -795,8 +812,18 @@ export class Chief {
       )
       .at(-1)
     const found = this.fleet.threads.find((t) => t.id === d?.target.id)
+    let destination: string | undefined
+    if (d?.sent && !found) destination = 'The review thread is unavailable'
+    else if (found) {
+      try {
+        this.fleet.assertTarget(found, d!.target)
+      } catch (e) {
+        destination = 'The review thread changed. ' + error(e)
+      }
+    }
     const as = (state: string, reason?: string, answer?: Answer) => ({
       state, reason, answer, verdict: answer?.verdict,
+      destination: answer && destination,
       thread: answer?.thread ?? d?.target.id,
       model: answer?.model ?? found?.model,
       run: answer?.run ?? found?.runId,
@@ -805,26 +832,41 @@ export class Chief {
     if (!d) return as('missing', 'Not dispatched')
     if (!observes(this.store.prefs(), d.target)) return as('missing', 'The review thread is excluded')
     if (!review.answer) {
+      if (review.abandoned) return as(review.abandoned.state, review.abandoned.reason)
       if (d.rejected) return as('failed', d.rejected)
       if (!d.sent) return as('pending', 'Dispatch is not confirmed')
-      if (!found) return as('missing', 'The review thread is unavailable')
-      try {
-        this.fleet.assertTarget(found, d.target)
-      } catch (e) {
-        return as('failed', error(e))
-      }
+      if (!found) return as('missing', destination)
+      if (destination) return as('failed', destination)
       if (found.pending.length) return as('blocked', found.pending[0].text)
       if (found.status === 'running') return as('running')
       if (!found.runId || found.status === 'unknown') return as('unknown', 'No confirmed run')
-      const full = await this.fleet.read(found.id)
+      if (found.status !== 'idle') return as('failed', 'The review ' + found.status)
+      const request = this.deliveries
+        .filter((x) => x.target.id === found.id && x.action.type !== 'stop' && !x.rejected)
+        .at(-1)!
+      if (!request.sent) return as('pending', 'The latest request is not confirmed')
+      let full: Thread, now: Thread | undefined
+      try {
+        full = await this.fleet.read(found.id)
+        // The listing precedes the messages, so check that nothing changed while they loaded.
+        await this.fleet.refresh()
+        now = this.fleet.threads.find((t) => t.id === found.id)
+        if (now) this.fleet.assertTarget(now, d.target)
+      } catch (e) {
+        return as('unknown', 'The review could not be read. ' + error(e))
+      }
       this.observe(full, issue)
-      if (full.runId !== found.runId || full.status !== found.status) return as('running')
-      if (full.status !== 'idle') return as('failed', 'The review ' + full.status)
-      const last = full.messages.filter((m) => m.role === 'assistant').at(-1)
-      const decision = last && verdict(last.text)
-      if (!decision) return as('failed', 'The review finished without a verdict')
+      if (!now || [full, now].some((t) => t.runId !== found.runId || t.revision !== found.revision))
+        return as('running', 'The review changed while it was read')
+      const messages = full.messages.filter((m) => m.role !== 'system')
+      const asked = messages.filter((m) => m.role === 'user').at(-1)
+      if (asked?.run !== full.runId || !messages.some((m) => m.id === request.id))
+        return as('unknown', 'The latest request is not part of the last run')
+      const last = messages.at(-1)!
+      const decision = last.role === 'assistant' && last.run === full.runId && verdict(last.text)
+      if (!decision) return as('failed', 'The last run finished without a verdict')
       const { id, text } = last
-      review.answer = { id, text, thread: full.id, model: full.model, run: full.runId, verdict: decision }
+      review.answer = { id, text, thread: full.id, model: full.model, run: found.runId, verdict: decision }
       this.transaction(() => {
         this.saveReview(project, issue, review)
         this.memory.record({
@@ -835,7 +877,9 @@ export class Chief {
     const stale =
       review.criteria !== criteria(subject)
         ? 'The criteria changed'
-        : review.change && moved(review.cwd, review.change)
+        : (review.change && moved(review.cwd, review.change)) ||
+          (!disposed && found && found.runId !== review.answer.run && 'The thread continued after this answer') ||
+          undefined
     return as(stale ? 'stale' : 'completed', stale, review.answer)
   }
   private consume(project: string, issue: string, delivery: string) {
@@ -907,7 +951,9 @@ export class Chief {
       return
     }
     if (full.runId !== t.runId || full.status !== t.status) return
-    const answer = full.messages.filter((m) => m.role === 'assistant').at(-1)
+    const answer = full.messages
+      .filter((m) => m.role === 'assistant' && (!m.run || m.run === full.runId))
+      .at(-1)
     notice(
       'result/' + t.id + '/' + t.runId,
       t.status === 'idle'

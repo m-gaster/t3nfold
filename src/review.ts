@@ -11,6 +11,8 @@ export type Review = {
   cwd: string
   change?: Change
   answer?: Answer
+  /** What was known when Astra gave up on this round. A late answer does not change it. */
+  abandoned?: { state: string; reason?: string }
 }
 
 /** Pins the committed change since `base`. Later commits outside `path` leave the digest alone. */

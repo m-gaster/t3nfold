@@ -108,6 +108,16 @@ test('pending approvals and questions come from native requests, excluding resol
   assert.equal(redact('password: secret-example'), 'password: [hidden]')
 })
 
+test('messages keep the run T3 assigned to them', () => {
+  const m = { role: 'assistant' as const, createdBy: 'agent', text: 'Done', createdAt: 'now' }
+  const t = hydrate(a, {
+    messages: [{ ...m, id: '1', runId: 'run' }, { ...m, id: '2', runId: null }],
+    runtimeRequests: [],
+    turnItems: [],
+  })
+  assert.deepEqual(t.messages.map((x) => x.run), ['run', undefined])
+})
+
 test('actions bind to the visible request and become the matching T3 command', () => {
   const live = { status: 'pending', responseCapability: { type: 'live' } }
   const t = hydrate(a, {

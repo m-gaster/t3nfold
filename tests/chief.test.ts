@@ -112,7 +112,7 @@ class SimulatedFleet implements Pick<
 
   message(threadId: string, role: Message['role'], text: string, id: string = randomUUID()) {
     const thread = this.thread(threadId)
-    thread.messages.push({ id, role, text, at: new Date().toISOString() })
+    thread.messages.push({ id, role, text, at: new Date().toISOString(), run: thread.runId })
     thread.revision = randomUUID()
     return id
   }
@@ -491,6 +491,7 @@ type Round = {
   thread?: string
   disposed: boolean
   disposition?: string
+  destination?: string
   answer?: { text: string }
 }
 /** An issue under review with its design committed to the project. */
@@ -523,6 +524,12 @@ async function reviewed(t: TestContext) {
         thread: string
       }>,
     rounds: (chief: Chief) => chief.tool({ op: 'reviews', issue: subject.id }) as Promise<Round[]>,
+    close: async (chief: Chief, issue: Issue, text: string) => {
+      const receipt = (await chief.tool({
+        op: 'verify', issue: issue.id, generation: current, argv: [process.execPath, '-e', ''],
+      })) as { id: string }
+      return chief.tool({ op: 'close', issue: issue.id, text, receipt: receipt.id, generation: current })
+    },
     recommend: (chief: Chief) =>
       chief.tool({
         op: 'recommend', issue: subject.id, generation: current,
@@ -574,9 +581,15 @@ test('a Fable objection leads to a tracked response, a revision and a separate s
   assert.equal((await f.rounds(chief))[0].state, 'completed')
   f.commit('DESIGN.md', 'Write Parquet')
   assert.equal((await f.rounds(chief))[0].state, 'stale')
-  await chief.tool({
-    op: 'close', issue: first.id, text: 'Accepted. Parquet avoids quoting.', generation: f.current,
-  })
+  await assert.rejects(
+    chief.tool({ op: 'close', issue: first.id, text: 'No independent check', generation: f.current }),
+    /Missing required/,
+  )
+  await assert.rejects(
+    chief.tool({ op: 'close', abandon: true, issue: first.id, text: 'Ignore it', generation: f.current }),
+    /Respond to this answer/,
+  )
+  await f.close(chief, first, 'Accepted. Parquet avoids quoting.')
   assert.match((await f.tracker.show(first.id)).notes!, /Accepted[\s\S]*stale[\s\S]*Verdict: object/)
 
   const second = await f.propose(chief, 'Write Parquet files.')
@@ -592,7 +605,7 @@ test('a Fable objection leads to a tracked response, a revision and a separate s
   assert.ok((await f.tracker.show(f.subject.id)).notes!.includes(recommendation))
 
   // The answer outlives its thread.
-  await chief.tool({ op: 'close', issue: second.id, text: 'Agreed.', generation: f.current })
+  await f.close(chief, second, 'Agreed.')
   f.fleet.remote.delete(two.thread)
   chief = f.restart()
   assert.deepEqual(
@@ -626,7 +639,7 @@ test('absent and failed reviews never count as completed', async (t) => {
   const text = 'I could not open the file.'
   f.fleet.message(thread!, 'assistant', text)
   f.fleet.finish(thread!)
-  assert.match(await state(), /^failed: The review finished without a verdict/)
+  assert.match(await state(), /^failed: The last run finished without a verdict/)
   const close = { op: 'close', issue: issue.id, text: 'Done', generation: f.current }
   await assert.rejects(f.chief.tool(close), /failed/)
   worker.messages.at(-1)!.text = text + '\nVERDICT: agree'
@@ -638,6 +651,135 @@ test('absent and failed reviews never count as completed', async (t) => {
   f.fleet.remote.delete(thread!)
   assert.match(await state(), /^missing: The review thread is unavailable/)
   assert.match((await f.recommend(f.chief)).recommendation, /Fable review 1 .*missing/)
+})
+
+test('an unresolved round blocks another until it is explicitly abandoned', async (t) => {
+  const f = await reviewed(t)
+  const abandon = (issue: Issue) =>
+    f.chief.tool({ op: 'close', abandon: true, issue: issue.id, text: 'Starting over', generation: f.current })
+  const blocked = (state: string) =>
+    assert.rejects(f.propose(f.chief, 'Duplicate'), new RegExp('Finish and close review .* It is ' + state))
+
+  const undispatched = await f.propose(f.chief, 'One')
+  await blocked('missing')
+  await assert.rejects(
+    f.chief.tool({ op: 'close', abandon: true, issue: f.subject.id, text: 'No', generation: f.current }),
+    /Only a review/,
+  )
+  await abandon(undispatched)
+  const gone = await f.propose(f.chief, 'Two')
+  const { thread } = await f.dispatch(f.chief, gone)
+  await assert.rejects(abandon(gone), /stop it first/)
+  const worker = f.fleet.thread(thread)
+  f.fleet.remote.delete(thread)
+  await blocked('missing')
+  await abandon(gone)
+
+  // A late answer cannot turn an abandoned round into a completed one.
+  f.fleet.remote.set(thread, worker)
+  f.fleet.message(thread, 'assistant', 'VERDICT: agree')
+  f.fleet.finish(thread)
+  const late = (await f.rounds(f.chief))[1]
+  assert.deepEqual([late.state, late.answer, late.disposed], ['missing', undefined, true])
+  assert.match((await f.tracker.show(gone.id)).notes!, /Starting over\nAbandoned.*missing/)
+
+  const unknown = await f.propose(f.chief, 'Three')
+  const next = await f.dispatch(f.chief, unknown)
+  f.fleet.thread(next.thread).status = 'unknown'
+  await blocked('unknown')
+  await abandon(unknown)
+  assert.equal(((await f.propose(f.chief, 'Four')).title.match(/^Fable review (\d)/) ?? [])[1], '4')
+})
+
+test('an unreadable review does not hide status or hold back wakes', async (t) => {
+  const f = await reviewed(t)
+  const { thread } = await f.dispatch(f.chief, await f.propose(f.chief, 'Write CSV'))
+  const other = await create(f.chief, 'Other work')
+  const worker = await assign(f.chief, other, f.current)
+  for (const id of [thread, worker.thread, f.leader]) f.fleet.finish(id)
+  const read = f.fleet.read.bind(f.fleet)
+  f.fleet.read = async (id) => {
+    if (id === thread) throw Error('History unavailable')
+    return read(id)
+  }
+  const status = (await f.chief.tool({ op: 'status' })) as { issues: { issue: string; reviews?: Round[] }[] }
+  const [round] = status.issues.find((i) => i.issue === f.subject.id)!.reviews!
+  assert.equal(round.state, 'unknown')
+  assert.match(round.reason!, /History unavailable/)
+  await f.chief.tick()
+  const wake = f.fleet.calls.at(-1)!
+  assert.equal(wake.target.id, f.leader)
+  assert.ok(wake.action.type === 'reply' && wake.action.text.includes(other.id + ' worker finished'))
+})
+
+test('a verdict counts only for the latest request, run and destination', async (t) => {
+  const f = await reviewed(t)
+  const issue = await f.propose(f.chief, 'Write CSV')
+  const { thread } = await f.dispatch(f.chief, issue)
+  const worker = f.fleet.thread(thread)
+  const state = async () => (await f.rounds(f.chief))[0]
+  f.fleet.message(thread, 'assistant', 'VERDICT: agree')
+  f.fleet.finish(thread)
+
+  // The destination or run changes while the messages load.
+  const read = f.fleet.read.bind(f.fleet)
+  for (const change of [{ model: 'opus' }, { runId: 'later' }]) {
+    const before = { model: worker.model, runId: worker.runId }
+    f.fleet.read = async (id) => {
+      const full = await read(id)
+      Object.assign(worker, change, { revision: randomUUID() })
+      return full
+    }
+    assert.equal((await state()).answer, undefined)
+    f.fleet.read = read
+    Object.assign(worker, before)
+  }
+
+  // An unanswered later message, then a run without a reply, leave the old verdict uncredited.
+  const run = worker.runId
+  f.fleet.message(thread, 'user', 'Please reconsider')
+  assert.equal((await state()).state, 'failed')
+  worker.runId = 'second'
+  assert.equal((await state()).answer, undefined)
+  worker.messages.at(-1)!.run = 'second'
+  // A queued message can be older than the previous run's answer.
+  worker.messages.push({ id: 'old', role: 'assistant', text: 'VERDICT: agree', at: '', run })
+  assert.equal((await state()).state, 'failed')
+  await f.chief.tick()
+  const reviews = () => f.chief.memory.recent([project], 100).filter((e) => e.kind === 'independent review')
+  assert.equal(reviews().length, 0)
+
+  f.fleet.message(thread, 'assistant', 'Reconsidered.\nVERDICT: object')
+  const answered = await state()
+  assert.deepEqual([answered.state, answered.verdict, answered.run], ['completed', 'object', 'second'])
+  assert.equal(reviews().length, 1)
+})
+
+test('a stored answer stays inspectable after its thread changes, but cannot close normally', async (t) => {
+  const f = await reviewed(t)
+  const issue = await f.propose(f.chief, 'Write CSV')
+  const { thread } = await f.dispatch(f.chief, issue)
+  f.fleet.message(thread, 'assistant', 'Quotes break it.\nVERDICT: object')
+  f.fleet.finish(thread)
+  assert.equal((await f.rounds(f.chief))[0].state, 'completed')
+  const worker = f.fleet.thread(thread)
+  const run = worker.runId
+  worker.runId = 'later'
+  assert.match((await f.rounds(f.chief))[0].reason!, /continued after/)
+  worker.runId = run
+  worker.model = 'opus'
+  const [changed] = await f.rounds(f.chief)
+  assert.equal(changed.state, 'completed')
+  assert.match(changed.answer!.text, /Quotes break it/)
+  assert.equal(changed.model, 'fable')
+  assert.match(changed.destination!, /thread changed/)
+  await assert.rejects(f.close(f.chief, issue, 'Accepted'))
+  await f.chief.tool({
+    op: 'close', abandon: true, issue: issue.id, text: 'Accepted, thread reused', generation: f.current,
+  })
+  const [closed] = await f.rounds(f.chief)
+  assert.match(closed.answer!.text, /Quotes break it/)
+  assert.match(closed.disposition!, /Abandoned.*Verdict: object.*thread changed/)
 })
 
 test('stop remains available after switching to manual, limited to managed workers', async (t) => {
