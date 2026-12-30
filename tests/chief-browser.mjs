@@ -136,6 +136,69 @@ try {
   assert.equal(posts[3].text, posts[2].text)
   assert.notEqual(posts[3].command, posts[2].command)
 
+  // Astra's Markdown is formatted. Yours and machine updates stay as written.
+  const file = '/private/tmp/t3nfold-chief/src/supervisor.ts:8'
+  const markdown = [
+    '1. **Branch** — `chief/runtime`, with *existing* changes.',
+    `2. **Finding in \`mode()\`** — [supervisor.ts:8](${file}) puts session settings first.`,
+    `3. **Sources** — [the investigation](${url}), [${file}](${file}), [page](</tmp/My App/(home)/[id].tsx>).`,
+    '',
+    `See https://example.com/wiki/Export_(CSV), or ${url}/${'a-long-thread-id-'.repeat(8)}end.`,
+    '',
+    '```sh',
+    'grep "**kwargs" src/*.ts',
+    '```',
+    'Done.',
+  ].join('\n')
+  const literal = 'snake_case_name 2 * 3 * 4 src/**/*.ts and web/**/*.ts [x](javascript:alert(1)) [y](http://example.com) [z](https://) <img src=x onerror=alert(1)>'
+  const before = chief
+  chief = {
+    ...chief,
+    messages: [
+      { id: 'm1', role: 'user', text: markdown, at: now },
+      { id: 'm2', role: 'system', text: '**Worker** [log](https://example.com)', at: now },
+      { id: 'm3', role: 'assistant', text: literal, at: now },
+      { id: 'm4', role: 'assistant', text: markdown, at: now },
+    ],
+  }
+  const body = (i) => panel.locator('article > p').nth(i)
+  await panel.getByText('snake_case_name').waitFor()
+  assert.equal(await body(0).textContent(), markdown)
+  assert.equal(await body(1).textContent(), '**Worker** [log](https://example.com)')
+  assert.equal(await body(2).textContent(), literal)
+  for (const i of [0, 1, 2]) assert.equal(await body(i).locator('*').count(), 0)
+  const rich = body(3)
+  assert.deepEqual(await rich.locator('strong').allTextContents(), ['Branch', 'Finding in mode()', 'Sources'])
+  assert.deepEqual(await rich.locator('em').allTextContents(), ['existing'])
+  assert.deepEqual(await rich.locator('code').allTextContents(), ['chief/runtime', 'mode()', 'grep "**kwargs" src/*.ts'])
+  assert.deepEqual(
+    await rich.locator('a').evaluateAll((all) => all.map((a) => [a.getAttribute('href'), a.target, a.rel])),
+    [url, 'https://example.com/wiki/Export_(CSV)', url + '/' + 'a-long-thread-id-'.repeat(8) + 'end']
+      .map((href) => [href, '_blank', 'noopener noreferrer']),
+  )
+  assert.deepEqual(await rich.locator('.fileName').allTextContents(), ['supervisor.ts:8', 'supervisor.ts:8', 'page'])
+  const lines = (await rich.innerText()).split('\n')
+  assert.equal(lines[0], '1. Branch — chief/runtime, with existing changes.')
+  assert.equal(lines[1], '2. Finding in mode() — supervisor.ts:8 puts session settings first.')
+  assert.equal(lines[3], '')
+  assert.equal(lines.at(-1), 'Done.')
+  await shot('format')
+  const cite = rich.getByRole('button', { name: 'supervisor.ts:8' }).first()
+  await cite.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await cite.getAttribute('aria-expanded'), 'true')
+  assert.equal(await rich.locator('.filePath').textContent(), file)
+  await rich.getByRole('button', { name: 'page' }).click()
+  assert.equal(await rich.locator('.filePath').last().textContent(), '/tmp/My App/(home)/[id].tsx')
+  await shot('format-open')
+  await page.setViewportSize({ width: 360, height: 844 })
+  assert.ok(await panel.getByRole('log').evaluate((e) => e.scrollWidth <= e.clientWidth))
+  await rich.scrollIntoViewIfNeeded()
+  await shot('format-360')
+  await page.setViewportSize({ width: 1360, height: 850 })
+  chief = before
+  await panel.locator('.chief-user', { hasText: 'Leave the date filter alone.' }).waitFor()
+
   // Reading earlier messages is not interrupted by new ones; at the end, new ones are followed.
   const log = panel.getByRole('log')
   const add = (id) => {
@@ -216,7 +279,7 @@ try {
     await open()
   }
   assert.deepEqual(errors, [])
-  console.log('Astra conversation passed: empty, retry, connecting, running, steering, summary, waiting, offline, Inbox, reload and phone.')
+  console.log('Astra conversation passed: empty, retry, connecting, running, steering, formatting, summary, waiting, offline, Inbox, reload and phone.')
 } finally {
   await browser?.close()
   await dev.close()

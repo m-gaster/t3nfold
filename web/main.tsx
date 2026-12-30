@@ -11,6 +11,7 @@ import {
 import { createRoot } from 'react-dom/client'
 import type { Action, Chat, Decision, Message as Entry, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
 import { MemorySearch } from './MemorySearch.js'
+import { Rich } from './Rich.js'
 import { converse, type Turn } from './voice.js'
 
 const stateNames: Record<State, string> = {
@@ -995,7 +996,7 @@ function ChiefEntry({ entry: { role, text, at } }: { entry: Entry }) {
           <p>{text}</p>
         </details>
       ) : (
-        <p>{text}</p>
+        <p>{role === 'assistant' ? <Rich text={text} /> : text}</p>
       )}
     </article>
   )

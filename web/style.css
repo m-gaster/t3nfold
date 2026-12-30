@@ -344,6 +344,13 @@ dialog.chief[open]{margin:0 0 0 auto;width:min(620px,100vw);height:100dvh;max-wi
 .chiefSummary .act :is(.primary,.quiet){min-height:40px;padding:0 18px}
 .chief article{margin-bottom:22px}
 .chief article p{color:var(--ink)}
+.chief article p strong{font-size:inherit}
+.chief article code{padding:1px 5px;border-radius:5px;background:#eef1e8;font:.88em/1.5 ui-monospace,Menlo,monospace;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.chief article .codeBlock{display:block;margin:6px 0;padding:10px 13px;border-radius:10px}
+.chief article .filePath{margin-left:6px;user-select:all}
+.chief article p a{color:var(--green);text-underline-offset:3px}
+.chief article .bareUrl{display:inline-block;max-width:calc(100% - 1ch);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+.chief article .fileName{display:inline;font:inherit;color:var(--green);text-align:left;overflow-wrap:anywhere;text-decoration:underline dotted;text-underline-offset:4px}
 .chief article time{margin-left:5px;color:var(--sub);font-size:.84rem}
 .chief .chief-user{width:fit-content;max-width:86%;margin-left:auto;padding:11px 16px;border-radius:17px 17px 5px 17px;background:#e8f0e5}
 .chief .chief-ask{padding:12px 16px 6px;border-radius:13px;background:#f6eedb}
