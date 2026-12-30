@@ -87,6 +87,7 @@ try {
   const prior = memory.record({ project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'note', text: 'Keep the documented date range.' })
   const unrelated = memory.record({ project: 'p', thread: 'fixture/run', kind: 'note', text: 'Unrelated onboarding work.' })
   memory.review(unrelated, ['p'])
+  memory.record({ project: 'p', issue: 'csv', kind: 'commitment', key: 'commit/csv', text: 'Match the documented export range' })
   const report = memory.record({
     project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'event',
     key: 'p/csv/result/fixture/text/run', ref: 'text2', text: 'Worker reports the export passed.',
@@ -163,9 +164,9 @@ try {
   assert.equal(source.reviewed, false)
   await dialog.getByText('Owner input: choose the default date range in T3.', { exact: false }).waitFor()
 
-  const csvGroup = dialog.getByText(/^Sample app · csv · .+ sources/)
+  const csvGroup = dialog.getByText(/^Sample app · Match the documented export range \(csv\) · .+ sources/)
   assert.equal(await csvGroup.locator('..').getAttribute('open'), null)
-  assert.match(await csvGroup.innerText(), /1 failed · 0 passed · 1 closures/)
+  assert.match(await csvGroup.innerText(), /Historical evidence · 1 failed · 0 passed · 1 closure\b/)
   await csvGroup.click()
   const closureSource = dialog.getByText(`Source ${closed} · Verified outcome and closure`)
   await closureSource.click()
@@ -178,7 +179,7 @@ try {
   await receiptSource.locator('..').getByText('Date range assertion failed', { exact: false }).waitFor()
   await receiptSource.click()
   await closureSource.click()
-  const askGroup = dialog.getByText(/^Sample app · default-range · .+ awaiting input at capture/)
+  const askGroup = dialog.getByText(/^Sample app · Add date filters \(default-range\) · .+ awaiting input at capture/)
   await askGroup.click()
   assert.equal(await askGroup.locator('..').getByRole('link', { name: 'Open request in T3' }).getAttribute('href'),
     'https://app.t3.codes/threads/fixture/ask')
@@ -233,6 +234,9 @@ try {
   const claim = memory.record({ project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'event',
     key: 'p/csv/result/later', text: 'A later worker claims the new fixture passes.' })
   const second = await getBriefing()
+  const conversationGroup = dialog.locator('.briefingGroup > summary').filter({ hasText: 'Astra conversation' })
+  await conversationGroup.waitFor()
+  assert.equal(await conversationGroup.getByText('Verification at capture', { exact: false }).count(), 0)
   assert.ok(second.evidence.some((source) => source.id === claim))
   assert.ok(second.evidence.some((source) => source.id === checked && source.context))
   const secondInput = fixture.calls.find((call) => call.messageId === second.id).text
@@ -264,6 +268,7 @@ try {
     memory.record({ project: 'p', issue, thread: 'fixture/text', kind: 'check', ref: result.id, text: result.text })
   }
   const status = (packet) => packet.groups.find((group) => group.objective === issue).verification.state
+  memory.record({ project: 'p', issue, kind: 'commitment', key: 'commit/' + issue, text: 'Verify the open export objective' })
   await openCheck()
   const matching = await getBriefing()
   assert.equal(status(matching), 'passed', JSON.stringify(matching.groups.find((g) => g.objective === issue)))
@@ -283,20 +288,30 @@ try {
   assert.equal(status(hiddenPacket), 'unavailable')
   assert.ok(hiddenPacket.partial)
   assert.doesNotMatch(JSON.stringify(hiddenPacket), /hidden fixture result|fixture\/hidden/)
+  await dialog.getByText('Coverage was partial at capture.', { exact: true }).waitFor()
+  const hiddenSource = memory.search('hidden fixture result', ['p'])[0].id
+  assert.equal((await post({ reviewBriefing: hiddenPacket.id, sources: [hiddenSource] })).status(), 502)
+  assert.equal(store.db.prepare('select reviewed from chief_memory where id = ?').get(hiddenSource).reviewed, 0)
   await openCheck()
   writeFileSync(range, 'new working revision')
   const stale = await getBriefing()
   assert.equal(status(stale), 'unverified')
+  const collapsedVerification = async () => {
+    const summary = dialog.locator('.briefingGroup > summary').filter({ hasText: 'Sample app · Verify the open export objective (open-check)' })
+    await summary.getByText('Verification at capture · Open work unverified', { exact: true }).waitFor()
+    assert.equal(await summary.locator('..').getAttribute('open'), null)
+    assert.match(await summary.innerText(), /Verification at capture · Open work unverified\s+Historical evidence · 0 failed · 2 passed · 0 closures/)
+  }
+  await collapsedVerification()
   await stop()
   await start()
   await page.reload()
   await page.getByRole('button', { name: 'Talk to Astra' }).first().click()
+  await dialog.getByRole('link', { name: 'Open in T3' }).waitFor()
   await dialog.getByRole('button', { name: /Briefing sources/ }).click()
-  const staleGroup = dialog.getByText(/^Sample app · open-check · .* passed/)
-  await staleGroup.click()
-  await dialog.getByText('Open work at capture: unverified.', { exact: true }).waitFor()
+  await collapsedVerification()
   assert.equal((await get()).briefing.id, stale.id)
-  if (process.env.RELAY_SHOTS) await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-as-of-restart.png') })
+  if (process.env.RELAY_SHOTS) await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-collapsed-restart.png') })
   fixture.scopes = ['orchestration:read']
   const offline = await getBriefing()
   assert.equal(offline.offline, true)

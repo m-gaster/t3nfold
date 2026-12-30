@@ -1302,19 +1302,24 @@ function ChiefBriefing({ briefing, online, put, discuss }: {
             {briefing.groups.map((group) => (
               <details className="briefingGroup" key={group.id}>
                 <summary>
-                  {group.project} · {group.objective} · {group.sources.length} {group.sources.length === 1 ? 'source' : 'sources'}
+                  {group.project} · {group.title ? `${group.title} (${group.objective})` : group.objective}
+                  {' · '}{group.sources.length} {group.sources.length === 1 ? 'source' : 'sources'}
                   {group.asks.length > 0 && ` · ${group.asks.length} awaiting input at capture`}
-                  {' · '}{group.sources.filter((id) => sources.get(id)?.kind === 'failed').length} failed
-                  {' · '}{group.sources.filter((id) => sources.get(id)?.kind === 'passed').length} passed
-                  {' · '}{group.sources.filter((id) => sources.get(id)?.kind === 'closure').length} closures
+                  {group.isObjective && <span className="briefingGroupStatus">Verification at capture · {{
+                    unavailable: 'Unavailable',
+                    unverified: 'Open work unverified',
+                    passed: 'Matching check passed',
+                    failed: 'Matching check failed',
+                    closed: 'Closure recorded at the receipt revision',
+                  }[group.verification.state]}</span>}
+                  <span className="briefingGroupHistory">Historical evidence · {group.sources.filter((id) => sources.get(id)?.kind === 'failed').length} failed
+                    {' · '}{group.sources.filter((id) => sources.get(id)?.kind === 'passed').length} passed
+                    {' · '}{(() => {
+                      const count = group.sources.filter((id) => sources.get(id)?.kind === 'closure').length
+                      return `${count} ${count === 1 ? 'closure' : 'closures'}`
+                    })()}
+                  </span>
                 </summary>
-                <p>{{
-                  unavailable: 'Verification at capture: unavailable.',
-                  unverified: 'Open work at capture: unverified.',
-                  passed: 'Matching check passed at capture.',
-                  failed: 'Matching check failed at capture.',
-                  closed: 'Closure recorded at the receipt revision.',
-                }[group.verification.state]}</p>
                 {group.asks.map((ask) => <p key={ask.thread + '/' + ask.id}>
                   {ask.text} <a className="threadOpen" href={ask.url} target="_blank" rel="noopener noreferrer">Open request in T3</a>
                 </p>)}

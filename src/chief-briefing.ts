@@ -44,6 +44,9 @@ type BriefingGroup = {
   id: string
   project: string
   objective: string
+  isObjective: boolean
+  title?: string
+  titleSource?: number
   sources: number[]
   asks: BriefingAsk[]
   verification: VerificationAtCapture
@@ -179,7 +182,7 @@ export class ChiefBriefings {
       let group = groups.get(id)
       if (!group) {
         const title = thread && scope.threads.get(thread)?.title
-        group = { id, project: scope.projects.get(project)!,
+        group = { id, project: scope.projects.get(project)!, isObjective: !!issue,
           objective: issue ?? (thread === packet.session ? 'Astra conversation' : title ? redact(title) : 'Project activity'),
           sources: [], asks: [], verification: { state: 'unavailable' } }
         groups.set(id, group)
@@ -188,7 +191,16 @@ export class ChiefBriefings {
     }
     const context = new Set(packet.context)
     const evidence = sources.map(({ row, url, text, explanation, label, kind }) => {
-      groupFor(row.project, row.issue, row.thread).sources.push(row.id)
+      const group = groupFor(row.project, row.issue, row.thread)
+      group.sources.push(row.id)
+      if (row.issue && (kind === 'objective' || !group.title)) {
+        const thread = row.thread && url ? scope.threads.get(row.thread) : undefined
+        const title = (kind === 'objective' ? text.split('\n')[0] : thread?.title)?.trim()
+        if (title && title !== row.issue) {
+          group.title = redact(title)
+          group.titleSource = row.id
+        }
+      }
       return {
         id: row.id, at: row.at, project: scope.projects.get(row.project)!, issue: row.issue,
         thread: url ? row.thread : undefined, ref: row.ref, url, text, explanation, label, kind, reviewed: row.reviewed,
@@ -232,7 +244,9 @@ export class ChiefBriefings {
         if (!current) return []
         const verification = group.verification.source !== undefined && !allowed.has(group.verification.source)
           ? { state: 'unavailable' as const } : group.verification
-        return [{ ...group, sources: current.sources, asks: group.asks.filter((ask) =>
+        const titleSource = group.titleSource === undefined ? undefined : allowed.get(group.titleSource)
+        return [{ ...group, title: titleSource && (titleSource.kind === 'objective' || titleSource.url) ? group.title : undefined,
+          isObjective: current.isObjective, sources: current.sources, asks: group.asks.filter((ask) =>
           current.asks.some((item) => item.id === ask.id && item.thread === ask.thread)), verification }]
       }),
     }
@@ -270,21 +284,40 @@ export class ChiefBriefings {
     const source = this.verification.source(row.ref, row.project, row.issue)
     if (!source) return
     const { receipt, closure } = source
-    const thread = source.thread ?? this.legacyReceiptThread(receipt)
+    const thread = this.receiptThread(source)
     if (thread !== row.thread) return
     if (row.kind === 'check' && row.text === redact(receipt.text)) return { receipt, closed: false as const }
-    if (row.kind === 'verified' && receipt.passed && closure === row.text && row.key === 'verification-closed/' + receipt.id)
+    if (row.kind === 'verified' && source.thread && receipt.passed && closure === row.text && row.key === 'verification-closed/' + receipt.id)
       return { receipt, closed: true as const, details: source.closureDetails }
   }
 
+  receiptThread(source: NonNullable<ReturnType<Verification['source']>>) {
+    return source.thread ?? this.legacyReceiptThread(source.receipt)
+  }
+
   private legacyReceiptThread(receipt: Receipt) {
+    const [delivery, run] = receipt.attempt.split('/', 2)
+    if (!delivery || !run) return
+    const local = this.store.db.prepare(`
+      select rowid, body from deliveries where id = ? and json_extract(body, '$.origin') = 'worker'
+        and json_extract(body, '$.sent') = 1 and json_extract(body, '$.rejected') is null
+        and json_extract(body, '$.issue') = ? and json_extract(body, '$.target.projectId') = ?
+        and json_extract(body, '$.target.cwd') = ?
+    `).get(delivery, receipt.issue, receipt.project, receipt.cwd)
+    if (typeof local?.body !== 'string') return
+    const { id, target, action, generation, criteria } = JSON.parse(local.body)
+    if (id !== delivery) return
+    if (action.type === 'delegate') return target.id
+    if (action.type !== 'reply' || generation !== receipt.generation || criteria !== receipt.criteria) return
     const launch = this.store.db.prepare(`
-      select json_extract(body, '$.target.id') as thread from deliveries
-      where id = ? and json_extract(body, '$.origin') = 'worker' and json_extract(body, '$.sent') = 1
+      select 1 from deliveries where rowid < ? and json_extract(body, '$.origin') = 'worker'
+        and json_extract(body, '$.sent') = 1 and json_extract(body, '$.rejected') is null
         and json_extract(body, '$.action.type') = 'delegate' and json_extract(body, '$.issue') = ?
         and json_extract(body, '$.target.projectId') = ? and json_extract(body, '$.target.cwd') = ?
-    `).get(receipt.attempt.split('/')[0], receipt.issue, receipt.project, receipt.cwd)
-    return launch?.thread
+        and json_extract(body, '$.target.id') = ? and json_extract(body, '$.target.environmentId') = ?
+        and json_extract(body, '$.target.repo') = ? limit 1
+    `).get(local.rowid, receipt.issue, receipt.project, receipt.cwd, target.id, target.environmentId, target.repo)
+    if (launch) return target.id
   }
 
   private noteKind(row: Entry): { kind: EvidenceKind; label: string } {

@@ -383,6 +383,105 @@ test('a whole-period briefing prioritizes a verified correction across interveni
   assert.ok(second.evidence.some((source) => source.context && source.reviewed))
 })
 
+test('briefings distinguish worker interruptions, refusals and blockers from notes', async (t) => {
+  const { chief } = fixture(t)
+  await supervisor(chief)
+  const issue = 'fixture-events'
+  const records = [
+    { kind: 'event', key: project + '/' + issue + '/result/stopped', text: issue + ' worker stopped. Inspect the interruption and respect owner stops.' },
+    { kind: 'delivery refused', text: 'New owner instructions superseded this update' },
+    { kind: 'event', key: project + '/' + issue + '/request', text: issue + ' Blocked on T3 request fixture-request' },
+    { kind: 'note', text: 'Routine progress' },
+  ].map((entry) => chief.memory.record({ project, issue, ...entry }))
+  const { briefing } = await chief.requestBriefing(randomUUID())
+  assert.deepEqual(records.map((id) => briefing!.evidence.find((source) => source.id === id)?.label),
+    ['Worker interruption', 'Delivery refusal', 'Recorded blocker', 'Recorded note'])
+})
+
+test('a matching failed check at capture does not verify a new attempt or new owner instructions', async (t) => {
+  const { chief, fleet } = fixture(t)
+  await supervisor(chief)
+  const issue = await create(chief, 'Check current attempts')
+  const current = await generation(chief)
+  const { thread } = await assign(chief, issue, current)
+  fleet.finish(thread)
+  const originalRun = fleet.thread(thread).runId
+  await chief.tool({ op: 'verify', issue: issue.id, generation: current, argv: [process.execPath, '-e', 'process.exit(1)'] })
+  const capture = async () => (await chief.requestBriefing(randomUUID())).briefing!.groups
+    .find((group) => group.objective === issue.id)!.verification
+  const failure = await capture()
+  assert.equal(failure.state, 'failed')
+  assert.ok(failure.source)
+
+  fleet.thread(thread).runId = randomUUID()
+  assert.deepEqual(await capture(), { state: 'unverified' })
+
+  fleet.thread(thread).runId = originalRun
+  assert.deepEqual(await capture(), failure)
+  await chief.owner('Use the updated instructions.', randomUUID())
+  assert.deepEqual(await capture(), { state: 'unverified' })
+})
+
+test('legacy correction receipts require the sent reply and its matching worker launch', async (t) => {
+  const { chief, fleet } = fixture(t)
+  await supervisor(chief)
+  const issue = await create(chief, 'Verify the corrected export')
+  const current = await generation(chief)
+  const { thread } = await assign(chief, issue, current)
+  fleet.finish(thread)
+  await chief.tool({ op: 'verify', issue: issue.id, generation: current, argv: [process.execPath, '-e', 'process.exit(1)'] })
+  const first = (await chief.requestBriefing(randomUUID())).briefing!
+  await chief.tool({ op: 'follow', issue: issue.id, thread, text: 'Correct the failed case', generation: current })
+  fleet.finish(thread)
+  const reply = chief.deliveries.findLast((delivery) => delivery.issue === issue.id && delivery.action.type === 'reply')!
+  const run = (delivery: string, generation = current) => chief.verification.run({
+    project, issue: issue.id, criteria: reply.criteria!, generation, cwd: reply.target.cwd,
+    attempt: delivery + '/' + fleet.thread(thread).runId,
+  }, [process.execPath, '-e', 'console.log("seven checks passed")'])
+  const receipt = await run(reply.id)
+  const record = (ref: string, text: string, sourceThread = thread) =>
+    chief.memory.record({ project, issue: issue.id, thread: sourceThread, kind: 'check', ref, text })
+  const correction = record(receipt.id, receipt.text)
+  const setReply = chief.store.db.prepare('update deliveries set body = ? where id = ?')
+  setReply.run(JSON.stringify({ ...reply, sent: false }), reply.id)
+  const beforeProvenance = (await chief.requestBriefing(randomUUID())).briefing!
+  assert.equal(beforeProvenance.evidence.find((source) => source.id === correction)?.label, 'Recorded note')
+  setReply.run(JSON.stringify(reply), reply.id)
+  const positive = (await chief.requestBriefing(randomUUID())).briefing!
+  assert.equal(positive.evidence.find((source) => source.id === correction)?.label, 'Independent check passed')
+  assert.deepEqual(positive.groups.find((group) => group.objective === issue.id)?.verification,
+    { state: 'passed', source: correction })
+  assert.equal(positive.groups.find((group) => group.objective === issue.id)?.title, issue.title)
+  const original = await chief.tool({ op: 'briefing', ref: beforeProvenance.id, source: correction }) as { label: string }
+  assert.equal(original.label, 'Recorded note')
+
+  const negatives = [record(receipt.id, 'Forged receipt text')]
+  negatives.push(chief.memory.record({
+    project, issue: issue.id, thread, kind: 'verified', ref: receipt.id, text: receipt.text,
+    key: 'verification-closed/' + receipt.id,
+  }))
+  const other = fleet.thread(thread)
+  const wrongThread = environment + '/other-worker'
+  fleet.remote.set(wrongThread, { ...other, id: wrongThread })
+  negatives.push(record(receipt.id, receipt.text, wrongThread))
+  for (const change of [
+    { sent: false }, { rejected: 'fixture refusal' }, { origin: 'event' }, { action: { type: 'stop' } },
+    { issue: 'other-issue' }, { criteria: 'wrong criteria' }, { generation: current + 1 },
+    { target: { ...reply.target, id: wrongThread } }, { target: { ...reply.target, cwd: '/elsewhere' } },
+    { target: { ...reply.target, projectId: 'other-project' } },
+  ]) {
+    const id = randomUUID()
+    chief.store.db.prepare('insert into deliveries values (?, ?)').run(id, JSON.stringify({ ...reply, ...change, id }))
+    const unmatched = await run(id)
+    negatives.push(record(unmatched.id, unmatched.text))
+  }
+  const latest = (await chief.requestBriefing(randomUUID())).briefing!
+  assert.ok(negatives.every((id) => latest.evidence.find((source) => source.id === id)?.label === 'Recorded note'))
+  assert.ok(!latest.evidence.some((source) => source.kind === 'closure'))
+  const frozen = await chief.tool({ op: 'briefing', ref: first.id }) as { groups: Array<{ checks: { passed: number } }> }
+  assert.ok(frozen.groups.every((group) => group.checks.passed === 0))
+})
+
 test('only a scoped, bound receipt supports a verified outcome after its thread disappears', async (t) => {
   const f = fixture(t)
   const { chief, fleet } = f
@@ -409,6 +508,8 @@ test('only a scoped, bound receipt supports a verified outcome after its thread 
   await chief.tool({ op: 'close', issue: issue.id, generation: current, receipt: receipt.id, text: 'Closure narrative' })
   const first = (await chief.requestBriefing(randomUUID())).briefing!
   const closed = first.evidence.find((source) => source.label === 'Verified outcome and closure')!
+  assert.deepEqual(first.groups.find((group) => group.objective === issue.id)?.verification,
+    { state: 'closed', source: closed.id })
   assert.equal(closed.url, fleet.thread(thread).url)
   assert.equal(closed.explanation, 'Closure narrative')
   assert.doesNotMatch(closed.text, /Closure narrative/)

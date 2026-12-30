@@ -351,6 +351,8 @@ dialog.chief[open]{margin:0 0 0 auto;width:min(620px,100vw);height:100dvh;max-wi
 .briefingSources summary{cursor:pointer;color:var(--ink)}
 .briefingSources .sourceText{white-space:pre-wrap;color:var(--ink)}
 .briefingGroup>summary{font-weight:600}
+.briefingGroupStatus,.briefingGroupHistory{display:block;margin-left:14px}
+.briefingGroupHistory{font-weight:400;color:var(--sub)}
 .briefingGroup>details{margin-left:14px}
 .chief article{margin-bottom:22px}
 .chief article p{color:var(--ink)}
