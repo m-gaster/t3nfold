@@ -56,13 +56,14 @@ export function briefingOverview(briefing: ChiefBriefingView, includeIndex = fal
   return {
     id: briefing.id, at: briefing.at, projects: briefing.projects, partial: briefing.partial,
     scopeChanged: briefing.scopeChanged, offline: briefing.offline,
-    groups: briefing.groups.map(({ sources, asks, ...group }) => {
+    groups: briefing.groups.map(({ sources, asks, verification, isObjective, ...group }) => {
       const records = sources.map((id) => byId.get(id)!)
       const changes = records.filter((source) => !source.context)
-      const { state, source } = group.verification
+      const { state, source } = verification
       const stages = timeline(records, state === 'passed' || state === 'failed' ? source : undefined)
       return {
         ...group, objective: excerpt(group.objective, 240),
+        ...(isObjective && { verification }),
         sourceCount: changes.length,
         checks: {
           failed: changes.filter((source) => source.kind === 'failed').length,

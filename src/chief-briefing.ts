@@ -44,6 +44,7 @@ type BriefingGroup = {
   id: string
   project: string
   objective: string
+  isObjective: boolean
   sources: number[]
   asks: BriefingAsk[]
   verification: VerificationAtCapture
@@ -179,7 +180,7 @@ export class ChiefBriefings {
       let group = groups.get(id)
       if (!group) {
         const title = thread && scope.threads.get(thread)?.title
-        group = { id, project: scope.projects.get(project)!,
+        group = { id, project: scope.projects.get(project)!, isObjective: !!issue,
           objective: issue ?? (thread === packet.session ? 'Astra conversation' : title ? redact(title) : 'Project activity'),
           sources: [], asks: [], verification: { state: 'unavailable' } }
         groups.set(id, group)
@@ -232,7 +233,7 @@ export class ChiefBriefings {
         if (!current) return []
         const verification = group.verification.source !== undefined && !allowed.has(group.verification.source)
           ? { state: 'unavailable' as const } : group.verification
-        return [{ ...group, sources: current.sources, asks: group.asks.filter((ask) =>
+        return [{ ...group, isObjective: current.isObjective, sources: current.sources, asks: group.asks.filter((ask) =>
           current.asks.some((item) => item.id === ask.id && item.thread === ask.thread)), verification }]
       }),
     }
