@@ -234,6 +234,7 @@ function fixture(t: TestContext) {
     chief: start(),
     fleet,
     tracker,
+    get store() { return store },
     restart() {
       store.db.close()
       store = open()
@@ -381,7 +382,20 @@ test('recovery wakes the supervisor once for a completed run and a newly ready d
     [dependent.id],
   )
 
+  const worker = f.fleet.thread(thread)
+  assert.equal(worker.settled, true)
+  // Reproduce a persisted refusal from before model changes were allowed on settlement.
+  const closure = chief.deliveries.find((d) => d.origin === 'closure' && d.target.id === thread)!
+  worker.settled = false
+  worker.model = 'replacement'
+  f.fleet.applied.delete(closure.id)
+  f.store.db.prepare('update deliveries set body=? where id=?').run(JSON.stringify({
+    ...closure, sent: undefined, rejected: 'The T3 chat was not settled after closure: T3 used another model.',
+  }), closure.id)
   chief = f.restart()
+  await chief.tick()
+  assert.equal(worker.settled, true)
+  worker.settled = false
   const start = Date.now()
   const clock = t.mock.method(Date, 'now', () => start)
   const beforeReady = f.fleet.calls.length
