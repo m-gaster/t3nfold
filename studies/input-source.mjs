@@ -74,8 +74,11 @@ try {
   const page = await browser.newPage()
   page.setDefaultTimeout(10000)
   await page.goto(base)
-  await page.getByRole('button', { name: 'Talk to Astra' }).first().click()
-  const dialog = page.getByRole('dialog', { name: 'Astra' })
+  const current = page.getByRole('main', { name: 'Astra' })
+  const legacy = page.getByRole('button', { name: 'Talk to Astra' }).first()
+  await current.or(legacy).first().waitFor()
+  if (!(await current.isVisible())) await legacy.click()
+  const dialog = current.or(page.getByRole('dialog', { name: 'Astra' }))
 
   const tool = async (request) => JSON.parse((await promisify(execFile)(
     process.execPath, [join(build, 'src/chief-tool.js'), join(home, 'chief.sock'), JSON.stringify(request)], { env },
@@ -109,7 +112,7 @@ try {
     await composer.press('Enter')
   })
   const feedback = async (text) => {
-    await sent(() => dialog.getByRole('button', { name: 'Get briefing' }).click()) // The field sits under a briefing.
+    await sent(() => dialog.getByRole('button', { name: /^Get (a fresh )?briefing/ }).first().click()) // The field sits under a briefing.
     return sent(async () => {
       await dialog.getByText('Optional feedback', { exact: true }).click()
       await dialog.getByRole('form', { name: 'Optional feedback' }).getByRole('textbox').fill(text)
@@ -236,7 +239,9 @@ try {
     const startsBefore = await accepted(assign, /Always ask the owner/)
     const id = await sent(async () => {
       const panel = dialog.getByRole('button', { name: /^Questions and decisions/ })
-      if ((await panel.getAttribute('aria-expanded')) === 'false') await panel.click()
+      const toggle = await current.isVisible()
+        ? current.locator('.cardLinks').getByRole('button', { name: /^Decisions/ }) : panel
+      if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
       await dialog.getByRole('button', { name: `for ${issue}` }).click()
     })
     approvals.push({ id, sender, startsBefore, startsAfter: await accepted(assign, /Always ask the owner/) })

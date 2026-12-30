@@ -137,10 +137,10 @@ try {
   page.on('pageerror', (e) => errors.push(e.message))
   await page.addInitScript(synthetic)
   const shot = async (name) => process.env.RELAY_SHOTS && page.screenshot({ path: join(process.env.RELAY_SHOTS, name + '.png') })
-  const panel = page.locator('dialog.chief')
+  const panel = page.getByRole('main', { name: 'Astra' })
   const open = async () => {
     await page.goto('http://127.0.0.1:4195')
-    await page.getByRole('button', { name: 'Talk to Astra' }).first().click()
+    await panel.getByLabel('Message to Astra').waitFor()
   }
   const type = async (text) => {
     await panel.getByLabel('Message to Astra').fill(text)
@@ -332,7 +332,8 @@ try {
   await assert.rejects(astra(again), /owner cancelled/)
   await open()
   await panel.locator('.chief-user', { hasText: 'You, spoken' }).filter({ hasText: 'date filter now' }).waitFor()
-  await panel.getByText('You said “Start the import guide work again.”. It did not reach Astra and will not be sent again.').waitFor()
+  await panel.getByText('A message did not reach Astra').waitFor()
+  await panel.getByText('“Start the import guide work again.” will not be sent again.').waitFor()
   await shot('voice-unconfirmed')
   await type('Thanks. What did we decide about the archive?')
   assert.match(t3.calls.at(-1).text, /Owner instruction/)

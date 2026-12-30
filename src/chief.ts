@@ -35,6 +35,8 @@ type Delivery = {
   /** The question an owner message answers, as it stood before. */
   ask?: Choice
 }
+/** What could not be checked. The page words these, so no error text or name leaves here. */
+export type Gap = 'tracker' | 'worker' | 'conversation' | 'updates' | 'delivery'
 const criteria = (i: Issue) => [i.title, i.description, i.acceptance_criteria].join('\n')
 const required = (s?: string) => {
   if (typeof s !== 'string' || !s.trim()) throw Error('Missing required text or identifier')
@@ -75,6 +77,10 @@ export class Chief {
   private lastError = ''
   private online = false
   private checking = false
+  /** Parts of the last check that failed, by project. Each clears when that part next succeeds. */
+  private gaps = new Map<string, Set<Gap>>()
+  private checked?: string
+  private history = { incomplete: false, fresh: 0 }
   private trackers = new Map<string, Beads>()
   constructor(
     public store: Store,
@@ -114,7 +120,7 @@ export class Chief {
   }
   private tracker(project: string) {
     const start = this.fleet.projects.find((p) => p.id === project)?.start
-    if (!start) throw Error('Project unavailable or excluded')
+    if (!start) throw Error('Project unavailable')
     if (!this.trackers.has(project)) this.trackers.set(project, new Proxy(new Beads(start.repo, this.home), {
       get: (bd, method) => async (...args: unknown[]) => {
         try {
@@ -173,7 +179,7 @@ export class Chief {
   private permitted(t: Target, text: string, i?: Issue) {
     const p = this.store.prefs()
     if (!observes(p, t) || modeFor(p.supervision, t) === 'manual')
-      throw new Rejected('Manual or excluded. Owner intervention required.')
+      throw new Rejected('Not permitted here. Owner intervention required.')
     const rule = this.authority.rule(t.projectId, text, i && { id: i.id, criteria: criteria(i) })
     if (rule) throw Error('Always ask the owner about ' + rule)
   }
@@ -424,8 +430,15 @@ export class Chief {
     }
     const now = Date.now()
     const asks = this.authority.asks
-      .map((c) => ({ ...c, urgent: !!c.by && Date.parse(c.by) > now }))
-      .sort((a, b) => Number(b.urgent) - Number(a.urgent))
+      .map((c) => ({ ...c, urgent: !!c.by && Date.parse(c.by) > now, late: !!c.by && Date.parse(c.by) <= now }))
+      .sort((a, b) => Number(b.urgent) - Number(a.urgent) || Number(b.late) - Number(a.late))
+    const typed = deliveries
+      .slice(deliveries.findLastIndex((d) => d.origin === 'owner' && d.sent) + 1)
+      .filter((d) => d.origin === 'owner' && !d.spoken && !d.sent)
+    const { excludedProjects } = this.store.prefs()
+    const gaps = new Set([...this.gaps].flatMap(([id, found]) => (excludedProjects.includes(id) ? [] : [...found])))
+    if (deliveries.some((d) => ['worker', 'event'].includes(d.origin) && !d.sent && !d.rejected && !this.hidden(d.target)))
+      gaps.add('delivery')
     const messages: Message[] = (this.live?.messages ?? []).map((m) => {
       const text = this.store.get('owner/' + m.id, '')
       if (text) return { ...m, text, ...(this.store.sender(m.id) === 'Spoken message' && { spoken: true }) }
@@ -450,6 +463,20 @@ export class Chief {
         .slice(deliveries.findLastIndex((d) => d.origin === 'owner' && d.sent) + 1)
         .filter((d) => d.spoken && (d.superseded || d.rejected))
         .map((d) => ({ text: this.store.get('owner/' + d.id, ''), sent: d.rejected ? false : undefined })),
+      /** Typed messages that T3 has not confirmed, or refused. Unconfirmed ones are retried. */
+      sends: typed.map((d) => ({ text: this.store.get('owner/' + d.id, ''), refused: !!d.rejected })),
+      check: { at: this.checked, gaps: [...gaps], ...this.history },
+      projects: this.fleet.projects.filter((p) => !excludedProjects.includes(p.id)).map((p) => redact(p.name)),
+      /** The issue behind each worker that waits for the owner. */
+      workers: Object.fromEntries(this.fleet.threads.filter((t) => t.pending.length && !this.hidden(t)).flatMap((t) => {
+        const issue = deliveries.find((d) => d.origin === 'worker' && d.target.id === t.id)?.issue
+        return issue ? [[t.id, issue]] : []
+      })),
+      held: this.authority.held
+        .filter((c) => c.route !== 'review' || !this.reviewHidden(c.project, c.issue))
+        .map(({ id, issue, text, route, answer }) => ({
+          id, issue, text, why: route === 'review' ? 'review' : answer ? 'answered' : 'paused',
+        })),
       asks,
       information: this.authority.open.filter((c) => c.route === 'information'),
       instructions: this.authority.instructions,
@@ -458,6 +485,8 @@ export class Chief {
   }
   /** The owner changed settings that Astra works under. Earlier plans must be checked against them. */
   policy() {
+    this.survey()
+    this.lastError = '' // it can name work that was just excluded, and the next check restores the rest
     if (!this.session) return
     this.store.set('chief/generation', this.generation + 1)
     this.event(
@@ -465,6 +494,18 @@ export class Chief {
       this.project,
       'The owner changed the standing instructions, always-ask rules or autonomy. Read status and recheck current work.',
     )
+  }
+  /** Counts the records behind the page. Cached, because the page and speech read `view` often. */
+  private survey() {
+    this.history = this.briefings.survey()
+  }
+  private hidden(t: Target) {
+    return !observes(this.store.prefs(), t)
+  }
+  private reviewHidden(project: string, issue?: string) {
+    const rounds = new Set(this.reviews(project).filter((x) => x.body.subject === issue).map((x) => x.issue))
+    const latest = this.deliveries.findLast((d) => d.target.projectId === project && !!d.issue && rounds.has(d.issue))
+    return !!latest && this.hidden(latest.target)
   }
   editSummary(text: string) {
     return this.serial(async () => {
@@ -484,7 +525,7 @@ export class Chief {
       if (this.deliveries.some((d) => d.id === id)) throw new Rejected('Command ID already used')
       this.transaction(() => {
         if (text.trim() && !this.memory.record({ project: this.project, kind: 'feedback', ref: id, key: id, text }))
-          throw Error('Project excluded')
+          throw Error('Feedback cannot be saved here.')
         this.store.set('chief/feedback', id)
       })
       return this.view()
@@ -584,6 +625,7 @@ export class Chief {
     return this.serial(async () => {
       await this.refresh()
       this.briefings.review(id, this.session, ids)
+      this.survey()
       return this.view()
     })
   }
@@ -1550,7 +1592,7 @@ export class Chief {
       url: found?.url,
     })
     if (!d) return as('missing', 'Not dispatched')
-    if (!observes(this.store.prefs(), d.target)) return as('missing', 'The review thread is excluded')
+    if (!observes(this.store.prefs(), d.target)) return as('missing', 'The review thread is unavailable')
     if (!review.answer) {
       if (review.abandoned) return as(review.abandoned.state, review.abandoned.reason)
       if (d.rejected) return as('failed', d.rejected)
@@ -1748,6 +1790,22 @@ export class Chief {
     })
     await this.deliver(d)
   }
+  /** Whether active work has a worker whose state T3 no longer shows. Excluded threads never count. */
+  private lost({ project, issue, actor }: Link, i: Issue) {
+    if (i.status !== 'in_progress' || i.assignee !== actor) return false
+    const last = this.deliveries.findLast(
+      (d) => d.origin === 'worker' && d.target.projectId === project && d.issue === issue && !d.rejected && d.action.type !== 'stop',
+    )
+    if (!last?.sent || this.hidden(last.target)) return false
+    const row = this.fleet.threads.find((t) => t.id === last.target.id)
+    if (!row?.runId || row.status === 'unknown') return true
+    try {
+      this.fleet.assertTarget(row, last.target)
+      return false
+    } catch {
+      return true
+    }
+  }
   async tick() {
     if (this.checking) return
     this.checking = true
@@ -1755,11 +1813,14 @@ export class Chief {
       await this.serial(async () => {
         await this.refresh()
         const failures: string[] = []
-        const attempt = async (fn: () => Promise<void>) => {
+        const gaps = new Map<string, Set<Gap>>()
+        const gap = (project: string, kind: Gap) => gaps.set(project, (gaps.get(project) ?? new Set()).add(kind))
+        const attempt = async (fn: () => Promise<void>, project = '', kind?: Gap) => {
           try {
             await fn()
           } catch (e) {
             failures.push(shown(e))
+            if (kind) gap(project, kind)
           }
         }
         // The spoken conversation retries its own messages while it lasts.
@@ -1770,12 +1831,14 @@ export class Chief {
               await this.deliver(d)
             } catch (e) {
               // An obsolete send is dropped and reported to Astra. It is not a service failure.
-              if (!d.rejected || (d.origin !== 'worker' && !d.spoken)) throw e
+              // One to an excluded thread waits without a word on the page.
+              if (!this.hidden(d.target) && (!d.rejected || (d.origin !== 'worker' && !d.spoken))) throw e
             }
           })
         if (pending.length) await this.refresh()
         if (this.live) {
-          for (const project of new Set(this.links.map((l) => l.project)))
+          for (const project of new Set(this.links.map((l) => l.project))) {
+            if (this.store.prefs().excludedProjects.includes(project)) continue
             await attempt(async () => {
               const bd = this.tracker(project)
               const ready = new Set((await bd.ready()).map((i) => i.id))
@@ -1785,20 +1848,32 @@ export class Chief {
               const deliveries = this.deliveries
               for (const l of links) {
                 const i = snapshot.get(l.issue)
-                if (i) await attempt(() => this.reconcile(l, ready, i, deliveries))
-                else failures.push('A tracked issue is missing from its task tracker. Ask Astra to check enrolled work.')
+                if (i) {
+                  await attempt(() => this.reconcile(l, ready, i, deliveries), project, 'worker')
+                  if (this.lost(l, i)) gap(project, 'worker')
+                } else {
+                  failures.push('A tracked issue is missing from its task tracker. Ask Astra to check enrolled work.')
+                  gap(project, 'tracker')
+                }
               }
-            })
+            }, project, 'tracker')
+          }
           for (const c of this.authority.asks)
             if (c.by && Date.parse(c.by) <= Date.now())
               this.event(
                 'expired/' + c.id, c.project,
                 `The owner has not answered "${c.decision}" and its deadline has passed. Reassess it.`, c.issue,
               )
-          await attempt(() => this.dispatchEvents())
-        } else if (this.session)
+          await attempt(() => this.dispatchEvents(), '', 'updates')
+        } else if (this.session) {
+          for (const [project, kinds] of this.gaps) if (project) gaps.set(project, kinds) // not read again
+          gap('', 'conversation')
           failures.push('Supervisor conversation missing. Send a message to resume from memory.')
+        }
         this.lastError = [...new Set(failures)].join('\n')
+        this.gaps = gaps
+        this.survey()
+        this.checked = new Date().toISOString()
       })
     } catch (e) {
       this.online = false

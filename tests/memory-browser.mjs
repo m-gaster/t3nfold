@@ -40,7 +40,7 @@ try {
   page.setDefaultTimeout(5000)
   const base = 'http://127.0.0.1:4198'
   assert.equal((await fetch(base + '/api/memory?q=monthly')).status, 401)
-  await page.goto(base)
+  await page.goto(base + '/#focus')
   await page.locator('main h1', { hasText: 'push csv-export' }).waitFor()
   await page.getByRole('button', { name: 'Settings and activity' }).click()
   await page.getByRole('button', { name: 'Search memory' }).click()

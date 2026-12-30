@@ -44,7 +44,7 @@ try {
     ],
   })
   const p = await browser.newPage({ viewport: { width: 1360, height: 850 } })
-  await p.goto('http://127.0.0.1:4198')
+  await p.goto('http://127.0.0.1:4198/#focus')
   await p.locator('main h1', { hasText: 'push csv-export' }).waitFor()
   await p.keyboard.press('v')
   await p.getByRole('button', { name: 'Talk with Codex' }).click()
