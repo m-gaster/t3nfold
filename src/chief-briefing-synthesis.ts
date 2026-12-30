@@ -63,6 +63,7 @@ export function briefingOverview(briefing: ChiefBriefingView, includeIndex = fal
       const stages = timeline(records, state === 'passed' || state === 'failed' ? source : undefined)
       return {
         ...group, objective: excerpt(group.objective, 240),
+        title: group.title && excerpt(group.title, 240),
         ...(isObjective && { verification }),
         sourceCount: changes.length,
         checks: {

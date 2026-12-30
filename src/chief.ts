@@ -358,7 +358,7 @@ export class Chief {
       this.fleet.assertTarget(row, latest.target)
       const receipt = JSON.parse(check.receipt) as Receipt
       const origin = this.verification.source(check.id, project, issue.id)
-      if (!origin || origin.thread !== row.id) return { state: 'unavailable' }
+      if (!origin || this.briefings.receiptThread(origin) !== row.id) return { state: 'unavailable' }
       const subject = { project, issue: issue.id, criteria: criteria(issue), generation: this.generation,
         attempt: latest.id + '/' + row.runId, cwd: row.cwd }
       if (!this.verification.matches(subject, receipt)) return { state: 'unverified' }

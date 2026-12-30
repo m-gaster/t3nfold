@@ -1302,7 +1302,8 @@ function ChiefBriefing({ briefing, online, put, discuss }: {
             {briefing.groups.map((group) => (
               <details className="briefingGroup" key={group.id}>
                 <summary>
-                  {group.project} · {group.objective} · {group.sources.length} {group.sources.length === 1 ? 'source' : 'sources'}
+                  {group.project} · {group.title ? `${group.title} (${group.objective})` : group.objective}
+                  {' · '}{group.sources.length} {group.sources.length === 1 ? 'source' : 'sources'}
                   {group.asks.length > 0 && ` · ${group.asks.length} awaiting input at capture`}
                   {group.isObjective && <span className="briefingGroupStatus">Verification at capture · {{
                     unavailable: 'Unavailable',
@@ -1313,7 +1314,10 @@ function ChiefBriefing({ briefing, online, put, discuss }: {
                   }[group.verification.state]}</span>}
                   <span className="briefingGroupHistory">Historical evidence · {group.sources.filter((id) => sources.get(id)?.kind === 'failed').length} failed
                     {' · '}{group.sources.filter((id) => sources.get(id)?.kind === 'passed').length} passed
-                    {' · '}{group.sources.filter((id) => sources.get(id)?.kind === 'closure').length} closures
+                    {' · '}{(() => {
+                      const count = group.sources.filter((id) => sources.get(id)?.kind === 'closure').length
+                      return `${count} ${count === 1 ? 'closure' : 'closures'}`
+                    })()}
                   </span>
                 </summary>
                 {group.asks.map((ask) => <p key={ask.thread + '/' + ask.id}>
