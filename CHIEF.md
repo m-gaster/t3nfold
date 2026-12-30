@@ -42,14 +42,14 @@ Use T3 auto mode inside the selected worktree under the installed approval revie
 | --- | --- |
 | missing | no review, not dispatched, or its thread is gone or excluded |
 | pending, running, blocked | dispatch unconfirmed, in progress or changing, or waiting on a T3 request |
-| unknown | no confirmed run, an unreadable thread, or a request that is not part of the last run |
+| unknown | no confirmed run, an unreadable thread, or a last run that does not answer the latest tracked request |
 | failed | refused, stopped, errored, wrong model or workspace, or finished without a verdict line |
 | completed | an answer ending in `VERDICT: agree` or `VERDICT: object` from the assigned model, on the current version |
 | stale | answered, but the change or criteria now differ or can no longer be compared, or the thread continued before Astra closed the round |
 
 State is derived on each read. One unreadable review shows as unknown and does not hold back status or other wakes.
 
-**Crediting an answer.** The verdict must be in the last message, belong to the thread's latest run, and answer a request in that same run. The server lists the thread again after loading its messages and stores nothing if the destination, run or revision moved. Once stored, the answer stays readable. If the thread later disappears or changes model or workspace, the round says so and the ordinary close is refused.
+**Crediting an answer.** The verdict must be in the last message, belong to the thread's latest run, and follow the latest tracked request in that same run. After any other message in the thread, a new verdict needs a tracked `follow`. The server lists the thread again after loading its messages and stores nothing if the destination, run or revision moved. Once stored, the answer stays readable. If the thread later disappears or changes model or workspace, the round says so and the ordinary close is refused.
 
 **Recovering a failed round.** Use `follow` if Fable finished without a verdict, or `stop` and `assign` the same task again. If neither works, `close` with `abandon: true` and the reason. This is allowed only for a review that is not running and has no answer, or whose answered thread is gone or changed. It needs no receipt. Beads records the round as abandoned with its last state, and a late answer does not change that.
 
