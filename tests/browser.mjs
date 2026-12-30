@@ -1,3 +1,5 @@
+import { Store } from '../build/src/store.js'
+import { requestKey } from '../build/src/supervisor.js'
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -347,6 +349,31 @@ try {
   await press('Send answer')
   await said('Answer sent')
   assert.deepEqual(t3.calls.at(-1).answers, { range: 'Last 30 days' })
+
+  // A suggestion requires an explicit launch. Closing it leaves the original thread untouched.
+  await shows('Preferences or Settings')
+  const original = (await state()).tasks.find((t) => t.id === 'fixture/text')
+  const db = new Store(join(home, 'relay.sqlite'))
+  const suggestion = 'Investigate the voice test failure separately.'
+  db.record(requestKey(original), {
+    at: new Date().toISOString(), id: original.id, title: original.title, mode: 'supervised',
+    action: 'Needs you', reason: 'Outside the requested rename.', suggestion,
+  })
+  db.db.close()
+  await p.reload()
+  const beforeReview = t3.calls.length
+  await press('Review suggested chat')
+  assert.equal(await p.getByLabel('Task for the new agent').inputValue(), suggestion)
+  await shot('suggested-chat')
+  await key('Escape')
+  assert.equal(t3.calls.length, beforeReview)
+  await press('Review suggested chat')
+  await press('Start new agent')
+  await said('A new agent has started')
+  assert.equal(t3.calls.length, beforeReview + 1)
+  assert.equal(t3.calls.at(-1).tag, 'orchestration.launchThread')
+  assert.equal(t3.calls.at(-1).initialMessage.text, suggestion)
+  assert.equal((await state()).tasks.find((t) => t.id === original.id).suggestion, undefined)
 
   // Reply. A lost confirmation retries with the same id, and a refusal keeps the text.
   await shows('Preferences or Settings')

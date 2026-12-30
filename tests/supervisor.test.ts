@@ -2,9 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Store, preferences } from '../src/store.js'
 import { Observer } from '../src/sync.js'
-import { modeFor } from '../src/supervisor.js'
+import { decide, modeFor } from '../src/supervisor.js'
 import { normalize } from '../src/t3.js'
-import type { Action, Thread } from '../src/types.js'
+import { brief } from '../src/briefing.js'
+import type { Action, Mode, Thread } from '../src/types.js'
 
 const base = normalize(
   {
@@ -21,6 +22,8 @@ const base = normalize(
   { id: 'p', title: 'Example', workspaceRoot: '/example' },
   'env',
 )
+const asked = { id: 'u', role: 'user' as const, at: base.updated, text: 'Fix the parser and run the tests.' }
+const continuation = { origin: 'continuation', evidence: { message: 'u', quote: 'Fix the parser' } }
 function setup() {
   const store = new Store(':memory:')
   const thread: Thread = {
@@ -165,6 +168,7 @@ test('text decisions can receive instructions or delegate, and a reviewed result
     thread.pending = []
     thread.launch = { modelSelection: { model: 'test' }, runtimeMode: 'default' }
     thread.messages = [
+      asked,
       {
         id: 'm',
         role: 'assistant',
@@ -176,6 +180,8 @@ test('text decisions can receive instructions or delegate, and a reviewed result
       JSON.stringify({
         scope: 'routine',
         action,
+        ...continuation,
+        ...(action === 'delegate' && { origin: 'independent' }),
         text: 'Use the existing parser.',
         reason: 'Matches the brief.',
       })
@@ -189,6 +195,7 @@ test('AI reconciles threads before sending, caches results, and never acts on fa
   const { thread, source, store, model, sent } = setup()
   thread.pending = []
   thread.messages = [
+    asked,
     {
       role: 'assistant',
       text: 'Production releases require explicit approval.',
@@ -200,7 +207,7 @@ test('AI reconciles threads before sending, caches results, and never acts on fa
     ...thread,
     id: 'env/b',
     title: 'Run tests',
-    messages: [{ ...thread.messages[0], text: 'Should I run the tests?' }],
+    messages: [asked, { ...thread.messages[1], text: 'Should I run the tests?' }],
   }
   source.list = async () => ({ projects: [], threads: [thread, other], canAct: true })
   let calls = 0
@@ -226,7 +233,7 @@ test('AI reconciles threads before sending, caches results, and never acts on fa
     },
   }
   model.generate = async () =>
-    JSON.stringify({ scope: 'routine', action: 'reply', text: 'Run tests', reason: 'In scope' })
+    JSON.stringify({ scope: 'routine', action: 'reply', ...continuation, text: 'Run tests', reason: 'In scope' })
   const o = new Observer(store, source, model, analyst)
   await o.sync()
   await o.infer()
@@ -249,12 +256,92 @@ test('AI reconciles threads before sending, caches results, and never acts on fa
 test('a previous merge in a report does not prevent routine follow-up verification', async () => {
   const { thread, store, model, observer } = setup()
   thread.pending = []
-  thread.messages = [{role:'assistant', text:'The parser was merged. Verify the results?', at:thread.updated,id:'msg'}]
+  thread.messages = [asked, {role:'assistant', text:'The parser was merged. Verify the results?', at:thread.updated,id:'msg'}]
   await observer.sync()
   const task = {...observer.tasks.get(thread.id)!, judgment:{agent:true,priority:10,related:[]},action:'Check existing logs'}
-  const {decide} = await import('../src/supervisor.js')
-  model.generate=async()=>JSON.stringify({action:'reply',scope:'routine',text:'Check existing logs',reason:'Check results.'})
+  model.generate=async()=>JSON.stringify({...continuation,action:'reply',scope:'routine',text:'Check existing logs',reason:'Check results.'})
   assert.equal((await decide(model,store.prefs(),task,thread)).action?.type,'reply')
   task.action='Delete logs'
   assert.equal((await decide(model,store.prefs(),task,thread)).action,undefined)
+})
+
+async function route(mode: Mode, decision: object, automated?: Set<string>) {
+  const { thread, store, model, observer } = setup()
+  thread.pending = []
+  thread.launch = { modelSelection: { model: 'test' }, runtimeMode: 'default' }
+  thread.messages = [
+    { ...asked, text: 'Sort the inbox by recent activity. Separately, find out why startup is slow.' },
+    { id: 'm', role: 'assistant', at: thread.updated, text: 'The inbox is sorted. The voice test failed. Should I fix it?' },
+  ]
+  await observer.sync()
+  const prefs = store.prefs()
+  prefs.supervision.mode = mode
+  model.generate = async () => JSON.stringify({ scope: 'routine', reason: 'Useful.', text: 'Do it.', ...decision })
+  const { reason, ...result } = await decide(model, prefs, observer.tasks.get(thread.id)!, thread, automated)
+  return result
+}
+const sort = { message: 'u', quote: 'Sort the inbox' }
+const slow = { message: 'u', quote: 'find out why startup is slow' }
+const reply = { action: { type: 'reply', text: 'Do it.', when: 'next' } }
+const delegate = { action: { type: 'delegate', text: 'Do it.' } }
+
+test('requested work continues in its thread and independent requests get a new one', async () => {
+  for (const mode of ['supervised', 'autonomous'] as const) {
+    assert.deepEqual(await route(mode, { action: 'reply', origin: 'continuation', evidence: sort }), reply)
+    assert.deepEqual(await route(mode, { action: 'delegate', origin: 'independent', evidence: slow }), delegate)
+  }
+})
+
+test('an incidental voice failure is suggested in Supervised and delegated in Autonomous, never replied', async () => {
+  const fix = { action: 'delegate', origin: 'unsolicited' }
+  for (const scope of ['routine', 'product']) {
+    assert.deepEqual(await route('supervised', { ...fix, scope }), { suggestion: 'Do it.' })
+    assert.deepEqual(await route('autonomous', { ...fix, scope }), delegate)
+  }
+  for (const mode of ['supervised', 'autonomous'] as const) {
+    assert.deepEqual(await route(mode, { ...fix, action: 'reply', evidence: sort }), {})
+    assert.deepEqual(await route(mode, { ...fix, scope: 'human' }), {})
+    assert.deepEqual(await route(mode, { ...fix, text: 'Deploy the voice fix.' }), {})
+  }
+})
+
+test('work without a classification or a real user request is never sent', async () => {
+  for (const mode of ['supervised', 'autonomous'] as const) {
+    for (const bad of [
+      { evidence: sort },
+      { origin: 'other', evidence: sort },
+      { origin: 'continuation' },
+      { origin: 'independent' },
+      { origin: 'continuation', evidence: { message: 'u', quote: ' ' } },
+      { origin: 'continuation', evidence: { message: 'u', quote: 'Fix the voice test' } },
+      { origin: 'continuation', evidence: { message: 'x', quote: 'Sort the inbox' } },
+      { origin: 'continuation', evidence: { message: 'm', quote: 'The voice test failed' } },
+    ])
+      for (const action of ['reply', 'delegate'])
+        assert.deepEqual(await route(mode, { action, ...bad }), {}, JSON.stringify([action, bad]))
+    assert.deepEqual(await route(mode, { action: 'delegate', origin: 'continuation', evidence: sort }), {})
+    assert.deepEqual(await route(mode, { action: 'reply', origin: 'independent', evidence: slow }), {})
+    // The supervisor's own earlier reply is stored by T3 as a user message.
+    assert.deepEqual(
+      await route(mode, { action: 'reply', origin: 'continuation', evidence: sort }, new Set(['u'])),
+      {},
+    )
+  }
+})
+
+test('briefing receives the effective mode of each thread', async () => {
+  const { thread, store, observer } = setup()
+  await observer.sync()
+  const prefs = store.prefs()
+  prefs.supervision.projects.p = 'autonomous'
+  let mode
+  const model = {
+    name: 'test',
+    async generate({ user }: { user: string }) {
+      mode = JSON.parse(user).threads[0].mode
+      return '{"items":[]}'
+    },
+  }
+  await assert.rejects(brief(model, [{ task: observer.tasks.get(thread.id)!, source: thread }], prefs))
+  assert.equal(mode, 'autonomous')
 })

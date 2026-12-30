@@ -18,7 +18,13 @@ export function check(task: Task, a: any): Action {
   const text = typeof a?.text === 'string' && a.text.trim()
   if (a?.type === 'reply' && text && ['now', 'next'].includes(a.when))
     return { type: 'reply', text, when: a.when }
-  if (a?.type === 'delegate' && text && task.launch) return { type: 'delegate', text }
+  if (a?.type === 'delegate' && text && task.launch) {
+    if (a.proposal !== undefined) {
+      if (a.proposal !== task.revision) throw Error('This suggestion has changed.')
+      return { type: 'delegate', text, proposal: a.proposal }
+    }
+    return { type: 'delegate', text }
+  }
   if (a?.type === 'stop') return { type: 'stop' }
   const asked = task.pending.filter((p) => p.request && p.request === a?.request)
   if ((a?.type === 'decide' || a?.type === 'answer') && !asked.length)
@@ -84,6 +90,11 @@ export class Observer {
         }
       const entry = this.store.decision(requestKey(t))
       if (entry?.action === 'Reviewed') return { ...t, state: 'completed' as const, brief: entry.reason }
+      if (entry?.suggestion && t.launch && !t.pending.length)
+        return {
+          ...t, state: 'decision' as const, suggestion: entry.suggestion, reason: entry.reason,
+          action: entry.suggestion, judgment: t.judgment && { ...t.judgment, agent: false },
+        }
       const last = history.find((d) => d.id === t.id && d.at >= t.updated)
       if (t.judgment?.agent && last && ['Needs you', 'Check T3'].includes(last.action))
         return { ...t, reason: last.reason, judgment: { ...t.judgment, agent: false } }
@@ -167,7 +178,7 @@ export class Observer {
       if (mode === 'manual') continue
       const key = requestKey(task)
       const policy = JSON.stringify([
-        2,
+        3,
         key,
         mode,
         prefs.supervision.instructions,
@@ -183,7 +194,7 @@ export class Observer {
         this.generation === generation &&
         this.tasks.get(id) === task &&
         !this.active.has(id)
-      const record = (action: string, reason: string, final = true) => {
+      const record = (action: string, reason: string, final = true, suggestion?: string) => {
         this.store.record(final ? key : policy, {
           id,
           title: task.title,
@@ -191,14 +202,18 @@ export class Observer {
           mode,
           action,
           reason,
+          suggestion,
         })
         this.version = randomUUID()
       }
       const thread = this.store.get<Thread>('source/' + id, null!)
-      const result = await decide(lead, prefs, task, thread)
+      const automated = new Set(thread.messages
+        .filter((m) => m.role === 'user' && this.store.get('automatic/' + m.id, false))
+        .map((m) => m.id))
+      const result = await decide(lead, prefs, task, thread, automated)
       if (!current()) continue
       if (!result.action && !result.complete) {
-        record('Needs you', result.reason, false)
+        record('Needs you', result.reason, !!result.suggestion, result.suggestion)
         continue
       }
       // A person may have answered directly in T3 during inference.
@@ -245,7 +260,21 @@ export class Observer {
     if (!automatic) this.generation++
     this.active.add(task.id)
     try {
+      const proposal = action.type === 'delegate' && action.proposal !== undefined
+        ? this.store.decision(requestKey(task)) : undefined
+      if (action.type === 'delegate' && action.proposal !== undefined && !proposal?.suggestion)
+        throw Error('This suggestion is no longer available.')
+      // T3 represents instructions as user messages, including ones sent automatically.
+      if (automatic && (action.type === 'reply' || action.type === 'delegate'))
+        this.store.set('automatic/' + id, true)
       await this.source.act(this.store.get<Thread>('source/' + task.id, null!), action, id)
+      if (proposal) {
+        this.store.record(requestKey(task), {
+          ...proposal, suggestion: undefined, action: 'Delegated', at: new Date().toISOString(),
+          reason: 'You started the suggested work in a separate chat.',
+        })
+        this.version = randomUUID()
+      }
       await this.sync()
     } finally {
       this.active.delete(task.id)
@@ -255,12 +284,12 @@ export class Observer {
     const prefs = this.store.prefs()
     const inputs = all
       .filter((t) => t.projectId === project && observes(prefs, t))
-      .map((t) => [t.id, t.status === 'running' && !t.pending.length ? 'active/' + t.runId : t.revision])
+      .map((t) => [t.id, modeFor(prefs.supervision, t), t.status === 'running' && !t.pending.length ? 'active/' + t.runId : t.revision])
       .sort()
     return createHash('sha256')
       .update(
         JSON.stringify([
-          2,
+          3,
           !!this.index.canAct,
           this.lead?.name,
           this.analyst?.name,

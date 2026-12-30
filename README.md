@@ -39,8 +39,10 @@ Press **I** for Inbox, **J/K** for next or previous, **R** to reply or answer, *
 Open the mode control in the header to choose the default. Under **Projects and threads**, choose a project or a single conversation. A thread setting wins over its project, which wins over the default. Choose the inherited option to remove an override. **Context** also lets you change the current thread directly. These settings persist across restarts.
 
 - **Manual** leaves every decision to you.
-- **Supervised** is the default. It handles routine questions and checks within the goal. Product decisions and unclear requests come to you.
-- **Autonomous** also lets the supervisor make product decisions when confident.
+- **Supervised** is the default. It handles routine questions and checks within the goal. Product decisions and unclear requests come to you. For unrequested work, choose **Review suggested chat** to read or edit the proposed instruction. **Start new agent** approves it in a separate conversation. Closing the dialog sends nothing.
+- **Autonomous** also lets the supervisor make product decisions when confident and start unrequested work in separate chats.
+
+In both active modes, replies are for unfinished work you requested in that conversation. Independent investigations start in a new chat in the same folder. The supervisor uses the conversation to judge scope, so a mistaken classification is still possible.
 
 Standing instructions guide the model. **Always ask me about** matches phrases without regard to case. See **History** for decisions, reasons and delivery problems. A review marked complete leaves the t3nfold inbox without settling the original T3 thread. Delegation starts a separate thread in the same project, which inherits the project's mode.
 

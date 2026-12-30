@@ -32,8 +32,8 @@ const modes = Object.keys(modeNames) as Mode[]
 const modeNotes: Record<Mode, string> = {
   manual: 'Every request comes to you.',
   supervised:
-    't3nfold handles routine requests that fit the thread’s goal. Product choices and anything unclear come to you.',
-  autonomous: 't3nfold also makes product choices and settles unclear requests when it is confident.',
+    't3nfold handles routine requests that fit the thread’s goal. You decide whether to start suggested work in a separate chat.',
+  autonomous: 't3nfold can make product choices and start unrequested work in separate chats.',
 }
 const attention: State[] = ['approval', 'decision', 'blocked', 'error', 'review']
 const laterHours = 4
@@ -936,11 +936,13 @@ function Primary({
   task: Task
   canAct: boolean
   act: Act
-  open: (kind: 'answer' | 'reply') => void
+  open: (kind: 'answer' | 'reply' | 'proposal') => void
 }) {
   const { busy, send, alert } = useSend(act)
   const ask = asked(task)
   if (inT3(task, canAct)) return <T3Link task={task} className="primary" />
+  if (task.suggestion)
+    return <button className="primary" onClick={() => open('proposal')}>Review suggested chat</button>
   if (ask?.kind === 'approval') {
     const decide = (approve: boolean) => (event: React.MouseEvent) => {
       if (event.detail <= 1)
@@ -1045,16 +1047,18 @@ function Answer({ task, act, onClose }: { task: Task; act: Act; onClose: () => v
 function Compose({
   task,
   delegate,
+  proposal,
   act,
   onClose,
 }: {
   task: Task
   delegate: boolean
+  proposal?: boolean
   act: Act
   onClose: () => void
 }) {
-  const key = (delegate ? 'delegate/' : 'reply/') + task.id
-  const [text, setText] = useState(drafts.get(key) ?? '')
+  const key = (proposal ? 'proposal/' + task.revision + '/' : delegate ? 'delegate/' : 'reply/') + task.id
+  const [text, setText] = useState(drafts.get(key) ?? (proposal ? task.suggestion ?? '' : ''))
   const [when, setWhen] = useState<'now' | 'next'>('now')
   const { busy, send, alert } = useSend(act, () => {
     drafts.delete(key)
@@ -1067,7 +1071,7 @@ function Compose({
         className="act"
         onSubmit={(e) => {
           e.preventDefault()
-          if (delegate) send(task, { type: 'delegate', text }, 'A new agent has started.')
+          if (delegate) send(task, { type: 'delegate', text, proposal: proposal ? task.revision : undefined }, 'A new agent has started.')
           else send(task, { type: 'reply', text, when }, 'Sent to the agent.')
         }}
       >
@@ -1671,7 +1675,7 @@ function Voice({
 
 type Panel =
   | { kind: 'inbox'; tab: Tab }
-  | { kind: 'context' | 'chat' | 'answer' | 'reply' | 'delegate'; task: Task }
+  | { kind: 'context' | 'chat' | 'answer' | 'reply' | 'delegate' | 'proposal'; task: Task }
   | { kind: 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' }
 
 function Briefing({ task }: { task: Task }) {
@@ -2045,8 +2049,9 @@ function App() {
         />
       )}
       {panel?.kind === 'answer' && <Answer task={panel.task} act={act} onClose={close} />}
-      {(panel?.kind === 'reply' || panel?.kind === 'delegate') && (
-        <Compose task={live(panel.task)} delegate={panel.kind === 'delegate'} act={act} onClose={close} />
+      {(panel?.kind === 'reply' || panel?.kind === 'delegate' || panel?.kind === 'proposal') && (
+        <Compose task={panel.kind === 'proposal' ? panel.task : live(panel.task)}
+          proposal={panel.kind === 'proposal'} delegate={panel.kind !== 'reply'} act={act} onClose={close} />
       )}
       {snap && panel?.kind === 'scope' && <Scope snap={snap} savePrefs={savePrefs} onClose={close} />}
       {snap && panel?.kind === 'autonomy' && <Autonomy snap={snap} savePrefs={savePrefs} onClose={close} />}

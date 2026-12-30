@@ -21,7 +21,7 @@ export type Action =
   | { type: 'reply'; text: string; when: 'now' | 'next' }
   | { type: 'answer'; request: string; answers: Record<string, string | string[]> }
   | { type: 'decide'; request: string; approve: boolean }
-  | { type: 'delegate'; text: string }
+  | { type: 'delegate'; text: string; proposal?: string }
   | { type: 'stop' }
 export type Thread = {
   id: string
@@ -73,6 +73,7 @@ export type Insight = {
 }
 export type Task = Omit<Thread, 'messages'> &
   Insight & {
+    suggestion?: string
     since: string
     judgment?: { priority: number; related: string[]; agent: boolean }
     analysis?: 'pending' | 'failed'
@@ -84,7 +85,7 @@ export type Supervision = {
   sessions: Record<string, Mode>
   instructions: string
 }
-export type Decision = { at: string; id: string; title: string; mode: Mode; action: string; reason: string }
+export type Decision = { at: string; id: string; title: string; mode: Mode; action: string; reason: string; suggestion?: string }
 export type Preferences = {
   supervision: Supervision
   reviewed?: Record<string, string>
