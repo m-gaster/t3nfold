@@ -57,6 +57,7 @@ export function talk(
       waiting.delete(id)
     } else if (method === 'thread/realtime/sdp') send({ sdp: params.sdp })
     else if (method === 'thread/realtime/transcript/delta') send({ role: params.role, delta: params.delta })
+    else if (method === 'thread/realtime/transcript/done') send({ role: params.role, text: params.text })
     else if (method === 'thread/realtime/error') fail('Codex voice: ' + params.message)
     else if (method === 'thread/realtime/closed') stop()
     // The voice model can hand work to a full Codex agent. This is a discussion, so that never runs.

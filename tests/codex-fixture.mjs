@@ -37,9 +37,12 @@ export async function startCodex(home) {
       { id, result: {} },
       note('thread/realtime/sdp', { sdp }),
       note('thread/realtime/transcript/delta', { role: 'user', delta: 'What is ' }),
-      note('thread/realtime/transcript/delta', { role: 'user', delta: 'waiting?' }),
+      note('thread/realtime/transcript/delta', { role: 'user', delta: 'waiting' }),
       note('turn/started', { turn: { id: 'handoff' } }),
-      note('thread/realtime/transcript/delta', { role: 'assistant', delta: 'Deleting old builds.' }),
+      note('thread/realtime/transcript/delta', { role: 'assistant', delta: 'Deleting ' }),
+      note('thread/realtime/transcript/delta', { role: 'user', delta: '?' }),
+      note('thread/realtime/transcript/delta', { role: 'assistant', delta: 'old builds.' }),
+      note('thread/realtime/transcript/done', { role: 'user', text: 'What is waiting?' }),
     ]
   }
   const server = createServer(async (req, res) => {

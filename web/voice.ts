@@ -1,6 +1,17 @@
 // The browser half of a Codex voice session. It has no interface, so any view can use it.
 import type { VoiceEvent } from '../src/types.js'
 
+export type Turn = { role: string; text: string; done?: boolean }
+/** Adds words to the speaker's open turn. Both speakers' words can arrive interleaved. */
+export function heard(turns: Turn[], event: { role: string; delta: string } | { role: string; text: string }): Turn[] {
+  const at = turns.findLastIndex((t) => t.role === event.role && !t.done)
+  const next =
+    'text' in event
+      ? { role: event.role, text: event.text, done: true }
+      : { role: event.role, text: (turns[at]?.text ?? '') + event.delta }
+  return at < 0 ? [...turns, next] : turns.with(at, next)
+}
+
 const micErrors: Record<string, string> = {
   NotAllowedError: 't3nfold needs the microphone to talk. Allow it for this page and try again.',
   NotFoundError: 'No microphone was found.',
@@ -11,10 +22,11 @@ export async function converse(
   signal: AbortSignal,
   end: (why: string) => void,
   speaker: HTMLAudioElement,
-  on: { connected: () => void; words: (role: string, delta: string) => void },
+  on: { connected: () => void; turns: (turns: Turn[]) => void },
 ) {
   const peer = new RTCPeerConnection()
   let mic: MediaStream | undefined
+  let turns: Turn[] = []
   try {
     mic = await navigator.mediaDevices.getUserMedia({ audio: true }).catch((e) => {
       throw Error(micErrors[e.name] ?? 'The microphone is not available.')
@@ -45,7 +57,7 @@ export async function converse(
         const event: VoiceEvent = JSON.parse(line)
         if ('error' in event) throw Error(event.error)
         if ('sdp' in event) await peer.setRemoteDescription({ type: 'answer', sdp: event.sdp })
-        else on.words(event.role, event.delta)
+        else on.turns((turns = heard(turns, event)))
       }
     }
   } finally {

@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Action, Chat, Decision, Mode, Pending, Preferences, Snapshot, State, Supervision, Task } from '../src/types.js'
-import { converse } from './voice.js'
+import { converse, type Turn } from './voice.js'
 
 const stateNames: Record<State, string> = {
   approval: 'Needs approval',
@@ -1415,7 +1415,7 @@ function Voice({
   const [text, setText] = useState('')
   const turn = useRef<SpeechSynthesisUtterance>(undefined)
   const [call, setCall] = useState<'' | 'connecting' | 'live'>('')
-  const [said, setSaid] = useState<{ role: string; text: string }[]>([])
+  const [said, setSaid] = useState<Turn[]>([])
   const speaker = useRef<HTMLAudioElement>(null)
   const session = useRef<AbortController>(undefined)
   const hangUp = (why: string) => {
@@ -1435,13 +1435,7 @@ function Voice({
     setSaid([])
     converse(id, mine.signal, ended, speaker.current!, {
       connected: () => setCall('live'),
-      words: (role, delta) =>
-        setSaid((all) => {
-          const last = all.at(-1)
-          return last?.role === role
-            ? [...all.slice(0, -1), { role, text: last.text + delta }]
-            : [...all.slice(-1), { role, text: delta }]
-        }),
+      turns: setSaid,
     }).catch((e: Error) => ended(e.message))
   }
   // A conversation knows one task, so moving to another ends it. So does closing Voice.
@@ -1568,7 +1562,7 @@ function Voice({
         <audio ref={speaker} autoPlay muted={muted} />
         {said.length > 0 && (
           <div id="vSaid" role="group" aria-label="Conversation">
-            {said.map((s, n) => (
+            {said.slice(-2).map((s, n) => (
               <p key={n}>
                 <strong>{s.role === 'user' ? 'You' : 'Codex'}</strong> {s.text}
               </p>
