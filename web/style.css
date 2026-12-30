@@ -173,6 +173,23 @@ dialog.policy[open]{display:flex;flex-direction:column}
  .policyTabs{padding-inline:12px;gap:12px}.policyTabs button{font-size:.805rem}
 }
 
+/* Acting in T3 */
+.focus .exact{max-width:620px;max-height:24svh;overflow:auto;margin:20px auto 0;padding:13px 17px;text-align:left;font:.9rem/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#fffdf8;border:1px solid var(--line);border-radius:12px}
+.exact:focus-visible{outline:2px solid #6b8a78;outline-offset:3px}
+.also{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:6px 22px;margin-top:18px}
+.also .link{display:inline-flex;align-items:center;gap:7px;min-height:32px;text-decoration:none}
+.also .link:hover{text-decoration:underline}
+.failed{color:#8a2f1d}.actions .failed{width:100%;margin:0}
+form.act{display:grid;gap:14px;padding:0;background:none;border:0}
+.act fieldset{border:0;padding:0;margin:0;min-width:0}
+.act legend{font-weight:550;line-height:1.4;padding:0;margin-bottom:6px}
+.act textarea{width:100%;padding:11px 14px;background:#fff;border:1px solid #32463940;border-radius:12px}
+.act textarea:focus-visible{border-color:var(--green);outline:1px solid var(--green)}
+.act .muted,.act .note{margin:0}
+.choice{display:flex;gap:11px;align-items:flex-start;padding:8px 0;line-height:1.4;cursor:pointer}
+.choice input{margin:3px 0 0;accent-color:var(--green)}
+.choice small{display:block;color:var(--sub);font-size:.88rem}
+
 /* Voice keeps its own cursor and never sends a command to T3. */
 .voiceNav{min-height:40px}
 .voiceNav:hover,.threadOpen:hover{text-decoration:underline;text-underline-offset:4px}

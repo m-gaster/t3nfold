@@ -1,0 +1,154 @@
+// A stand-in for T3's local server, so tests that press Approve or Send never reach a real agent.
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const at = (n) => new Date(Date.now() - n * 60000).toISOString()
+const live = { status: 'pending', responseCapability: { type: 'live' } }
+const thread = (id, title, status, text, extra = {}) => ({
+  row: {
+    id,
+    projectId: 'p',
+    title,
+    status,
+    updatedAt: at(extra.age ?? 5),
+    modelSelection: { instanceId: 'fixture', model: 'fixture-model' },
+    runtimeMode: 'approval-required',
+    providerInstanceId: 'fixture',
+    latestRunId: 'run-' + id,
+    itemCount: 2,
+    pendingRuntimeRequest: extra.request && { id: extra.request.id, kind: extra.request.kind },
+  },
+  projection: {
+    messages: [
+      { id: id + '1', role: 'user', createdBy: 'user', text: title, createdAt: at(30) },
+      { id: id + '2', role: 'assistant', createdBy: 'agent', text, createdAt: at(5) },
+    ],
+    runtimeRequests: extra.request ? [{ ...extra.request, ...live }] : [],
+    turnItems: extra.item ? [{ requestId: extra.request.id, ...extra.item }] : [],
+  },
+})
+export async function startT3(home) {
+  const threads = [
+    thread('approve', 'Ship the CSV export', 'waiting', 'The export is ready and tests passed.', {
+      age: 40,
+      request: { id: 'r1', kind: 'command' },
+      item: {
+        prompt: 'npm test && git push origin csv-export',
+        reason: 'Publishes the finished branch so it can be reviewed.',
+      },
+    }),
+    thread('reject', 'Clean up old builds', 'waiting', 'Old builds take 4 GB.', {
+      age: 30,
+      request: { id: 'r2', kind: 'command' },
+      item: { prompt: 'rm -rf ./old-builds' },
+    }),
+    thread('ask', 'Add date filters', 'waiting', 'I have one question first.', {
+      age: 20,
+      request: { id: 'r3', kind: 'user_input' },
+      item: {
+        questions: [
+          {
+            id: 'range',
+            question: 'Which date range should open by default?',
+            options: [
+              { label: 'Last 30 days', description: 'Matches the monthly report' },
+              { label: 'All time', description: 'Slower on large accounts' },
+            ],
+          },
+        ],
+      },
+    }),
+    thread('text', 'Rename the settings page', 'completed', 'Should I call it Preferences or Settings?'),
+    thread('run', 'Update the import guide', 'running', 'Rewriting the second section.'),
+  ]
+  const calls = []
+  const fixture = { calls, scopes: ['orchestration:read', 'orchestration:operate'], fail: '' }
+  const apply = ({ tag, payload: c }) => {
+    calls.push({ tag, ...c })
+    if (fixture.fail === 'reject') return { message: 'This thread cannot take that right now.' }
+    if (tag === 'orchestration.launchThread')
+      return void threads.push(thread(c.commandId, c.title, 'running', 'Starting.'))
+    const t = threads.find((t) => t.row.id === c.threadId)
+    if (!t) return { message: 'Unknown thread' }
+    if (c.type === 'message.dispatch')
+      t.projection.messages.push({
+        id: c.messageId,
+        role: 'user',
+        createdBy: 'user',
+        text: c.text,
+        createdAt: at(0),
+      })
+    if (c.type === 'runtime-request.respond') {
+      if (t.row.pendingRuntimeRequest?.id !== c.requestId) return { message: 'Not pending' }
+      t.row.pendingRuntimeRequest = undefined
+      t.projection.runtimeRequests = []
+    }
+    t.row.status = c.type === 'thread.stop' ? 'interrupted' : 'running'
+    t.row.updatedAt = at(0)
+    t.row.itemCount++
+  }
+  const server = createServer((req, res) => {
+    const path = new URL(req.url, 'http://x').pathname
+    const id = path.match(/threads\/([^/]+)\/bounded/)?.[1]
+    const body = {
+      '/.well-known/t3/environment': { orchestrationProtocolVersion: 2, environmentId: 'fixture' },
+      '/api/auth/session': { scopes: fixture.scopes },
+      '/api/auth/websocket-ticket': { ticket: 'fixture' },
+      '/api/orchestration/shell': {
+        snapshotSequence: 1,
+        projects: [{ id: 'p', title: 'Sample app', workspaceRoot: '/sample' }],
+        threads: threads.map((t) => t.row),
+      },
+    }[path] ?? (id && { projection: threads.find((t) => t.row.id === id).projection })
+    res.writeHead(body ? 200 : 404, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body ?? null))
+  })
+  const sockets = new Set()
+  server.on('upgrade', (req, socket) => {
+    sockets.add(socket)
+    socket.on('error', () => {}).on('close', () => sockets.delete(socket))
+    const accept = createHash('sha1')
+      .update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+      .digest('base64')
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    )
+    const send = (value) => {
+      const data = Buffer.from(JSON.stringify(value)) // every reply here is under 64 KB
+      const head = data.length < 126 ? [0x81, data.length] : [0x81, 126, data.length >> 8, data.length & 255]
+      socket.write(Buffer.concat([Buffer.from(head), data]))
+    }
+    socket.on('data', (frame) => {
+      if ((frame[0] & 15) !== 1) return socket.end()
+      const short = frame[1] & 127
+      const start = short === 126 ? 4 : 2
+      const size = short === 126 ? frame.readUInt16BE(2) : short
+      const mask = frame.subarray(start, start + 4)
+      const data = frame.subarray(start + 4, start + 4 + size).map((b, i) => b ^ mask[i % 4])
+      const request = JSON.parse(Buffer.from(data).toString())
+      if (request._tag !== 'Request' || request.tag === 'orchestration.subscribeShell') return
+      const error = apply(request)
+      if (fixture.fail === 'drop') return socket.destroy()
+      send({
+        _tag: 'Exit',
+        requestId: request.id,
+        exit: error
+          ? { _tag: 'Failure', cause: [{ _tag: 'Fail', error }] }
+          : { _tag: 'Success', value: { sequence: 2 } },
+      })
+    })
+  })
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  mkdirSync(join(home, '.t3/userdata'), { recursive: true })
+  writeFileSync(
+    join(home, '.t3/userdata/server-runtime.json'),
+    JSON.stringify({ origin: 'http://127.0.0.1:' + server.address().port }),
+  )
+  fixture.stop = () => {
+    for (const s of sockets) s.destroy()
+    server.close()
+  }
+  return fixture
+}

@@ -55,6 +55,42 @@ const QUERY = /^(what|why|how|when|where|who|which|is|are|did|does|do)\b[^.]*\?$
 export const clip = (text: string, max = 140) =>
   text.length <= max ? text : text.slice(0, max - 1).replace(/\s+\S*$/, '') + '…'
 
+// Whole-command rules come first and always show, whatever else the command does.
+const HARD: [RegExp, string][] = [
+  [/\bgit\b.*\bpush\b.*(--force|\s-f\b)/, 'force-push commits'],
+  [/\bgit\b.*\bpush\b/, 'push commits'],
+  [/\bgit\b.*\b(reset --hard|clean -|checkout -- |restore )/, 'discard local changes'],
+  [/\b(rm|rmdir|unlink|shred)\s|\s-delete\b/, 'delete files'],
+  [/\bsudo\b/, 'run as administrator'],
+  [/\b(npm|pnpm|yarn|cargo) publish\b/, 'publish a package'],
+  [/\bdeploy\b/, 'deploy'],
+  [/\b(drop|truncate) (table|database)\b|\bdelete from\b/i, 'delete database records'],
+  [/\bgh pr merge\b/, 'merge a pull request'],
+  [/\b(kill|pkill|killall)\s/, 'stop a running process'],
+]
+const PLAIN: [RegExp, string][] = [
+  [/^(npm|pnpm|yarn|bun|pip3?|brew|cargo|uv)( pip)? (i|ci|install|add)\b/, 'install packages'],
+  [/^((npm|pnpm|yarn|bun|cargo|go)( run)? (test|lint|check|typecheck)|pytest|tsc|eslint)\b/, 'run checks'],
+  [/^(npm|pnpm|yarn|bun|cargo|go)( run)? build\b/, 'build the project'],
+  [/^git commit\b/, 'commit changes'],
+  [/^(curl|wget)\b/, 'contact a web address'],
+]
+/** A short reading of what an approval allows. Patterns can miss things, so the exact text is always shown with it. */
+export function summarize(kind: string, prompt: string, app?: string) {
+  if (kind === 'file-read') return 'Let the agent read a file?'
+  if (kind === 'file-change') return 'Let the agent change files?'
+  if (kind === 'mcp-elicitation') return `Let the agent continue with ${app || 'a connected tool'}?`
+  if (kind !== 'command') return 'Give the agent extra permission?'
+  const steps = prompt
+    .split(/&&|\|\||[;|\n]/)
+    .map((s) => s.trim())
+    .filter((s) => s && !/^cd\s/.test(s) && !HARD.some(([r]) => r.test(s)))
+    .map((s) => PLAIN.find(([r]) => r.test(s))?.[1] ?? 'run ' + clip(s.split(/\s/)[0], 30))
+  const all = [...new Set([...HARD.filter(([r]) => r.test(prompt)).map((x) => x[1]), ...steps])]
+  const shown = all.length > 4 ? [...all.slice(0, 3), `${all.length - 3} more steps`] : all
+  return `Let the agent ${new Intl.ListFormat('en').format(shown) || 'run a command'}?`
+}
+
 /** Plain sentences. Code, quotes and markdown are dropped so they are not read as statements. */
 function sentences(text: string): string[] {
   return text
@@ -232,16 +268,16 @@ function read(thread: Thread, last: Message | undefined, memory: Memory): Readin
     return pending.kind === 'approval'
       ? result(
           'approval',
-          text ? `Approve: ${text}` : 'The agent is waiting for approval',
-          progress,
-          'Approve or reject this in the thread.',
+          pending.detail ? text : text ? `Approve: ${text}` : 'The agent is waiting for approval',
+          pending.reason || progress,
+          pending.warning || 'Approve or reject this request.',
           text,
         )
       : result(
           'decision',
           text || 'The agent asked a question',
           progress,
-          'Answer the question in the thread.',
+          'Answer the question.',
           text,
         )
   }
@@ -264,7 +300,14 @@ function read(thread: Thread, last: Message | undefined, memory: Memory): Readin
       'error',
       `Run failed: ${thread.title}`,
       `T3 reports that the last run ended in an error. ${memory.progress}`.trim(),
-      'Open the thread and decide whether to retry.',
+      'Send an instruction to try again, or leave it stopped.',
+    )
+  if (thread.status === 'stopped')
+    return result(
+      'uncertain',
+      `Stopped: ${thread.title}`,
+      `The last run was stopped before it finished. ${memory.progress}`.trim(),
+      'Send an instruction to start it again.',
     )
   if (thread.status === 'unknown')
     return result(
@@ -288,7 +331,7 @@ function read(thread: Thread, last: Message | undefined, memory: Memory): Readin
     lines.findLast((line) => NEEDS_APPROVAL.test(line)) ??
     (PERMISSION.test(ask) && RISKY.test(ask) ? ask : '')
   if (approval)
-    return result('approval', approval, progress, 'Approve or reject this in the thread.', approval)
+    return result('approval', approval, progress, 'Reply with your decision.', approval)
   const blocked = lines.findLast(
     (line) => BLOCKED.test(line) && !UNBLOCKED.test(line) && !/^if\b/i.test(line),
   )
@@ -330,7 +373,7 @@ function read(thread: Thread, last: Message | undefined, memory: Memory): Readin
           : brief,
         290,
       ),
-      recommendation || note || 'Answer the question in the thread.',
+      recommendation || note || 'Reply with your answer.',
       ask,
     )
     if (headline.length > 112) {
@@ -366,8 +409,13 @@ function route(
   rules: Rules,
 ): Pick<Insight, 'route' | 'reason'> {
   const { state, ask } = reading
-  if (state === 'approval')
-    return { route: 'Requires explicit approval', reason: 'The agent is asking permission to act.' }
+  if (state === 'approval') {
+    const hard = HARD.find(([r]) => r.test(thread.pending.find((p) => p.kind === 'approval')?.detail ?? ''))
+    return {
+      route: 'Requires explicit approval',
+      reason: hard ? `This would ${hard[1]}, which can be hard to undo.` : 'The agent is asking permission to act.',
+    }
+  }
   const topic = terms(`${thread.project} ${thread.title} ${reading.headline} ${ask}`)
   const rule = rules.always.find(
     (item) =>
@@ -553,7 +601,7 @@ export async function answer(
       asked,
     )
   )
-    return `I only observe threads, so I did not do that. Open the thread to act: ${task.url}`
+    return 'This chat is private to Relay, so nothing was sent. Close it and use the buttons on the task to reply, approve, stop or delegate.'
   const fallback = plainAnswer(task, asked, others)
   if (!provider) return fallback
   const rest = /\b(other|others|else|across|all (my )?(threads|tasks))\b/i.test(asked)

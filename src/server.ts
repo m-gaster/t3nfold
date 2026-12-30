@@ -4,9 +4,9 @@ import { readFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from './store.js'
-import { Observer } from './sync.js'
+import { check, Observer } from './sync.js'
 import { answer } from './intelligence.js'
-import { T3 } from './t3.js'
+import { Rejected, T3 } from './t3.js'
 
 process.umask(0o077)
 const home = process.env.RELAY_HOME || join(homedir(), '.relay')
@@ -78,6 +78,16 @@ createServer(async (req, res) => {
       if (path === '/api/prefs') {
         observer.configure(data)
         if (data.excludedProjects || data.excludedThreads) void observer.sync()
+        return end(200, observer.snapshot())
+      }
+      if (path === '/api/act') {
+        const task = observer.tasks.get(data.id)
+        if (!task || !/^[\w-]{36}$/.test(data.command)) return end(404, null)
+        try {
+          await observer.act(task, check(task, data.action), data.command)
+        } catch (e) {
+          return end(e instanceof Rejected ? 409 : 502, { error: (e as Error).message })
+        }
         return end(200, observer.snapshot())
       }
       if (path === '/api/chat') {

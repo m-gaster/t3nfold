@@ -79,7 +79,7 @@ export class Store {
       .map((row) => JSON.parse(String(row.value)) as Task)
   }
 }
-export type Index = Pick<Snapshot, 'projects' | 'threads' | 'lastSync'>
+export type Index = Pick<Snapshot, 'projects' | 'threads' | 'lastSync' | 'canAct'>
 export function rank(p: Preferences, t: Task) {
   const priority = p.priority.includes(t.projectId) || p.priority.includes(t.id)
   return (

@@ -1,11 +1,35 @@
 import { randomUUID } from 'node:crypto'
 import { analyze, enrich, modelName } from './intelligence.js'
 import { Store, observes, preferences, rank, type Index } from './store.js'
-import type { Preferences, Thread, Task, Snapshot } from './types.js'
+import type { Action, Preferences, Thread, Task, Snapshot } from './types.js'
 
 export interface Source {
-  list(): Promise<{ projects: Index['projects']; threads: Thread[] }>
+  list(): Promise<{ projects: Index['projects']; threads: Thread[]; canAct?: boolean }>
   detail(thread: Thread): Promise<Thread>
+  act?(thread: Thread, action: Action, id: string): Promise<void>
+}
+/** Checks a browser request against what T3 currently shows, so a stale screen cannot answer a newer request. */
+export function check(task: Task, a: any): Action {
+  const text = typeof a?.text === 'string' && a.text.trim()
+  if (a?.type === 'reply' && text && ['now', 'next'].includes(a.when)) return { type: 'reply', text, when: a.when }
+  if (a?.type === 'delegate' && text && task.launch) return { type: 'delegate', text }
+  if (a?.type === 'stop') return { type: 'stop' }
+  const asked = task.pending.filter((p) => p.request && p.request === a?.request)
+  if ((a?.type === 'decide' || a?.type === 'answer') && !asked.length)
+    throw Error('This request was already answered or has changed.')
+  if (a?.type === 'decide' && typeof a.approve === 'boolean' && asked[0].kind === 'approval')
+    return { type: 'decide', request: a.request, approve: a.approve }
+  if (a?.type === 'answer' && asked[0].kind === 'question') {
+    const answers: Record<string, string | string[]> = {}
+    for (const { question } of asked) {
+      const given = a.answers?.[question!.id]
+      const list = [given].flat().filter((x) => typeof x === 'string' && x.trim())
+      if (list.length) answers[question!.id] = question!.multiSelect ? list : list[0]
+      else if (question!.required !== false) throw Error('Answer each question before sending.')
+    }
+    return { type: 'answer', request: a.request, answers }
+  }
+  throw Error('Relay did not understand that action.')
 }
 export class Observer {
   version = randomUUID()
@@ -57,6 +81,12 @@ export class Observer {
     const source = this.store.get<Thread>('source/' + id, null!)
     const full = await this.source.detail(source)
     if (this.tasks.get(id) === t) this.apply(full)
+  }
+  /** Sends one explicit user action. Nothing in Relay calls this on its own. */
+  async act(task: Task, action: Action, id: string) {
+    if (!this.source.act || !this.online || !this.index.canAct) throw Error('Relay cannot act in T3 right now.')
+    await this.source.act(this.store.get<Thread>('source/' + task.id, null!), action, id)
+    await this.sync()
   }
   private async infer() {
     if (this.inferring || !modelName) return
@@ -112,7 +142,7 @@ export class Observer {
     }
     this.busy = true
     try {
-      const { projects, threads } = await this.source.list()
+      const { projects, threads, canAct } = await this.source.list()
       const current = new Set(threads.map((t) => t.id))
       for (const id of this.tasks.keys())
         if (!current.has(id)) {
@@ -125,6 +155,7 @@ export class Observer {
         projects,
         threads: threads.map(({ id, title, projectId }) => ({ id, title, projectId })),
         lastSync: this.index.lastSync,
+        canAct,
       }
       let failed = false
       const prefs = this.store.prefs()

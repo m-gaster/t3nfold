@@ -1,35 +1,36 @@
 # Relay
 
-A read-only companion to the local T3 Code desktop app. Open [Relay](http://127.0.0.1:4189/) to see one decision at a time. Use **Open in T3** to answer or approve. Nothing you type into Relay goes to an agent.
+A companion to the local T3 Code desktop app. Open [Relay](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Relay acts only when you press a button. **Discuss privately** and **Voice** never send anything to an agent.
 
 ## Start
 
-From this repository, with T3 running and the read-only session installed, run `npm start`. This builds the application and serves it at **http://127.0.0.1:4189/**. Stop just Relay with Control-C in its terminal. Keep the same host and port when reopening it.
+From this repository, with T3 running and a session installed, run `npm start`. This builds the application and serves it at **http://127.0.0.1:4189/**. Stop just Relay with Control-C in its terminal. Keep the same host and port when reopening it.
 
 For a fresh installation use Node.js 22.12 or later and run `npm ci`. Node 22 may print an experimental SQLite notice. The browser test additionally needs `npx playwright install chromium`.
 
 ### Connect or renew access
 
-The initial 30-day grant was created on this machine on December 29, 2026. A grant is a private credential. To authorize another installation or renew after expiry, run this in the account that owns T3. Keep the explicit read scope because the command's defaults are much broader.
+The initial 30-day grant was created on this machine on December 29, 2026 and can only read. **To act from Relay, replace it once** with the command below. The same command renews an expired grant or authorizes another installation. Run it in the account that owns T3. A grant is a private credential. Keep both explicit scopes because the command's defaults are much broader. Leave out `--scope orchestration:operate` to keep Relay read-only.
 
 ```sh
 umask 077
 mkdir -p "$HOME/.relay"
-t3 auth session issue --scope orchestration:read --ttl 30d --label Relay --token-only > "$HOME/.relay/session.new" &&
+t3 auth session issue --scope orchestration:read --scope orchestration:operate --ttl 30d --label Relay --token-only > "$HOME/.relay/session.new" &&
   mv "$HOME/.relay/session.new" "$HOME/.relay/session"
 ```
 
-Relay reads the file on each request. If the screen says T3 is offline, check that T3 desktop is open, the grant is current and the installed protocol is supported. A cached view can outlive a disconnected session. To revoke access, identify the Relay session with `t3 auth session list` and follow `t3 auth session revoke --help` for that session only.
+Relay reads the file on each request and shows the action buttons within 30 seconds of the change. If the screen says T3 is offline, check that T3 desktop is open, the grant is current and the installed protocol is supported. A cached view can outlive a disconnected session. To revoke access, identify the Relay session with `t3 auth session list` and follow `t3 auth session revoke --help` for that session only.
 
 ## Use
 
 1. **Focus** holds the selected decision while other work changes. **Skip** moves on. **Later** puts it aside for four hours. Use **Inbox → Later** to bring it back early.
 2. **Inbox** previews on hover or keyboard focus. Tap a row on narrow screens to preview. **Running** shows active work. **All** includes settled threads and uncertain updates.
-3. **Context** opens the suggested next step and shadow classification. **See details and evidence** shows the source excerpts, branch and working directory. **Discuss** keeps a separate conversation and draft for each task. Opening a discussion fetches available context for older settled work.
-4. **… → Projects, threads and priority** controls what appears. Turning an item off drops its Relay summary and copied source. Titles remain in preferences so you can switch it back on. Local discussions and drafts are retained.
-5. **Autonomy** simulates routing only. No model is contacted for a second opinion. **Voice** uses an independent cursor, typed commands and a local browser voice if available. There is no microphone or remote speech service.
+3. **Approve** and **Reject** decide the one request on screen. The headline summarizes what it allows and the box shows the exact text. **Answer** opens the agent's questions. **Reply** sends an instruction and starts an idle agent. For a running task, **Redirect** delivers it now or after the current turn, and **Stop** ends the run and holds queued messages. **Delegate** starts a new T3 thread with the same model, permissions and folder. It sees only what you write.
+4. **Context** opens the suggested next step and shadow classification. **See details and evidence** shows the source excerpts, branch and working directory. **Discuss privately** keeps a separate conversation and draft for each task. Opening a discussion fetches available context for older settled work.
+5. **… → Projects, threads and priority** controls what appears. Turning an item off drops its Relay summary and copied source. Titles remain in preferences so you can switch it back on. Local discussions and drafts are retained.
+6. **Autonomy** simulates routing only. No model is contacted for a second opinion. **Voice** uses an independent cursor, typed commands and a local browser voice if available. There is no microphone or remote speech service.
 
-Press **I** for Inbox, **J/K** for next or previous, **C** for Discuss, **D** for details, **L** for Later, **V** for Voice, **T** for the original thread, and **?** for help. Command-K searches.
+Press **I** for Inbox, **J/K** for next or previous, **R** to reply or answer, **C** for Discuss, **D** for details, **L** for Later, **V** for Voice, **T** for the original thread, and **?** for help. Command-K searches.
 
 ### Optional local language model
 
@@ -49,6 +50,6 @@ RELAY_MODEL=gemma4:e2b-it-q4_K_M npm start
 
 ### Privacy and verification
 
-Relay uses a private directory at `~/.relay`. The session and SQLite file are sensitive and are not encrypted by Relay. Do not share that directory or forward the port. Any local process able to browse the site can access its summaries. `RELAY_HOME` overrides the private directory and `RELAY_PORT` changes the local listening port.
+Relay uses a private directory at `~/.relay`. The session and SQLite file are sensitive and are not encrypted by Relay. Do not share that directory or forward the port. Any local process able to browse the site can access its summaries and, with an operate grant, act on your agents. `RELAY_HOME` overrides the private directory and `RELAY_PORT` changes the local listening port.
 
-Run `npm test` for deterministic tests. `npm run test:browser` runs a separate Relay instance with a temporary store on port 4197, requires a working grant and at least two open decisions, and reads real local threads. It tests navigation and links without sending responses. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).
+Run `npm test` for deterministic tests. `npm run test:browser` runs Relay on port 4197 against a stand-in T3 server with sample threads, so it never reads or messages real agents. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).

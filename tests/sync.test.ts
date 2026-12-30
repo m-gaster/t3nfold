@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Store } from '../src/store.js'
-import { Observer } from '../src/sync.js'
+import { check, Observer } from '../src/sync.js'
 import { normalize } from '../src/t3.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -86,7 +86,7 @@ test('reconciliation, exclusions, stale recovery, drafts and shadow decisions su
   s.db.close()
 })
 
-import { hydrate, redact } from '../src/t3.js'
+import { command, hydrate, redact } from '../src/t3.js'
 test('pending approvals and questions come from native requests, excluding resolved and injected replies', () => {
   const t = hydrate(a, {
     messages: [{ id: 'm', role: 'user', createdBy: 'agent', text: 'background delivery', createdAt: 'now' }],
@@ -95,7 +95,10 @@ test('pending approvals and questions come from native requests, excluding resol
       { id: 'q', kind: 'user_input', status: 'pending' },
       { id: 'a', kind: 'permission', status: 'pending' },
     ],
-    turnItems: [{ requestId: 'q', questions: [{ question: 'Choose A?' }, { question: 'Choose B?' }] }],
+    turnItems: [{ requestId: 'q', questions: [
+          { id: '1', question: 'Choose A?', options: [] },
+          { id: '2', question: 'Choose B?', options: [] },
+        ] }],
   })
   assert.deepEqual(
     t.pending.map((x) => x.kind),
@@ -103,4 +106,69 @@ test('pending approvals and questions come from native requests, excluding resol
   )
   assert.equal(t.messages.length, 0)
   assert.equal(redact('password: secret-example'), 'password: [hidden]')
+})
+
+test('actions bind to the visible request and become the matching T3 command', () => {
+  const live = { status: 'pending', responseCapability: { type: 'live' } }
+  const t = hydrate(a, {
+    messages: [],
+    runtimeRequests: [
+      { id: 'q', kind: 'user_input', ...live },
+      { id: 'a', kind: 'command', ...live },
+      { id: 'private', kind: 'command', userOnly: true, ...live },
+      { id: 'dead', kind: 'command', status: 'pending', responseCapability: { type: 'not_resumable' } },
+    ],
+    turnItems: [
+      { requestId: 'a', prompt: 'npm test && git push' },
+      { requestId: 'private', prompt: 'secret' },
+      { requestId: 'dead', prompt: 'ls' },
+      {
+        requestId: 'q',
+        questions: [
+          { id: 'one', question: 'Which?', options: [{ label: 'A' }] },
+          { id: 'many', question: 'Also?', options: [], multiSelect: true, required: false },
+        ],
+      },
+    ],
+  }) as any
+  assert.equal(t.pending[2].text, 'Let the agent push commits and run checks?')
+  assert.equal(t.pending[2].detail, 'npm test && git push')
+  assert.deepEqual(
+    t.pending.map((p: any) => p.request),
+    ['q', 'q', 'a', undefined, undefined],
+  )
+  assert.throws(() => check(t, { type: 'decide', request: 'old', approve: true }), /already answered/)
+  assert.throws(() => check(t, { type: 'decide', request: 'private', approve: true }))
+  assert.throws(() => check(t, { type: 'decide', request: 'q', approve: true }))
+  assert.throws(() => check(t, { type: 'decide', request: 'a', approve: 'yes' }))
+  assert.throws(() => check(t, { type: 'answer', request: 'q', answers: {} }), /each question/)
+  assert.throws(() => check(t, { type: 'reply', text: ' ', when: 'now' }))
+  assert.deepEqual(check(t, { type: 'answer', request: 'q', answers: { one: 'A', other: 'x' } }), {
+    type: 'answer',
+    request: 'q',
+    answers: { one: 'A' },
+  })
+  const sent = (action: any) => command(t, check(t, action), 'id').payload as any
+  assert.equal(sent({ type: 'decide', request: 'a', approve: false }).decision, 'decline')
+  assert.equal(sent({ type: 'reply', text: 'Go', when: 'now' }).deliveryIntent, 'steer')
+  assert.equal(sent({ type: 'reply', text: 'Go', when: 'next' }).dispatchMode.type, 'queue_after_active')
+  assert.deepEqual(sent({ type: 'stop' }), { commandId: 'id', threadId: 'a', type: 'thread.stop' })
+})
+test('a read-only connection never reaches T3', async () => {
+  let sent = 0
+  const s = new Store(join(mkdtempSync(join(tmpdir(), 'relay-')), 'test.sqlite'))
+  const source = {
+    canAct: false,
+    list: async () => ({ projects: [], threads: [{ ...a, settled: true }], canAct: source.canAct }),
+    detail: async (t: typeof a) => t,
+    act: async () => void sent++,
+  }
+  const o = new Observer(s, source)
+  await o.sync()
+  await assert.rejects(o.act(o.tasks.get(a.id)!, { type: 'stop' }, 'id'))
+  assert.equal(sent, 0)
+  source.canAct = true
+  await o.sync()
+  await o.act(o.tasks.get(a.id)!, { type: 'stop' }, 'id')
+  assert.equal(sent, 1)
 })

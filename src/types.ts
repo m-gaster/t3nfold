@@ -1,5 +1,27 @@
 export type Message = { id: string; role: 'user' | 'assistant' | 'system'; text: string; at: string }
-export type Pending = { id: string; kind: 'approval' | 'question'; text: string }
+export type Question = {
+  id: string
+  options: { label: string; description?: string; value?: string }[]
+  multiSelect?: boolean
+  allowCustomAnswer?: boolean
+  required?: boolean
+}
+export type Pending = {
+  id: string
+  kind: 'approval' | 'question'
+  text: string
+  request?: string // absent when T3 only accepts the response in its own window
+  detail?: string // the exact thing being approved
+  reason?: string
+  warning?: string
+  question?: Question
+}
+export type Action =
+  | { type: 'reply'; text: string; when: 'now' | 'next' }
+  | { type: 'answer'; request: string; answers: Record<string, string | string[]> }
+  | { type: 'decide'; request: string; approve: boolean }
+  | { type: 'delegate'; text: string }
+  | { type: 'stop' }
 export type Thread = {
   id: string
   environmentId: string
@@ -14,8 +36,9 @@ export type Thread = {
   model: string
   updated: string
   revision: string
-  status: 'running' | 'idle' | 'error' | 'unknown'
+  status: 'running' | 'idle' | 'error' | 'stopped' | 'unknown'
   planReady?: boolean
+  launch?: { modelSelection: { model: string }; runtimeMode: string }
   settled: boolean
   pending: Pending[]
   messages: Message[]
@@ -61,6 +84,7 @@ export type Snapshot = {
   threads: { id: string; title: string; projectId: string }[]
   prefs: Preferences
   online: boolean
+  canAct?: boolean
   lastSync: string
   model: string
 }

@@ -169,7 +169,7 @@ test('answers from evidence and refuses to act', async () => {
   )
   assert.match(await answer(t, 'Did the tests pass?', chat, []), /No test or check result/)
   assert.match(await answer(t, 'What is the launch budget?', chat, []), /does not answer that/)
-  assert.match(await answer(t, 'Tell the agent to continue', chat, [], fake('Sent.')), /did not do that/)
+  assert.match(await answer(t, 'Tell the agent to continue', chat, [], fake('Sent.')), /nothing was sent/)
   assert.match(
     await answer(t, 'What about the other tasks?', chat, [{ ...t, id: 'x', title: 'Fix login' }]),
     /Fix login/,

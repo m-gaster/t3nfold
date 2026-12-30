@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Chat, Preferences, Rules, Snapshot, State, Task } from '../src/types.js'
+import type { Action, Chat, Pending, Preferences, Rules, Snapshot, State, Task } from '../src/types.js'
 
 const stateNames: Record<State, string> = {
   approval: 'Needs approval',
@@ -40,9 +40,15 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
           keepalive: json.length < 20000, // lets a draft finish saving as the tab closes; browsers cap this at 64 KB
         },
   )
-  if (!res.ok) throw new Error(await res.text())
+  if (!res.ok)
+    throw new Error((await res.json().catch(() => null))?.error ?? 'Relay could not do this. Try again.', {
+      cause: res.status,
+    })
   return res.json()
 }
+// An unconfirmed action keeps its id, so T3 runs it once however often it is retried.
+const attempts = new Map<string, string>()
+const drafts = new Map<string, string>()
 // One request at a time per key, so a late response cannot overwrite a newer change.
 const chains = new Map<string, Promise<unknown>>()
 function serial<T>(key: string, run: () => Promise<T>): Promise<T> {
@@ -55,11 +61,14 @@ const chatApi = (id: string, body?: { draft: string } | { question: string }) =>
     body ? api<Chat>('/api/chat', { id, ...body }) : api<Chat>('/api/chat?id=' + encodeURIComponent(id)),
   )
 
+type Act = (task: Task, action: Action, done: string) => Promise<void>
 type SavePrefs = (patch: Partial<Preferences>) => void
 function useSnapshot() {
   const [snap, setSnap] = useState<Snapshot>()
   const [down, setDown] = useState(false)
   const [unsaved, setUnsaved] = useState(false)
+  const [done, setDone] = useState('')
+  const doneTimer = useRef(0)
   const latest = useRef<Snapshot>(undefined)
   const writes = useRef(0)
   const put = (s: Snapshot) => {
@@ -111,14 +120,31 @@ function useSnapshot() {
       () => setUnsaved(true),
     )
   }
+  const act: Act = async (task, action, message) => {
+    const key = JSON.stringify([task.id, action])
+    const command = attempts.get(key) ?? crypto.randomUUID()
+    attempts.set(key, command)
+    try {
+      const s = await serial('state', () => api<Snapshot>('/api/act', { id: task.id, action, command }))
+      writes.current++
+      put(s)
+    } catch (e) {
+      if ((e as Error).cause === 409) attempts.delete(key)
+      throw e
+    }
+    attempts.delete(key)
+    clearTimeout(doneTimer.current)
+    setDone(message)
+    doneTimer.current = window.setTimeout(setDone, 6000, '')
+  }
   const notice = down
     ? 'Relay is not responding.' + (snap ? ' Showing the last update.' : '')
     : unsaved
       ? 'That change was not saved. Try again.'
       : snap && !snap.online
         ? 'T3 is offline.' + (snap.lastSync ? ' Last synced ' + clock(snap.lastSync) + '.' : '')
-        : ''
-  return { snap, notice, savePrefs }
+        : done
+  return { snap, notice, savePrefs, act }
 }
 
 // Small helpers and shared parts
@@ -250,7 +276,7 @@ const Route = ({ task }: { task: Task }) => (
   <details className="lastReply policyNote">
     <summary>{task.route}</summary>
     <p>{task.reason}</p>
-    <p className="muted">Shadow mode. Relay has not delegated or sent anything.</p>
+    <p className="muted">Shadow mode. Relay never acts on this label by itself.</p>
   </details>
 )
 
@@ -752,6 +778,233 @@ function Discussion({ task, context, onClose }: { task: Task; context: () => voi
   )
 }
 
+// Acting in T3. Every action here starts from a button press and names one thread.
+
+/** The request on screen: approvals first, matching the headline. */
+const asked = (t: Task) => t.pending.find((p) => p.kind === 'approval') ?? t.pending[0]
+const inT3 = (t: Task, canAct?: boolean) => !canAct || (asked(t) ? !asked(t).request : !!t.planReady)
+
+const Exact = ({ pending }: { pending?: Pending }) =>
+  pending?.detail ? (
+    <>
+      <pre className="exact" tabIndex={0} aria-label="Exactly what will be allowed">
+        {pending.detail}
+      </pre>
+      {pending.warning && <p className="note">{pending.warning}</p>}
+    </>
+  ) : null
+
+function useSend(act: Act, onDone?: () => void) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const send = async (task: Task, action: Action, done: string) => {
+    setBusy(true)
+    setError('')
+    try {
+      await act(task, action, done)
+      onDone?.()
+    } catch (e) {
+      setError((e as Error).message)
+    }
+    setBusy(false)
+  }
+  const alert = error && (
+    <p className="note failed" role="alert">
+      {error}
+    </p>
+  )
+  return { busy, send, alert }
+}
+
+function Primary({
+  task,
+  canAct,
+  act,
+  open,
+}: {
+  task: Task
+  canAct: boolean
+  act: Act
+  open: (kind: 'answer' | 'reply') => void
+}) {
+  const { busy, send, alert } = useSend(act)
+  // A new request can replace the last one under the pointer, so ignore a click meant for the old one.
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(setReady, 600, true)
+    return () => clearTimeout(timer)
+  }, [])
+  const ask = asked(task)
+  if (inT3(task, canAct)) return <T3Link task={task} className="primary" />
+  if (ask?.kind === 'approval') {
+    const decide = (approve: boolean) => () => {
+      if (ready)
+        send(
+          task,
+          { type: 'decide', request: ask.request!, approve },
+          approve ? 'Approved. The agent can continue.' : 'Rejected. The agent has been told.',
+        )
+    }
+    return (
+      <>
+        {alert}
+        <button className="primary" disabled={busy} onClick={decide(true)}>
+          Approve
+        </button>
+        <button className="outline" disabled={busy} onClick={decide(false)}>
+          Reject
+        </button>
+      </>
+    )
+  }
+  return (
+    <>
+      {alert}
+      <button className="primary" onClick={() => open(ask ? 'answer' : 'reply')}>
+        {ask ? 'Answer' : task.status === 'running' ? 'Redirect' : 'Reply'}
+      </button>
+      {task.status === 'running' && (
+        <button
+          className="outline"
+          disabled={busy}
+          onClick={() => ready && send(task, { type: 'stop' }, 'Stopped. Reply to start it again.')}
+        >
+          Stop
+        </button>
+      )}
+    </>
+  )
+}
+
+function Answer({ task, act, onClose }: { task: Task; act: Act; onClose: () => void }) {
+  const { busy, send, alert } = useSend(act, onClose)
+  const request = asked(task)?.request
+  const items = task.pending.filter((p) => p.request === request && p.question)
+  return (
+    <Dialog title={items.length > 1 ? 'Answer the questions' : 'Answer the question'} onClose={onClose}>
+      <form
+        className="act"
+        onSubmit={(e) => {
+          e.preventDefault()
+          const data = new FormData(e.currentTarget)
+          const answers = Object.fromEntries(
+            items.map(({ question: q }) => {
+              const typed = String(data.get('text/' + q!.id) ?? '').trim()
+              const picked = data.getAll('pick/' + q!.id).map(String)
+              return [
+                q!.id,
+                q!.multiSelect ? [...picked, ...(typed ? [typed] : [])] : typed || (picked[0] ?? ''),
+              ]
+            }),
+          )
+          send(task, { type: 'answer', request: request!, answers }, 'Answer sent.')
+        }}
+      >
+        {items.map(({ id, text, question: q }) => (
+          <fieldset key={id}>
+            <legend>{text}</legend>
+            {q!.options.map((o) => (
+              <label key={o.label} className="choice">
+                <input
+                  type={q!.multiSelect ? 'checkbox' : 'radio'}
+                  name={'pick/' + q!.id}
+                  value={o.value ?? o.label}
+                />
+                <span>
+                  {o.label}
+                  {o.description && <small>{o.description}</small>}
+                </span>
+              </label>
+            ))}
+            {q!.allowCustomAnswer !== false && (
+              <textarea
+                name={'text/' + q!.id}
+                rows={2}
+                aria-label={'Your own answer: ' + text}
+                placeholder={q!.options.length ? 'Or write your own answer' : 'Your answer'}
+              />
+            )}
+          </fieldset>
+        ))}
+        {alert}
+        <button className="primary" disabled={busy}>
+          {busy ? 'Sending…' : 'Send answer'}
+        </button>
+      </form>
+    </Dialog>
+  )
+}
+
+function Compose({
+  task,
+  delegate,
+  act,
+  onClose,
+}: {
+  task: Task
+  delegate: boolean
+  act: Act
+  onClose: () => void
+}) {
+  const key = (delegate ? 'delegate/' : 'reply/') + task.id
+  const [text, setText] = useState(drafts.get(key) ?? '')
+  const [when, setWhen] = useState<'now' | 'next'>('now')
+  const { busy, send, alert } = useSend(act, () => {
+    drafts.delete(key)
+    onClose()
+  })
+  const running = task.status === 'running' || task.pending.length > 0
+  return (
+    <Dialog title={delegate ? 'Delegate to a new agent' : 'Reply to the agent'} onClose={onClose}>
+      <form
+        className="act"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (delegate) send(task, { type: 'delegate', text }, 'A new agent has started.')
+          else send(task, { type: 'reply', text, when }, 'Sent to the agent.')
+        }}
+      >
+        <p className="muted">
+          {delegate
+            ? `Starts a new T3 thread in ${task.project}, with the same model, permissions and folder as “${task.title}”. It sees only what you write here.`
+            : task.title}
+        </p>
+        <textarea
+          data-autofocus
+          rows={4}
+          aria-label={delegate ? 'Task for the new agent' : 'Message to the agent'}
+          placeholder={delegate ? 'Describe the task and what “done” means' : 'Your reply or instruction'}
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value)
+            drafts.set(key, e.target.value)
+          }}
+        />
+        {!delegate && running && (
+          <fieldset>
+            <legend>The agent is working. Deliver this:</legend>
+            {(
+              [
+                ['now', 'Now, redirecting its current work'],
+                ['next', 'After it finishes its current turn'],
+              ] as const
+            ).map(([value, label]) => (
+              <label key={value} className="choice">
+                <input type="radio" name="when" checked={when === value} onChange={() => setWhen(value)} />
+                <span>{label}</span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {alert}
+        <button className="primary" disabled={busy || !text.trim()}>
+          {busy ? 'Sending…' : delegate ? 'Start new agent' : 'Send'}
+        </button>
+      </form>
+    </Dialog>
+  )
+}
+
 // Preferences
 
 function Scope({ snap, savePrefs, onClose }: { snap: Snapshot; savePrefs: SavePrefs; onClose: () => void }) {
@@ -873,7 +1126,7 @@ function Autonomy({
           <>
             <p className="policyLead">What could agents handle on their own?</p>
             <p className="muted">
-              Shadow mode. Relay shows how it would route each decision and never acts on it.
+              Shadow mode. Relay shows how it would route each decision and never acts on its own.
             </p>
             <Line title="Flag work I could delegate" note="Questions with no risky action or tradeoff.">
               <Flip
@@ -897,7 +1150,7 @@ function Autonomy({
             </div>
             <p className="assurance">
               <Icon name="lock" size={16} />
-              <span>Spending, trades, restarts and other live changes always need your approval in T3.</span>
+              <span>Spending, trades, restarts and other live changes always need your approval.</span>
             </p>
           </>
         )}
@@ -980,6 +1233,7 @@ function Autonomy({
 const shortcuts = [
   ['Inbox', 'I'],
   ['Voice mode', 'V'],
+  ['Reply or answer', 'R'],
   ['Open in T3', 'T'],
   ['Focus on current task', 'F'],
   ['Search', '⌘ / Ctrl K'],
@@ -1087,7 +1341,7 @@ function Voice({
         q,
       )
     )
-      return say('I haven’t taken any action. Open the thread in T3 to act on this decision.')
+      return say('I haven’t taken any action. Choose Review in Focus to act on this decision.')
     if (/\b(inbox|how many|queue|what needs me)\b/.test(q))
       return say(
         `Open decisions, ${queue.length}. Running, ${tasks.filter((x) => x.status === 'running' || x.state === 'working').length}. Set aside, ${laterCount}.`,
@@ -1200,11 +1454,11 @@ function Voice({
 
 type Panel =
   | { kind: 'inbox'; tab: Tab }
-  | { kind: 'context' | 'chat'; task: Task }
+  | { kind: 'context' | 'chat' | 'answer' | 'reply' | 'delegate'; task: Task }
   | { kind: 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' }
 
 function App() {
-  const { snap, notice, savePrefs } = useSnapshot()
+  const { snap, notice, savePrefs, act } = useSnapshot()
   const [panel, setPanel] = useState<Panel>()
   const [paused, setPaused] = useState<Task>()
   // `open` marks a pick from the queue. It gives way to the next one once T3 resolves it.
@@ -1281,9 +1535,13 @@ function App() {
       j: () => move(1),
       k: () => move(-1),
       c: now && (() => setPanel({ kind: 'chat', task: now })),
+      r:
+        now && snap.canAct
+          ? () => setPanel({ kind: asked(now)?.question ? 'answer' : 'reply', task: now })
+          : undefined,
       d: now && (() => setPanel({ kind: 'context', task: now })),
       l: now && isOpen(now) ? () => setLater(now) : undefined,
-      t: now && (() => document.querySelector<HTMLElement>('main .primary[href]')?.click()),
+      t: now && (() => document.querySelector<HTMLElement>('main a[href]')?.click()),
     }
     if (run[k]) {
       e.preventDefault()
@@ -1404,7 +1662,7 @@ function App() {
               <span>·</span>
               {isLater(task)
                 ? 'Later'
-                : task.state === 'decision' && task.title.length < 55
+                : ['decision', 'approval'].includes(task.state) && task.title.length < 55
                   ? task.title
                   : stateNames[task.state]}
             </div>
@@ -1412,11 +1670,15 @@ function App() {
               {task.headline}
             </h1>
             <p>{task.brief}</p>
+            <Exact pending={asked(task)} />
             <div className="actions">
-              <T3Link task={task} className="primary" />
-              <button className="outline" onClick={() => setPanel({ kind: 'chat', task })}>
-                Discuss
-              </button>
+              <Primary
+                key={asked(task)?.id ?? task.state}
+                task={task}
+                canAct={!!snap.canAct}
+                act={act}
+                open={(kind) => setPanel({ kind, task })}
+              />
               {isOpen(task) ? (
                 <>
                   <button className="quiet" onClick={() => setLater(task)}>
@@ -1437,6 +1699,24 @@ function App() {
                   Inbox
                 </button>
               )}
+            </div>
+            <div className="also">
+              {snap.canAct && (
+                <>
+                  {(asked(task) || task.planReady) && (
+                    <button className="link" onClick={() => setPanel({ kind: 'reply', task })}>
+                      Reply
+                    </button>
+                  )}
+                  <button className="link" onClick={() => setPanel({ kind: 'delegate', task })}>
+                    Delegate
+                  </button>
+                </>
+              )}
+              <button className="link" onClick={() => setPanel({ kind: 'chat', task })}>
+                Discuss privately
+              </button>
+              {!inT3(task, snap.canAct) && <T3Link task={task} className="link" />}
             </div>
             <Peek>
               <p>{[task.action, task.tradeoff].filter(Boolean).join(' ') || task.memory.progress}</p>
@@ -1484,6 +1764,10 @@ function App() {
           onClose={close}
         />
       )}
+      {panel?.kind === 'answer' && <Answer task={panel.task} act={act} onClose={close} />}
+      {(panel?.kind === 'reply' || panel?.kind === 'delegate') && (
+        <Compose task={live(panel.task)} delegate={panel.kind === 'delegate'} act={act} onClose={close} />
+      )}
       {snap && panel?.kind === 'scope' && <Scope snap={snap} savePrefs={savePrefs} onClose={close} />}
       {snap && panel?.kind === 'autonomy' && (
         <Autonomy snap={snap} queue={queue} savePrefs={savePrefs} onClose={close} />
@@ -1508,7 +1792,9 @@ function App() {
             {row('Keyboard shortcuts', { kind: 'keys' })}
           </div>
           <p className="note">
-            Relay reads T3 and never writes to it.
+            {snap.canAct
+              ? 'Relay acts in T3 only when you press a button.'
+              : 'Relay can read T3 but not act in it. See “Connect or renew access” in the README.'}
             {snap.lastSync && ' Last synced ' + clock(snap.lastSync) + '.'}
             {snap.model && ' Summaries: ' + snap.model + '.'}
           </p>

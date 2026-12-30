@@ -18,3 +18,8 @@ The workspace started empty with no Git remote. Keep local evidence and screensh
 - Live read-only socket event received. Browser integration passed with an isolated database, including process restart and draft restoration.
 - Local Gemma summarized a synthetic task and correctly retrieved its constraint. Default launch remains inference-free.
 - No remote configured. The repository began without a main commit. The tested implementation establishes the local main baseline. No T3 service restart or agent action.
+
+## Actions
+- [x] Replaced the read-only limit with explicit approve, reject, answer, reply, redirect, stop and delegate. Kept separate from any Git automation.
+- [x] Moved the browser test to a stand-in T3 server. Checked the commands against a throwaway T3 0.1.15 server.
+- [ ] Owner replaces the read-only grant (README, “Connect or renew access”).

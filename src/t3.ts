@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import type { Thread, Message, Pending } from './types.js'
+import type { Action, Thread, Message, Pending, Question } from './types.js'
+import { summarize } from './intelligence.js'
 import type { Source } from './sync.js'
 
 type Project = { id: string; title: string; workspaceRoot: string; archivedAt?: string }
@@ -19,6 +20,7 @@ type Row = {
   branch?: string
   worktreePath?: string
   modelSelection: { model: string }
+  runtimeMode?: string
   providerInstanceId: string
   latestRunId: string
   itemCount: number
@@ -31,17 +33,48 @@ type Row = {
 }
 type Projection = {
   messages: { id: string; role: Message['role']; createdBy: string; text: string; createdAt: string }[]
-  runtimeRequests: (Request & { status: string; resolvedAt?: string })[]
-  turnItems: { requestId?: string; title?: string; questions?: { question: string }[] }[]
+  runtimeRequests: (Request & {
+    status: string
+    resolvedAt?: string
+    responseCapability?: { type: string }
+  })[]
+  turnItems: {
+    requestId?: string
+    title?: string
+    prompt?: string
+    reason?: string
+    appName?: string
+    options?: { decision: string; warning?: string }[]
+    questions?: (Question & { question: string })[]
+  }[]
 }
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
-function pending(r: Request, projection?: Projection): Pending[] {
+function pending(r: Projection['runtimeRequests'][number] | Request, projection?: Projection): Pending[] {
   if (r.kind === 'dynamic_tool_call') return []
   const item = projection?.turnItems.find((i) => i.requestId === r.id)
+  const offers = (decision: string) => !item?.options || item.options.some((o) => o.decision === decision)
+  const capability = 'responseCapability' in r ? r.responseCapability?.type : undefined
+  const open = !r.userOnly && (capability === 'live' || capability === 'message')
   const approval = ['command', 'file-read', 'file-change', 'permission', 'mcp-elicitation'].includes(r.kind)
-  const questions = item?.questions?.map((q) => q.question).filter(Boolean)
-  if (questions?.length && !r.userOnly)
-    return questions.map((text, i) => ({ id: r.id + '/' + i, kind: 'question', text }))
+  if (item?.questions?.length && !r.userOnly)
+    return item.questions.map(({ question, ...q }, i) => ({
+      id: r.id + '/' + i,
+      kind: 'question',
+      text: question,
+      ...(open && { request: r.id, question: q }),
+    }))
+  if (approval && item?.prompt && !r.userOnly)
+    return [
+      {
+        id: r.id,
+        kind: 'approval',
+        text: summarize(r.kind, item.prompt, item.appName),
+        detail: item.prompt,
+        reason: item.reason,
+        warning: item.options?.find((o) => o.decision === 'accept')?.warning,
+        ...(open && offers('accept') && offers('decline') && { request: r.id }),
+      },
+    ]
   return [
     {
       id: r.id,
@@ -54,6 +87,8 @@ function pending(r: Request, projection?: Projection): Pending[] {
     },
   ]
 }
+/** T3 answered and refused, so the command did not run. */
+export class Rejected extends Error {}
 export function normalize(r: Row, p: Project, environmentId: string): Thread {
   if (
     !environmentId ||
@@ -69,10 +104,12 @@ export function normalize(r: Row, p: Project, environmentId: string): Thread {
         ? 'error'
         : ['idle', 'completed'].includes(r.status)
           ? 'idle'
-          : 'unknown'
+          : ['interrupted', 'cancelled'].includes(r.status)
+            ? 'stopped'
+            : 'unknown'
   const request = r.pendingRuntimeRequest
   const revision = hash([
-    3,
+    4,
     process.env.RELAY_MODEL,
     p.title,
     p.workspaceRoot,
@@ -87,7 +124,8 @@ export function normalize(r: Row, p: Project, environmentId: string): Thread {
     r.hasActionableProposedPlan,
     r.branch,
     r.worktreePath,
-    r.modelSelection.model,
+    r.modelSelection,
+    r.runtimeMode,
     r.providerInstanceId,
     r.blockedOnThreadWait,
   ])
@@ -108,6 +146,7 @@ export function normalize(r: Row, p: Project, environmentId: string): Thread {
     status,
     settled: r.settledOverride === 'settled',
     planReady: !!r.hasActionableProposedPlan,
+    launch: r.runtimeMode ? { modelSelection: r.modelSelection, runtimeMode: r.runtimeMode } : undefined,
     pending: request ? pending(request) : [],
     messages: [],
   }
@@ -138,8 +177,58 @@ export function hydrate(t: Thread, p: Projection): Thread {
     .flatMap((r) => pending(r, p))
   return {
     ...t,
-    pending: requests.length ? requests.map((q) => ({ ...q, text: redact(q.text) })) : t.pending,
+    pending: requests.length ? requests.map((q) => ({ ...q, text: redact(q.text), detail: q.detail && redact(q.detail), reason: q.reason && redact(q.reason) })) : t.pending,
     messages: messages.length > 12 ? [messages[0], ...messages.slice(-11)] : messages,
+  }
+}
+/** The same commands T3's own client sends, at protocol 2. `id` makes a retry safe: T3 runs it once. */
+export function command(t: Pick<Thread, 'id' | 'environmentId' | 'projectId' | 'cwd' | 'repo' | 'branch' | 'launch'>, a: Action, id: string) {
+  const base = { commandId: id, threadId: t.id.slice(t.environmentId.length + 1) }
+  const dispatch = (payload: object) => ({
+    tag: 'orchestration.dispatchCommand',
+    payload: { ...base, ...payload },
+  })
+  switch (a.type) {
+    case 'reply':
+      return dispatch({
+        type: 'message.dispatch',
+        createdBy: 'user',
+        creationSource: 'web',
+        messageId: id,
+        text: a.text,
+        attachments: [],
+        ...(a.when === 'now' && { deliveryIntent: 'steer' }),
+        dispatchMode: { type: a.when === 'now' ? 'start_immediately' : 'queue_after_active' },
+      })
+    case 'answer':
+      return dispatch({ type: 'runtime-request.respond', requestId: a.request, answers: a.answers })
+    case 'decide':
+      return dispatch({
+        type: 'runtime-request.respond',
+        requestId: a.request,
+        decision: a.approve ? 'accept' : 'decline',
+      })
+    case 'stop':
+      return dispatch({ type: 'thread.stop' })
+    case 'delegate':
+      return {
+        tag: 'orchestration.launchThread',
+        payload: {
+          commandId: id,
+          creationSource: 'web',
+          projectId: t.projectId,
+          title: a.text.trim().split('\n')[0].slice(0, 80),
+          generateTitle: true,
+          ...t.launch,
+          interactionMode: 'default',
+          workspaceStrategy: {
+            ...(t.cwd === t.repo
+              ? { type: 'root' }
+              : { type: 'existing_worktree', worktreePath: t.cwd, ...(t.branch && { branch: t.branch }) }),
+          },
+          initialMessage: { messageId: id, text: a.text, attachments: [] },
+        },
+      }
   }
 }
 export class T3 implements Source {
@@ -160,14 +249,38 @@ export class T3 implements Source {
     if (!r.ok) throw Error('T3 returned ' + r.status)
     return r.json()
   }
-  private async subscribe() {
-    if (this.socket) return
+  private async connect() {
     const { ticket } = await this.get('/api/auth/websocket-ticket')
-    const ws = (this.socket = new WebSocket(
+    return new WebSocket(
       this.origin.replace('http:', 'ws:') +
         '/ws?orchestrationProtocol=2&wsTicket=' +
         encodeURIComponent(ticket),
-    ))
+    )
+  }
+  async act(t: Thread, action: Action, id: string) {
+    const request = command(t, action, id)
+    const ws = await this.connect()
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const lost = () => reject(Error('T3 did not confirm this. Try again; it will not be sent twice.'))
+        setTimeout(lost, 15000).unref()
+        ws.onerror = ws.onclose = lost
+        ws.onopen = () => ws.send(JSON.stringify({ _tag: 'Request', id: '1', ...request, headers: [] }))
+        ws.onmessage = (e) => {
+          const frame = JSON.parse(String(e.data))
+          if (frame._tag !== 'Exit') return
+          if (frame.exit._tag === 'Success') return resolve()
+          const why = [frame.exit.cause].flat().find((c) => c?.error)?.error
+          reject(new Rejected(why?.detail || why?.message || 'T3 could not do this.'))
+        }
+      })
+    } finally {
+      ws.close()
+    }
+  }
+  private async subscribe() {
+    if (this.socket) return
+    const ws = (this.socket = await this.connect())
     ws.onopen = () =>
       ws.send(
         JSON.stringify({
@@ -222,6 +335,7 @@ export class T3 implements Source {
     }
     const env = await this.get('/.well-known/t3/environment')
     if (env.orchestrationProtocolVersion !== 2) throw Error('Unsupported T3 protocol')
+    const { scopes } = await this.get('/api/auth/session')
     const shell = (await this.get('/api/orchestration/shell?omitIdleSubagents=1')) as {
       projects: Project[]
       threads: Row[]
@@ -243,7 +357,11 @@ export class T3 implements Source {
       .map((t) => normalize(t, index.get(t.projectId)!, env.environmentId))
       .sort((a, b) => b.updated.localeCompare(a.updated))
     void this.subscribe().catch(() => {}) // A periodic snapshot also recovers a lost stream.
-    return { projects: projects.map((p) => ({ id: p.id, name: p.title })), threads }
+    return {
+      projects: projects.map((p) => ({ id: p.id, name: p.title })),
+      threads,
+      canAct: !!scopes?.includes('orchestration:operate'),
+    }
   }
   async detail(t: Thread) {
     const id = t.id.slice(t.environmentId.length + 1)
