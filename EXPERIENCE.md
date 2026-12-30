@@ -10,6 +10,21 @@ Status, 2026-12-30: the design is accepted and all five stages are built on `chi
 | 4. Redirect | Built |
 | 5. Grouping | Built |
 
+**What was kept, changed and removed, and why.** Each row names what was observed. Two kinds of evidence stand behind this document:
+
+- **Observed on an integrated page.** Independent reviews of builds, reported to me by the overseeing Astra. I have their findings and not their captures. Record R291 comes from the real session, and I have not seen its text.
+- **Scripted.** My tests and measurements, and the independent rerun `c90dfc88` of the browser suites after `90b4640`. They use invented data, a stand-in T3 and a scripted Astra. They show what the page and service do, and nothing about what the real Astra or owner would do.
+
+| Observed | Where | Decision |
+| --- | --- | --- |
+| With panels open the conversation was 88 pixels high and Send was below the screen | Independent review `27912b60` of the baseline `bff539c`. My measurements below agree | **Changed:** panels sit beside the conversation or share its space. Send is always in reach |
+| **Latest** covered message text on desktop and phone | Independent review of the integrated build `190c197` | **Changed:** it has its own space beside Send |
+| "502 new records" on the card beside "433 new" in Evidence | The same review | **Removed:** record totals outside Evidence. **Changed:** the total there names its capture time, and newer activity has its own line |
+| A scripted Astra could send a chosen redirect to another issue's worker | Independent isolated browser probe `2a7e2ae9`, after `d6adbd5` | **Changed:** the service binds the choice to its issue and worker. See [Redirect](#redirect) |
+| The fixed routine line folded a worker's report that could name a blocker | Implementation review `5n6` | **Changed:** an open report is never folded, and its text is on the page |
+| About 150 mechanical records and dozens of automated turns with nothing to decide | The real session, R291 | **Kept:** every message and record. **Changed:** the page opens at the owner's last exchange, and closed routine work folds |
+| No request for owner input in the visible records of four finished objectives. Two defects missed inside, then caught from outside | [SUPERVISION-EVALUATION.md](SUPERVISION-EVALUATION.md) | **Kept:** the banner and requests appear only for something real. Their use in a real session is still unobserved. **Kept:** a passing check and a worker's claim stay labelled apart |
+
 **Settled since the first review**
 
 1. Astra's conversation is the page that opens.
@@ -82,6 +97,17 @@ If something needs the owner and coverage is also incomplete, the item shows wit
 
 **Excluded activity.** Excluded projects and threads are removed before any state, count, error, age or label is worked out. They cannot cause **Cannot confirm**, and no message mentions them. Two present messages do and will change: the error in fault 5, and "Some captured sources are outside the currently visible scope". Records the owner excluded leave a briefing without comment. Records missing for another reason show one fixed sentence: "Some recorded activity is unavailable." It has no number, name, project or time. An address that cannot be opened gives one reply for every reason. Text already written in Astra's conversation is not filtered, as now.
 
+**Archiving is not exclusion.** Archiving a thread or project in T3 only stops T3 listing it. This service then treats it as missing, and does not say why.
+
+| | Archived in T3 | Excluded in t3nfold |
+| --- | --- | --- |
+| Its records | Kept. Astra's search can still find them | Kept in the local database. Not read by Astra, search, briefings or the page |
+| On the page | "Some recorded activity is unavailable." with no name. Active work gives **Cannot confirm** | Nothing, and no hint |
+| Verified outcomes | Can still show from the local receipt | Hidden |
+| To undo | Unarchive in T3 | Include it again |
+
+To keep something private from Astra, exclude it. Archiving is for tidying. If both apply, exclusion wins. Neither deletes Astra's records or words already in its conversation. Excluding a thread also clears the records of your own actions on it, as `README.md` says.
+
 **Accepted limit: excluded work can stall.** If the owner excludes a thread after Astra assigned work there, its requests appear nowhere and Astra may not act in it (`permitted` in `src/chief.ts`). The work can wait indefinitely under "No requests in visible work." That heading is still true, but the stall is not shown. The page must not reveal it, so `README.md` and a permanent line in the exclusion settings will say: "Astra cannot see or continue work in excluded projects and threads. Work already assigned there may wait until you include it again." The line is the same for everyone. Links, assignments and authority do not change.
 
 **Banner.** Urgent and late questions share it: "Astra needs you by 5:00 PM" or "Astra needed you by 3:00 PM. Still open." It shows on Astra, Focus, Inbox and inside every dialog, which would otherwise cover it. It ends when the question is answered, withdrawn or put on hold. **Answer** opens that question.
@@ -113,8 +139,10 @@ A turn is grouped only if **all** of these hold:
 1. The service sent the message that started it, and the message still matches that delivery.
 2. The turn has finished, is not the latest one, and holds no owner, spoken or unrecognized message.
 3. No earlier message from the owner is still waiting for a finished reply.
-4. Every record made during the turn is an assignment, a follow-up, a finished worker report, a passing check or a closure, and there is at least one.
+4. Every record made during the turn is an assignment, a follow-up, a finished worker report, a passing check or a closure, and there is at least one. A worker report counts only if the same turn then closed its issue.
 5. Astra's whole reply is exactly "Routine: update recorded."
+
+A report can name a blocker, and the fixed line does not say whether it does. A closure needs a passing check and stated evidence, so it settles the report. Without one the turn stays in full, and where Astra gave only the fixed line the report's whole text shows in the conversation as "Worker's own claim".
 
 Everything else stays in full. That includes direct replies, acknowledgements, blockers, refusals, failed checks, test setups, decisions, spoken messages and anything unclear. A worker report is the worker's claim, and the group labels it that way.
 
@@ -167,12 +195,15 @@ Drafts and unconfirmed command IDs are kept in `sessionStorage`, so they survive
 
 **Redirect** on an objective opens the composer with a removable label, "About app-7 · Export range · Sample app". The label has its own draft. An unrelated draft is untouched and returns when the label is removed or the message is sent.
 
-1. The page sends an ordinary owner message to Astra that starts "About issue app-7 in project p, briefing <id>:". The label shows the title. The message relies on the ID.
-2. Astra reads the issue's current worker from `status` and calls the existing `redirect` with the issue, that thread and the new generation.
+1. The page sends the owner's words, and apart from them the project, issue, briefing and the worker the issue had when **Redirect** was chosen. The service refuses the message if that is no longer the issue's worker. The draft stays, and choosing **Redirect** again uses it for the new worker.
+2. Astra gets the words with the issue and worker named, and calls the existing `redirect` or `follow` with them and the new generation.
 3. The service refuses a thread that is not that issue's current worker, an old generation, a paused issue, and work under an always-ask rule. A held issue refuses it only if the worker can edit. A read-only investigation can still be redirected during a hold, as now.
+   The choice binds both operations. Until it is carried out, or the owner types something else, steering any other worker is refused unless it cites the owner message that covers that work, with a reason. Citing the redirect itself for another issue or a replaced worker is always refused. Nothing is sent or stored for retry. Once it is carried out, other steering works as before. The service compares stored IDs and never reads the owner's words to decide.
 4. The objective then shows the latest direction recorded for that issue's worker after the message, and whether T3 confirmed or refused it. Until then it says "Sent to Astra", never "Worker redirected". Closed objectives have no **Redirect**. It also says: "Your message means earlier passing checks on all open work need checking again."
 
-I ran steps 1 to 3 in a temporary test with two issues of the same title. The old generation and the other worker's thread were refused. The only worker message went to the intended thread, marked for delivery now. The Astra call was scripted, so this shows the rules work, not that Astra picks the right issue.
+In the conversation the message shows the owner's words and a link, "About app-7", which opens that objective in the briefing it was chosen from. The IDs stay in the link, in the record behind the message and in what Astra received.
+
+**Limits.** If Astra cites a different real owner message and gives a false reason, the service cannot tell. The reason is not judged. `stop` is not bound, so a worker can always be stopped.
 
 That last line is needed because there is one shared generation. Any typed message raises it, so every open objective's passing checks read as unverified in the next briefing, not only this one's. This does not change.
 
@@ -265,24 +296,24 @@ All figures here come from mocked or isolated runs on 2026-12-30.
 
 ### Stage 4: redirect
 
-- `tests/redirect-browser.mjs` runs a redirect from the page through the real service, command socket and an isolated Beads tracker, against the stand-in T3. Two objectives share a title. The page sends one message, to Astra only. An old generation and the other worker's thread are refused, and the row still says that no new direction is recorded. The accepted redirect is one message to the intended worker. Astra is scripted, so this does not show which issue the real model would pick.
-- `tests/chief.test.ts` covers the hold, where a worker that can edit is refused and a read-only one is not, a paused issue, an unconfirmed direction across a restart, both exclusions, and the other objective's pass reading unverified afterwards.
+- `tests/redirect-browser.mjs` runs a redirect from the page through the real service, command socket and an isolated Beads tracker, against the stand-in T3. Two objectives share a title. The page sends one message, to Astra only. An old generation, the other worker's thread and the other issue with its own worker (the probe `2a7e2ae9`) are refused with no delivery, and the row still says that no new direction is recorded. The accepted redirect is one message to the intended worker. The other worker can then be steered. A draft for a worker that was replaced meanwhile is refused and kept. The other objective's passing check reads "Open work unverified" in the next briefing, with the check still listed. With the tracker hanging, the page says after a minute that Astra's work has not been checked, and recovers by itself. Astra is scripted, so this does not show which issue the real model would pick.
+- `tests/chief.test.ts` covers the hold, where a worker that can edit is refused and a read-only one is not, a paused issue, the binding across a restart and two choices in a row, an unconfirmed direction, both exclusions, and the other objective's pass reading unverified afterwards.
 - `tests/experience-browser.mjs` covers separate drafts, a reload, a lost answer retried with the same command ID, and every wording of the result.
 - The issue ID in the label is never cut at any of the seven sizes. The label costs a line on phones. At 360 × 380 with a late banner and Talk on, the conversation is then 112 pixels high instead of 140.
 
 ### Stage 5: grouping
 
 - `tests/routine.test.ts` covers the wording and the turn: the old wording "Routine update recorded.", other near copies, extra text before or after the line, an owner message before, during or after the turn, a start that the service did not send, missing run IDs, and the latest turn. All stay in full.
-- `tests/chief.test.ts` covers the records through the service. A worker report with a follow-up or a passing check is grouped. A failed check, a staged test, a decision, a remembered note that calls itself an assignment, and a turn without the stored number are not. Groups are the same after a restart, and excluded work is not named in one.
+- `tests/chief.test.ts` covers the records through the service. A worker report with a passing check and a closure is grouped. A report with only a follow-up or a passing check, a failed check, a staged test, a decision, a remembered note that calls itself an assignment, and a turn without the stored number are not. Groups are the same after a restart, and excluded work is not named in one.
 - `tests/experience-browser.mjs` covers the page. Opening a group shows every message in order with the text the page showed before grouping, then its records and links to their threads. As before, an automated message reads "Worker activity received", and its full text is in T3.
-- Measured on one set of 40 invented automated turns, 32 of them marked as routine, with the same messages before and after:
+- Measured on one set of 40 invented automated turns, 24 of them closed and routine, 8 with an open report and 8 where Astra said something, with the same messages before and after:
 
 | Size | Rows before | Rows after | Screens before | Screens after |
 | --- | --- | --- | --- | --- |
-| 1360 × 850 | 82 | 26 | 12.9 | 4.3 |
-| 390 × 844 | 82 | 26 | 15.5 | 5.6 |
+| 1360 × 850 | 82 | 42 | 16.1 | 9.6 |
+| 390 × 844 | 82 | 42 | 21.6 | 14.3 |
 
-- The share of 32 in 40 was chosen for the test. It does not predict how often the real Astra qualifies. Newly ready work is not on the list in rule 4, so a turn that brings it stays in full.
+- Open reports add length that was not on the page before. The share of 24 in 40 was chosen for the test. It does not predict how often the real Astra qualifies. Newly ready work is not on the list in rule 4, so a turn that brings it stays in full.
 - Nothing is grouped if the loaded history has no owner message, because rule 3 cannot then be checked.
 
 ## Acceptance criteria
