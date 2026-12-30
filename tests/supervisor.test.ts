@@ -245,3 +245,16 @@ test('AI reconciles threads before sending, caches results, and never acts on fa
   assert.equal(o.snapshot().tasks.filter((t) => t.analysis === 'failed').length, 2)
   assert.equal(sent.length, 1)
 })
+
+test('a previous merge in a report does not prevent routine follow-up verification', async () => {
+  const { thread, store, model, observer } = setup()
+  thread.pending = []
+  thread.messages = [{role:'assistant', text:'The parser was merged. Verify the results?', at:thread.updated,id:'msg'}]
+  await observer.sync()
+  const task = {...observer.tasks.get(thread.id)!, judgment:{agent:true,priority:10,related:[]},action:'Check existing logs'}
+  const {decide} = await import('../src/supervisor.js')
+  model.generate=async()=>JSON.stringify({action:'reply',scope:'routine',text:'Check existing logs',reason:'Check results.'})
+  assert.equal((await decide(model,store.prefs(),task,thread)).action?.type,'reply')
+  task.action='Delete logs'
+  assert.equal((await decide(model,store.prefs(),task,thread)).action,undefined)
+})

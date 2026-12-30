@@ -167,6 +167,7 @@ export class Observer {
       if (mode === 'manual') continue
       const key = requestKey(task)
       const policy = JSON.stringify([
+        2,
         key,
         mode,
         prefs.supervision.instructions,
