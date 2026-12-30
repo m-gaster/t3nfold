@@ -1,6 +1,6 @@
 # t3nfold
 
-A companion to the local T3 Code desktop app. Open [t3nfold](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to a coding agent.
+A persistent engineering assistant for the local T3 Code desktop app. Press **A** to talk to Astra. Give it an outcome, change course while it works, or return after closing the browser. Open [t3nfold](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to a coding agent.
 
 ## Start
 
@@ -8,7 +8,7 @@ From this repository, with T3 running and a session installed, run `npm start`. 
 
 To work on the code, stop t3nfold and run `npm run dev`, then open **http://127.0.0.1:5173/**. Page edits appear as you save, and server edits restart the server. It uses the same data, agents and model as `npm start`, so supervision still acts.
 
-For a fresh installation use Node.js 22.12 or later and run `npm ci`. Node 22 may print an experimental SQLite notice. The browser test additionally needs `npx playwright install chromium`.
+For a fresh installation use Node.js 22.12 or later and run `npm ci`. Install the `bd` command for Beads, open this repository as a local T3 project and sign into Codex and Claude in T3. The integration was exercised with Beads 1.3.2. Node 22 may print an experimental SQLite notice. The browser test additionally needs `npx playwright install chromium`.
 
 ### Connect or renew access
 
@@ -50,25 +50,22 @@ The supervisor can ask for the same search within its project and receives the b
 
 ### Supervision
 
-Open the mode control in the header to choose the default. Under **Projects and threads**, choose a project or a single conversation. A thread setting wins over its project, which wins over the default. Choose the inherited option to remove an override. **Context** also lets you change the current thread directly. These settings persist across restarts.
+Open **Talk to Astra** and describe an outcome and how to check it. The first message creates one Astra conversation in the local T3 project for the service checkout. Later messages steer it, including during an active turn. **Open in T3** shows original tool use and pending requests. Expand **Working summary** to read or edit the short handoff note. Use the message box for instructions that should take effect immediately.
 
-- **Manual** leaves every decision to you.
-- **Supervised** is the default. It handles routine questions and checks within the goal. Product decisions and unclear requests come to you. For unrequested work, choose **Review suggested chat** to read or edit the proposed instruction. **Start new agent** approves it in a separate conversation. Closing the dialog sends nothing.
-- **Autonomous** also lets the supervisor make product decisions when confident and start unrequested work in separate chats.
+Astra can inspect the repository, run checks and use the local command service. Ask it to track durable work, direct an Opus or Sol worker, or commission a Fable review. Existing open issues are taken on explicitly. The worker and supervisor can continue in T3 after you close the page. Keep t3nfold running to receive results, verify and start follow-ups. Restarting with the same data directory reconnects to the original assignment.
 
-In both active modes, replies are for unfinished work you requested in that conversation. Independent investigations start in a new chat in the same folder. The supervisor uses the conversation to judge scope, so a mistaken classification is still possible.
+1. The supervisor operates in the service repository by default. To include other T3 repositories, set `T3NFOLD_ROOTS` to their absolute Git checkout paths separated by colons, including the service repository. This also scopes the observer. Without the setting the observer can still display other T3 projects. Use registered worktrees for implementation and keep service files separate from work underway.
+2. Beads tracks objectives, dependencies, claims and evidence. Worktrees share the main tracker. The first durable task in a repository with no tracker initializes a private one in the application directory. The private tracker stays authoritative if a project tracker appears later. Moving the repository requires moving its tracker association.
+3. Manual mode pauses automatic operations. Set overrides in **Autonomy**. Check the original conversation for permission requests. No automated permission approvals run. Changing a setting does not kill an existing T3 process. Use **Stop** to stop it. Standing instructions and always-ask phrases apply to new work. Only authorize work that you trust these local coding agents to perform.
+4. At completion, ask for the supporting evidence. A worker report is a lead. The command service records command arguments, the working tree, results and exit code. A failed or superseded verification cannot authorize closure. Astra still needs to judge whether the command actually proves your criteria.
 
-Standing instructions guide the model. **Always ask me about** matches phrases without regard to case. See **History** for decisions, reasons and delivery problems. A review marked complete leaves the t3nfold inbox without settling the original T3 thread. Delegation starts a separate thread in the same project, which inherits the project's mode.
+### Models and privacy
 
-Automatic action requires the operating grant and a supervisor model. A second decision checks the proposed work before delivery. Always-ask rules and thread modes still apply. Decisions are recorded in History. Reviewed acknowledges the current briefing in t3nfold only. Agents shows recommended work. Updates includes informational and uncertain items.
+The persistent conversation uses the T3 Codex provider with GPT-6.3 Astra. Workers use the selected provider through T3. Conversations and evidence are sent to those providers and use their allowances. Running the service does not by itself enroll unrelated issues or start a conversation.
 
-## Models and privacy
+`RELAY_MODEL` selects the separate summaries and private discussion model. `codex` uses the installed Codex login, `claude` uses Claude Opus 5.6 and an installed Ollama model name selects local inference. Private discussion stays out of T3 and still goes to the selected model. The old one-decision supervisor is no longer dispatched by the server. See [supervision design](CHIEF.md) for the live probe, ownership and restart contract.
 
-`npm start` uses the installed Codex login and GPT-6.3 Astra for project briefings, private discussion and supervision. Conversation text and pending requests are sent to OpenAI and consume plan allowance. "Private" means the discussion is not sent into T3. It is processed by the configured provider.
-
-Set `RELAY_MODEL=claude` for Claude Opus 5.6 through the installed Claude command line, or supply an installed Ollama model name to use local inference. `RELAY_SUPERVISOR` inherits the briefing model unless set explicitly. An empty supervisor disables automatic actions. Existing environment names and the local storage directory are retained for compatibility.
-
-The service reconciles changed conversations within a T3 project. It receives the message history available in T3's bounded response and can miss older context. It cannot verify files or test results independently. Failed analysis appears in Updates for retry. Inspect consequential decisions against the source.
+The service and its Unix socket assume a trusted local account. A coding agent with shell access can run commands independently of the dispatcher. Project selection and supervision modes govern the app's actions and do not sandbox that shell. Keep the private application directory and its unencrypted records local. T3 must be available for new work and notifications. If the supervisor conversation disappears, send a new message to restore context from memory.
 
 ### Talk with Codex
 
@@ -85,4 +82,4 @@ Typed commands and prompts work during a conversation, but are shown and not rea
 
 t3nfold uses a private directory at `~/.relay`. The session and SQLite file are sensitive and are not encrypted by t3nfold. Do not share that directory or forward the port. Any local process able to browse the site can access its summaries and, with an operate grant, act on your agents. `RELAY_HOME` overrides the private directory and `RELAY_PORT` changes the local listening port.
 
-Run `npm test` for deterministic tests. `npm run test:browser` runs t3nfold on port 4197 against a stand-in T3 server with sample threads, so it never reads or messages real agents. It uses a stand-in Codex too. `tests/voice-live.mjs` optionally checks a real spoken conversation with a WAV recording and uses your Codex allowance. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).
+Run `npm test` for unit tests and integration tests with temporary Beads repositories. Run `node tests/chief-browser.mjs` for the isolated Astra conversation test. `npm run test:browser` runs t3nfold on port 4197 against a stand-in T3 server with sample threads, so it never reads or messages real agents. It uses a stand-in Codex too. `tests/voice-live.mjs` optionally checks a real spoken conversation with a WAV recording and uses your Codex allowance. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).

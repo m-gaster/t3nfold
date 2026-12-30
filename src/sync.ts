@@ -112,7 +112,7 @@ export class Observer {
       online: this.online,
       tasks: visible,
       model: this.analyst?.name ?? '',
-      supervisor: this.lead?.name ?? '',
+      supervisor: this.lead?.name ?? (this.store.get('chief/session', '') ? 'Astra in T3' : ''),
       history,
     }
   }
