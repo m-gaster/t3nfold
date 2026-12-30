@@ -58,7 +58,7 @@ const gaps: Record<Gap, string> = {
   worker: 'The state of some active work could not be confirmed.',
   conversation: 'Astra’s conversation could not be found.',
   updates: 'Astra could not be sent its latest updates.',
-  delivery: 'A message to a worker or to Astra, or settling a finished chat, is not confirmed yet. t3nfold is retrying it.',
+  delivery: 'T3 hasn’t confirmed a message or chat settlement yet. t3nfold will try again.',
 }
 const statuses: Record<string, string> = {
   error: 'Astra was stopped by an error.',
