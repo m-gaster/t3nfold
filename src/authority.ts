@@ -73,11 +73,31 @@ export function onlySpoken(request: string, spoken: string, known: string) {
   return [...new Set(terms(request))].filter((w) => said.some((s) => alike(w, s)) && !before.some((k) => alike(w, k)))
 }
 export const asks = /^\W*(?:(?:and|so|but|ok|okay|well|wait)\W+)?(?:what|why|how|who|whose|when|where|which|is|are|was|were|did|does|has|have you|do (?:you|we|they)|should|any)\b/i
-/** Whether speech clearly calls off work. A question, a refusal to cancel or a remark about the reading does not. */
-export const cancels = (text: string) =>
-  /\b(?:cancel|stop|halt|abandon|drop|scrap|call off)\b/i.test(text) && !asks.test(text) &&
-  !/\b(?:don['’]?t|do not|never|not)\s+(?:\w+\s+)?(?:cancel|stop|halt|abandon|drop|scrap|call off)\b/i.test(text) &&
-  !/\b(?:reading|talking|speaking)\b/i.test(text)
+const order = new RegExp(
+  '^(?:(?:ok|okay|yes|no|hey|astra|actually|please|just|now) )*' +
+  '(?:(?:lets|go ahead and|i want to|i want you to|i need you to|id like to|id like you to) )?(?:(?:please|just) )*' +
+  '(cancel|abandon|call off|stop|halt|drop|scrap) (.+?)' +
+  '(?: (?:please|now|right now|right away|immediately|completely|entirely|astra|thanks|thank you))*$',
+)
+const joins = /^(?:and|or|but|if|unless|when|while|until|till|once|after|before|except|only|without|instead|not|never)$/
+const twoWays = /^(?:cancel|abandon|call|stop|halt|drop|scrap|reading|talking|speaking|briefing|playback|audio|voice)/
+/**
+ * Whether speech is a plain order to call off the work with this title. Every word must fit that reading, because a
+ * list of exceptions always misses one. Anything else is for Astra to ask about.
+ */
+export function cancels(text: string, title: string) {
+  const split = (s: string) => s.toLowerCase().replace(/['’]/g, '').match(/[\p{L}\p{N}]+/gu) ?? []
+  const [, verb, object] = (!text.includes('?') && order.exec(split(text).join(' '))) || []
+  if (!object) return false
+  const [said, subject] = [object.split(' '), split(title)]
+  const inTitle = (w: string) => subject.some((t) => t.replace(/s$/, '') === w.replace(/s$/, ''))
+  const work = said.some((w) => /^(?:work|working|workers?|tasks?|jobs?|issue)$/.test(w) && !inTitle(w))
+  // "Drop the export column" can be the task itself, and "stop the briefing" the reading.
+  const clear = /^(?:cancel|abandon|call off)$/.test(verb) && ![...said, ...subject].some((w) => twoWays.test(w))
+  return (work || clear) && !said.some((w) => joins.test(w)) &&
+    said.some((w) => w.length > 3 && !generic.test(w) && inTitle(w)) &&
+    said.every((w) => inTitle(w) || /^(?:the|that|this|all|my|our|on|for|of|work|working|workers?|tasks?|jobs?|issue)$/.test(w))
+}
 
 /** What Astra decided, on whose authority, and what still needs the owner. Beads keeps task status. */
 export class Authority {

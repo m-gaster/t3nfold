@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { declines, requests } from '../src/authority.js'
+import { cancels, declines, requests } from '../src/authority.js'
 import { Beads, type Issue, type NewIssue } from '../src/beads.js'
 import { Chief } from '../src/chief.js'
 import { listen } from '../src/chief-protocol.js'
@@ -175,7 +175,7 @@ function simulateTracker(t: TestContext) {
     },
   )
   t.mock.method(Beads.prototype, 'show', show)
-  t.mock.method(Beads.prototype, 'snapshot', async () => new Map(issues))
+  t.mock.method(Beads.prototype, 'snapshot', async (ids: string[]) => new Map([...issues].filter(([id]) => ids.includes(id))))
   t.mock.method(Beads.prototype, 'ready', ready)
   t.mock.method(Beads.prototype, 'claimed', claimed)
   t.mock.method(Beads.prototype, 'claim', async (id: string, actor: string) => {
@@ -2020,7 +2020,7 @@ test('a cancellation must name the work, and holds it through a restart until th
   ]) {
     const id = randomUUID()
     await f.chief.spoken(words, id)
-    await assert.rejects(cancel(id), /(does not name "Change the export"|does not clearly cancel work)\. Nothing was cancelled/)
+    await assert.rejects(cancel(id), /does not clearly cancel "Change the export"\. Nothing was cancelled/)
     // Without that, neither a bare stop nor the words dressed up as evidence can end the run.
     for (const extra of [{}, { reason: 'The owner said so', evidence: [id] }, { reason: 'Asked to', evidence: ['Owner: ' + words] }])
       await assert.rejects(f.chief.tool({ op: 'stop', thread, text: 'Stop it', ...extra }), /Speech alone cannot stop/)
@@ -2061,6 +2061,74 @@ test('a cancellation must name the work, and holds it through a restart until th
   }
   await assert.rejects(again({ owner: await type('No, leave it cancelled.') }), /owner cancelled/)
   assert.ok(await again({ owner: await type('Start the export work again.') }))
+})
+
+test('through the command tool, unclear speech cancels and stops nothing, and a plain named order does', async (t) => {
+  const f = await governed(t)
+  const { chief } = f
+  const { thread } = await f.edit()
+  await f.say('Update the import guide.')
+  const guide = (await create(chief, 'Update the import guide')).id
+  const cwd = join(chief.home, 'guide')
+  execFileSync('git', ['-C', chief.cwd, 'worktree', 'add', '-q', '-b', 'guide', cwd])
+  const { thread: writer } = await f.edit({ issue: guide, cwd })
+  const server = await listen(chief.socket, (r) => chief.tool(r))
+  t.after(() => server.close())
+  const tool = async (request: object) => JSON.parse((await promisify(execFile)(process.execPath, [
+    ...process.execArgv.filter((a) => !a.startsWith('--test')),
+    fileURLToPath(new URL('../src/chief-tool.js', import.meta.url)), chief.socket, JSON.stringify(request),
+  ])).stdout)
+  const hear = async (text: string) => {
+    const id = randomUUID()
+    await chief.spoken(text, id)
+    return id
+  }
+  for (const [words, issue, worker] of [
+    ['Please do not under any circumstances cancel the export.', f.issue.id, thread],
+    ["I don't want to stop the import guide work.", guide, writer],
+    ['Drop it in the import guide folder.', guide, writer],
+    ['If the export fails, cancel it.', f.issue.id, thread],
+    ['Stop the playback and explain the export.', f.issue.id, thread],
+  ]) {
+    const ref = await hear(words)
+    await assert.rejects(tool({ op: 'cancel', issue, ref, text: 'Cancelled aloud' }), /Nothing was cancelled/, words)
+    await assert.rejects(tool({ op: 'stop', thread: worker, text: 'Cancelled aloud' }), /Speech alone cannot stop/, words)
+  }
+  assert.deepEqual([thread, writer].map((id) => f.fleet.thread(id).status), ['running', 'running'])
+  assert.ok(!(await tool({ op: 'status' })).issues.some((i: { cancelled?: boolean }) => i.cancelled))
+  const ref = await hear('Okay, please cancel the import guide work now.')
+  assert.deepEqual(await tool({ op: 'cancel', issue: guide, ref, text: 'Cancelled aloud' }), { cancelled: guide, running: [writer] })
+  assert.equal((await tool({ op: 'stop', thread: writer, text: 'Cancelled aloud' })).status, 'stopped')
+  assert.equal(f.fleet.thread(thread).status, 'running')
+
+  // Words that fit two objectives cancel neither.
+  await f.say('Check the export dates.')
+  const dates = (await create(chief, 'Check the export dates')).id
+  const both = await hear('Cancel the export work.')
+  for (const issue of [f.issue.id, dates])
+    await assert.rejects(tool({ op: 'cancel', issue, ref: both, text: 'Cancelled aloud' }), /also fits.*Nothing was cancelled/)
+  const one = await hear('Cancel the export dates work.')
+  assert.deepEqual(await tool({ op: 'cancel', issue: dates, ref: one, text: 'Cancelled aloud' }), { cancelled: dates, running: [] })
+})
+
+test('only a plain order that names the work calls it off', () => {
+  const guide = 'Update the import guide'
+  for (const text of [
+    'Cancel the import guide.', 'No, cancel the import guide work.', "I'd like to cancel the import guide.", 'Stop working on the import guide.',
+    'Stop the import guide worker, please.', 'Go ahead and drop the import guide task.', 'Call off the import guides, thank you.',
+  ]) assert.equal(cancels(text, guide), true, text)
+  for (const text of [
+    'Cancel it.', 'Cancel the work.', 'Cancel the important work.', 'Cancel the import guide?', 'Can you cancel the import guide?',
+    'Cancel the import guide. Actually, wait.', 'Cancel the import guide unless it is nearly done.', 'Cancel the import guide and the export.',
+    'Cancel the import guide tests.', 'Stop the import guide.', 'Drop the import guide.', 'Stop the import guide from being deleted.',
+    'He said cancel the import guide.', 'I might cancel the import guide.', 'You can’t cancel the import guide.', 'Never stop the import guide work.',
+    'Stop reading the import guide.', 'The import guide says to cancel the order.', 'I want to not cancel the import guide.',
+  ]) assert.equal(cancels(text, guide), false, text)
+  // Here the same words can be the task itself, or a condition.
+  assert.equal(cancels('Cancel the stale orders.', 'Cancel stale orders'), false)
+  assert.equal(cancels('Cancel the stale orders task.', 'Cancel stale orders'), true)
+  assert.equal(cancels('Cancel the export if it fails.', 'Retry the export if it fails'), false)
+  assert.equal(cancels('Stop the worker pool.', 'Fix the worker pool'), false)
 })
 
 test('Astra can still stop a harmful worker itself after speech, and a typed stop is unaffected', async (t) => {

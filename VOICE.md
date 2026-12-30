@@ -42,7 +42,7 @@ A voice in the room, a replayed reply or a recognition error can all look like t
 | `stop` a worker | ends that one run and holds nothing | unchanged | after speech: a cancelled or paused issue, or a safety stop | new work or a follow-up |
 
 - Up to three words said over the reading reach Astra only as a question, such as "What's the evidence?". Otherwise the reading pauses and the owner hears what was recognized, that no work was cancelled, and how to go on. "Go on" and "stop reading" are handled by the service. A stop of any length that names no work, such as "please just stop all the work now", gets the same question, also in silence. "Stop the reading right now" only stops the reading.
-- `cancel` needs an owner message that names the issue by at least one word of its title. A spoken one must also clearly call the work off: questions, "do not cancel" and remarks about the reading are refused. It withdraws unsent work and refuses assign, follow, redirect and close until a typed message sent afterwards asks for the work. This lives in SQLite, so it survives restarts. Beads is unchanged.
+- `cancel` needs an owner message that names the issue by at least one word of its title. A spoken one must be a plain order in which every word fits, such as "Please cancel the import guide work now." Negations, conditions, questions, second instructions and unknown words are refused, and so are words that fit two open objectives. "Stop", "drop" and similar verbs need a word like "work" or "worker" as well, because "drop the export column" can be the task itself. After a refusal nothing changes, the worker keeps running and Astra asks. A cancellation withdraws unsent work and refuses assign, follow, redirect and close until a typed message sent afterwards asks for the work. This lives in SQLite, so it survives restarts. Beads is unchanged.
 - Once the owner has spoken since the work was taken on, `stop` is refused unless the issue was cancelled or paused. Astra can still stop a worker for a problem it found itself, with a reason and evidence that do not quote speech. That is recorded as a safety stop, not as the owner's request.
 - Astra then stops the listed workers. `stop` returns the status T3 shows, so Astra can say either that work stopped or that a stop was requested and is not confirmed.
 
@@ -98,6 +98,7 @@ These would let speech do more, so they are not built.
 ## Known limits
 
 - **Title overlap.** Astra writes the title, and one shared word of four or more letters is enough. "Fix the export" therefore also covers an issue called "Delete the export". Words of three letters or fewer, such as CSV or API, do not count, so some valid titles are refused. The check stops accidents. Whether the message really covers the work is Astra's judgment, visible in the record.
+- **Refused cancellations.** The rule for spoken cancellation prefers asking, so natural orders such as "Can you cancel the import guide?" are refused too. A task whose title means ending something in other words, such as "Disable reminders", can still be cancelled by "Cancel the reminders". A typed cancellation only has to name the work, and its meaning is Astra's judgment.
 - **Spoken words.** The scope check compares words, not meaning. It misses a paraphrase ("erase client records" for "delete the customer archive") and short words, and it refuses an innocent word that happened to be spoken first. It looks at the last 50 spoken messages.
 - For work that does not exist yet, any later typed message ends the restriction on standing instructions.
 - A safety stop rests on what Astra states. The service cannot tell whether the problem is real.
@@ -124,7 +125,7 @@ npm test
 npm run build && node --experimental-sqlite tests/chief-voice-browser.mjs   # about 5 minutes
 ```
 
-`ECHO=0.15` sets the loop volume (0.5 by default) and `RELAY_SHOTS=<folder>` keeps screenshots.
+`RELAY_PORT` changes the test's port (4195), `ECHO=0.15` sets the loop volume (0.5 by default) and `RELAY_SHOTS=<folder>` keeps screenshots.
 
 The browser test runs the real page, service, recognizer, `say`, command socket and Beads. T3 and what Astra and the worker say are scripted, so it does not show how the real Astra follows the guide. The microphone is synthetic, and the page's audio output is replaced by a node that can feed it, so nothing is recorded or played.
 
