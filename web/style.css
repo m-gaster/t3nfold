@@ -272,6 +272,11 @@ h1,.read h3,.row strong,.fact,.details,#vQuestion,#vTranscript{overflow-wrap:any
 .decision strong{display:inline;color:var(--ink)}.details .decision{margin:0}.assurance+.types{border-top:0}.policyBody section+section{border-top:1px solid #253d3115}.policyBody section h3{margin-top:14px}.policyBody .decision{margin:6px 0 14px}
 .decision small{color:var(--sub);font-size:.86rem}
 @media(max-width:600px){.mode{max-width:62%;padding-inline:8px 4px;font-size:.86rem}}
+.projectModes{display:flex;align-items:center;gap:10px;flex:none}.projectModes .mode{max-width:none;min-width:0;flex:0 1 auto}
+.segmented{display:flex;flex:none;border:1px solid #30413139;border-radius:10px;background:#fffefa}
+.segmented button{min-height:40px;padding:0 12px;border-radius:9px;font-size:.88rem;color:var(--sub)}
+.segmented [aria-pressed=true]{color:#284d39;background:#e8f0e5;font-weight:550;box-shadow:0 0 0 1px #aec6af}
+@media(max-width:600px){.ruleLine:has(.projectModes){flex-wrap:wrap}.projectModes{width:100%;justify-content:space-between}}
 
 .pauseNotice{background:#f6eedb;padding:10px clamp(18px,4vw,30px);flex:none}
 .tabs{overflow-x:auto;flex-shrink:0}
@@ -471,3 +476,4 @@ main.astra{flex:1;min-height:0;width:min(780px,100%);margin:0 auto;padding:0 22p
   .reading .read { margin:0 auto }
   .coverage { padding:0 14px }
 }
+.projectPaces{display:block;max-height:4.5em;overflow:auto;overflow-wrap:anywhere}

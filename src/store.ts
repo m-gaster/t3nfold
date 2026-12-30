@@ -4,6 +4,7 @@ import type { Decision, Chat, Preferences, Task, Snapshot, Thread } from './type
 
 const defaults: Preferences = {
   supervision: { mode: 'supervised', projects: {}, sessions: {}, instructions: '' },
+  development: {},
   selected: '',
   reviewed: {},
   excludedProjects: [],
@@ -20,6 +21,8 @@ export function preferences(old: Preferences, change: Partial<Preferences>): Pre
   const strings = (a: unknown) => Array.isArray(a) && a.every((s) => typeof s === 'string')
   if (
     !change ||
+    (p.development !== undefined && (!p.development || typeof p.development !== 'object' ||
+      Array.isArray(p.development) || Object.values(p.development).some((v) => v !== 'fast' && v !== 'cautious'))) ||
     !mode(p.supervision?.mode) ||
     !overrides(p.supervision.projects) ||
     !overrides(p.supervision.sessions) ||

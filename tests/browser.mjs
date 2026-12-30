@@ -344,6 +344,14 @@ try {
   await project.selectOption('autonomous')
   assert.equal(await thread.locator('option:checked').innerText(), 'Project: Autonomous')
   await thread.selectOption('supervised')
+  // Development is a separate choice for each project. It starts Fast and leaves supervision alone.
+  const pace = (name, value) =>
+    p.getByRole('group', { name: 'Development for ' + name, exact: true }).getByRole('button', { name: value, exact: true })
+  const pressed = async (name, value) => (await pace(name, value).getAttribute('aria-pressed')) === 'true'
+  assert.ok(await pressed('Sample app', 'Fast'))
+  await pace('Sample app', 'Cautious').click()
+  assert.deepEqual([await pressed('Sample app', 'Fast'), await pressed('Sample app', 'Cautious'), await pressed('Documentation', 'Fast')], [false, true, true])
+  assert.equal(await project.inputValue(), 'autonomous')
   await shot('autonomy-overrides')
   await save()
   assert.equal(await nav.innerText(), 'Manual')
@@ -357,11 +365,15 @@ try {
     instructions: 'Keep changes small.',
   })
   assert.deepEqual((await state()).prefs.rules.always, ['pricing', 'migration'])
+  assert.deepEqual((await state()).prefs.development, { p: 'cautious' })
+  const overview = p.locator('.covers', { hasText: 'Development:' })
+  await overview.filter({ hasText: 'Sample app (Cautious)' }).filter({ hasText: 'Documentation (Fast)' }).waitFor()
   await key('i')
   await pick('Clean up old builds')
   await key('d')
   const own = p.getByLabel('Mode for this thread')
   assert.equal(await own.locator('option:checked').innerText(), 'Project: Autonomous')
+  await p.locator('.details .ruleLine', { hasText: 'Development mode' }).getByText('Cautious', { exact: true }).waitFor()
   await own.selectOption('manual')
   await p.waitForTimeout(300)
   assert.equal((await supervision()).sessions['fixture/reject'], 'manual')
@@ -378,6 +390,8 @@ try {
   await p.unroute('**/api/prefs')
   await openAutonomy('Projects and threads')
   await project.selectOption('')
+  assert.ok(await pressed('Sample app', 'Cautious'))
+  await pace('Sample app', 'Fast').click()
   await thread.selectOption('')
   await p.getByLabel('Mode for thread Clean up old builds').selectOption('')
   await press('Mode')
@@ -385,6 +399,7 @@ try {
   await save()
   const reset = await supervision()
   assert.deepEqual([reset.mode, reset.projects, reset.sessions], ['supervised', {}, {}])
+  assert.deepEqual((await state()).prefs.development, {})
   // An active supervisor and its history, shown from sample data without running a model.
   await p.route('**/api/state*', async (r) =>
     r.fulfill({
@@ -427,6 +442,8 @@ try {
   await shot('autonomy-mobile')
   await press('Projects and threads')
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  assert.ok(await p.locator('.policyBody').evaluate((e) => e.scrollWidth <= e.clientWidth))
+  await pace('Sample app', 'Cautious').click({ trial: true })
   await shot('autonomy-overrides-mobile')
   await p.setViewportSize({ width: 1360, height: 850 })
   await press('History')

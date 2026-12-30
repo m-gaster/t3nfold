@@ -49,6 +49,10 @@ const modeNotes: Record<Mode, string> = {
 const attention: State[] = ['approval', 'decision', 'blocked', 'error', 'review']
 const laterHours = 4
 
+// How work in a project is developed. Independent of supervision. A project without an entry is Fast.
+const paces = { fast: 'Fast', cautious: 'Cautious' } as const
+const paceOf = (prefs: Preferences, projectId: string) => paces[prefs.development?.[projectId] ?? 'fast']
+
 // Requests
 
 async function api<T>(path: string, body?: unknown): Promise<T> {
@@ -396,7 +400,7 @@ const waiting = (s: Snapshot) => onHold(s) + ' Every request waits for you.'
 const modeLabel = (s: Snapshot, mode: Mode) =>
   modeNames[mode] + (mode !== 'manual' && onHold(s) ? ' (paused)' : '')
 const modeNote = (s: Snapshot, mode: Mode) => (mode !== 'manual' && onHold(s) ? waiting(s) : modeNotes[mode])
-function withMode(map: Record<string, Mode>, id: string, mode?: Mode) {
+function withMode<M extends string>(map: Record<string, M>, id: string, mode?: M): Record<string, M> {
   const { [id]: _, ...rest } = map
   return mode ? { ...rest, [id]: mode } : rest
 }
@@ -875,6 +879,9 @@ function Context({
             }
           />
         </Line>
+        <Line title="Development mode" note={`Set for ${task.project} in Autonomy.`}>
+          <strong>{paceOf(snap.prefs, task.projectId)}</strong>
+        </Line>
         {last && (
           <section>
             <h3>Last supervisor decision</h3>
@@ -1085,9 +1092,10 @@ function Discussion({ task, context, talk, onClose }: { task: Task; context: () 
 // Astra, the supervisor. One conversation, which T3 keeps running after this page closes.
 
 type Chief = Supervising & {
+  projects?: string[]
+  developmentProgress?: string[]
   messages: Entry[]
   error?: string
-  projects?: string[]
   summary: string
   briefing?: ChiefBriefingView
   /** The earlier briefing this page asked for, if it can still be opened. */
@@ -1514,8 +1522,10 @@ function conversation({ messages, routine = [] }: Chief) {
   return parts
 }
 
-function ChiefPage({ chief, put, down, standing, request, covered, intent, handled, spot, look }: {
+function ChiefPage({ chief, prefs, projects, put, down, standing, request, covered, intent, handled, spot, look }: {
   chief?: Chief
+  prefs?: Preferences
+  projects: Project[]
   put: (c: Chief) => void
   down: string
   standing: Attention
@@ -1708,9 +1718,13 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
             <p>{chief.error}</p>
           </details>
         )}
-        {chief?.check?.at && (
+        {(chief?.check?.at || !!projects.length) && (
           <p className="covers">
-            Checked {stamp(chief.check.at)}{chief.projects?.length ? ' · ' + chief.projects.join(', ') : ''}
+            {chief?.check?.at && <>Checked {stamp(chief.check.at)}{chief.projects?.length ? ' · ' + chief.projects.join(', ') : ''}</>}
+            {prefs && projects.length > 0 && <span className="projectPaces">
+              Development: {projects.map((x) => `${x.name} (${paceOf(prefs, x.id)})`).join(', ')}
+              {chief?.developmentProgress?.map((line) => <span key={line} style={{ display: 'block' }}>{line}</span>)}
+            </span>}
           </p>
         )}
         <div className="cardLinks">
@@ -2728,6 +2742,7 @@ function Autonomy({
   const saved = snap.prefs.supervision
   const [page, setPage] = useState<'Mode' | 'Projects and threads' | 'History'>('Mode')
   const [draft, setDraft] = useState(saved)
+  const [development, setDevelopment] = useState(snap.prefs.development ?? {})
   const [always, setAlways] = useState(snap.prefs.rules.always.join('\n'))
   const [query, setQuery] = useState('')
   const set = (patch: Partial<Supervision>) => setDraft({ ...draft, ...patch })
@@ -2824,6 +2839,10 @@ function Autonomy({
             <p className="muted">
               A thread’s mode overrides its project’s. A project’s mode overrides the default.
             </p>
+            <p className="muted">
+              Fast makes the smallest complete change with focused checks. Cautious adds a recorded plan and
+              independent review. Neither changes supervision.
+            </p>
             <input
               className="query"
               type="search"
@@ -2835,12 +2854,25 @@ function Autonomy({
             {projects.length > 0 && <h3>Projects</h3>}
             {projects.map((x) => (
               <Line key={x.id} title={x.name}>
-                <ModeSelect
-                  label={'Mode for project ' + x.name}
-                  value={draft.projects[x.id]}
-                  from={'Default: ' + modeNames[draft.mode]}
-                  onChange={(mode) => set({ projects: withMode(draft.projects, x.id, mode) })}
-                />
+                <div className="projectModes">
+                  <div className="segmented" role="group" aria-label={'Development for ' + x.name}>
+                    {(['fast', 'cautious'] as const).map((pace) => (
+                      <button
+                        key={pace}
+                        aria-pressed={(development[x.id] ?? 'fast') === pace}
+                        onClick={() => setDevelopment(withMode(development, x.id, pace === 'fast' ? undefined : pace))}
+                      >
+                        {paces[pace]}
+                      </button>
+                    ))}
+                  </div>
+                  <ModeSelect
+                    label={'Mode for project ' + x.name}
+                    value={draft.projects[x.id]}
+                    from={'Default: ' + modeNames[draft.mode]}
+                    onChange={(mode) => set({ projects: withMode(draft.projects, x.id, mode) })}
+                  />
+                </div>
               </Line>
             ))}
             {threads.length > 0 && <h3>Threads</h3>}
@@ -2886,6 +2918,7 @@ function Autonomy({
             onClick={() => {
               savePrefs({
                 supervision: draft,
+                development,
                 rules: {
                   ...snap.prefs.rules,
                   always: always
@@ -3466,7 +3499,9 @@ function App() {
       </header>
       {!panel && banner}
       {!inboxTab && (
-          <ChiefPage chief={chief} put={put} down={down} standing={standing} request={request} covered={!!panel}
+          <ChiefPage chief={chief} prefs={prefs} put={put}
+            projects={snap?.projects.filter((x) => !snap.prefs.excludedProjects.includes(x.id)) ?? []}
+            down={down} standing={standing} request={request} covered={!!panel}
             intent={intent} handled={() => setIntent(undefined)} spot={spot} look={setSpot} />
       )}
       {!inboxTab && <div className="syncNote" role="status">{notice}</div>}

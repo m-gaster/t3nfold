@@ -50,7 +50,7 @@ test('reconciliation, exclusions, stale recovery, drafts and shadow decisions su
   await o.sync()
   assert.equal(reads, 2)
   assert.equal(o.tasks.get(a.id)?.state, 'decision')
-  o.configure({ selected: b.id, later: { [a.id]: '2030-01-01' } })
+  o.configure({ development: { [b.projectId]: 'cautious' }, selected: b.id, later: { [a.id]: '2030-01-01' } })
   s.set('chat/' + b.id, { draft: 'saved', entries: [] })
   s.db.close()
   s = new Store(path)
@@ -60,6 +60,8 @@ test('reconciliation, exclusions, stale recovery, drafts and shadow decisions su
   assert.equal(o.online, false)
   assert.equal(o.tasks.size, 2)
   assert.equal(s.prefs().selected, b.id)
+  assert.equal(s.prefs().development?.[b.projectId], 'cautious')
+  assert.throws(() => o.configure({ development: { [b.projectId]: 'invalid' as any } }))
   assert.equal(s.chat(b.id).draft, 'saved')
   assert.equal(s.chat(a.id).draft, '')
   down = false
