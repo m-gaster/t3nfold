@@ -2,11 +2,17 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import type { Action, Thread, Message, Pending, Question } from './types.js'
+import type { Action, Thread, Message, Pending, Question, Target } from './types.js'
 import { summarize } from './intelligence.js'
 import type { Source } from './sync.js'
 
-type Project = { id: string; title: string; workspaceRoot: string; archivedAt?: string }
+type Project = {
+  id: string
+  title: string
+  workspaceRoot: string
+  archivedAt?: string
+  defaultModelSelection?: { model: string } | null
+}
 type Request = { id: string; kind: string; userOnly?: boolean }
 type Row = {
   id: string
@@ -184,7 +190,7 @@ export function hydrate(t: Thread, p: Projection): Thread {
   }
 }
 /** The same commands T3's own client sends, at protocol 2. `id` makes a retry safe: T3 runs it once. */
-export function command(t: Pick<Thread, 'id' | 'environmentId' | 'projectId' | 'cwd' | 'repo' | 'branch' | 'launch'>, a: Action, id: string) {
+export function command(t: Target, a: Action, id: string) {
   const base = { commandId: id, threadId: t.id.slice(t.environmentId.length + 1) }
   const dispatch = (payload: object) => ({
     tag: 'orchestration.dispatchCommand',
@@ -217,6 +223,7 @@ export function command(t: Pick<Thread, 'id' | 'environmentId' | 'projectId' | '
         tag: 'orchestration.launchThread',
         payload: {
           commandId: id,
+          threadId: id,
           creationSource: 'web',
           projectId: t.projectId,
           title: a.text.trim().split('\n')[0].slice(0, 80),
@@ -232,6 +239,22 @@ export function command(t: Pick<Thread, 'id' | 'environmentId' | 'projectId' | '
         },
       }
   }
+}
+/** A new chat follows its project's latest thread. A project without one borrows only the model and asks before acting. */
+function start(p: Project, rows: Row[], environmentId: string): Target | undefined {
+  const latest = rows.find((r) => r.projectId === p.id)
+  const modelSelection = p.defaultModelSelection ?? (latest ?? rows[0])?.modelSelection
+  return (
+    modelSelection && {
+      id: '',
+      environmentId,
+      projectId: p.id,
+      repo: p.workspaceRoot,
+      cwd: p.workspaceRoot,
+      branch: '',
+      launch: { modelSelection, runtimeMode: latest?.runtimeMode ?? 'approval-required' },
+    }
+  )
 }
 export class T3 implements Source {
   private origin = ''
@@ -259,7 +282,7 @@ export class T3 implements Source {
         encodeURIComponent(ticket),
     )
   }
-  async act(t: Thread, action: Action, id: string) {
+  async act(t: Target, action: Action, id: string) {
     const request = command(t, action, id)
     const ws = await this.connect()
     try {
@@ -358,9 +381,12 @@ export class T3 implements Source {
       )
       .map((t) => normalize(t, index.get(t.projectId)!, env.environmentId))
       .sort((a, b) => b.updated.localeCompare(a.updated))
+    const recent = shell.threads
+      .filter((t) => !t.deletedAt && t.lineage?.relationshipToParent !== 'subagent')
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     void this.subscribe().catch(() => {}) // A periodic snapshot also recovers a lost stream.
     return {
-      projects: projects.map((p) => ({ id: p.id, name: p.title })),
+      projects: projects.map((p) => ({ id: p.id, name: p.title, start: start(p, recent, env.environmentId) })),
       threads,
       canAct: !!scopes?.includes('orchestration:operate'),
     }

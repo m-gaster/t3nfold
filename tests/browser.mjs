@@ -424,6 +424,30 @@ try {
   await said('Sent to the agent')
   await p.getByRole('button', { name: 'Stop', exact: true }).waitFor()
 
+  await press('New chat')
+  const picker = p.getByRole('combobox', { name: 'Project' })
+  await picker.click()
+  await shot('project-picker')
+  await picker.fill('no such project')
+  await p.getByText('No matching projects').waitFor()
+  await picker.press('Escape')
+  assert.equal(await picker.inputValue(), 'Sample app')
+  await picker.fill('DocU')
+  await p.getByRole('option', { name: 'Documentation' }).waitFor()
+  await picker.press('ArrowDown')
+  await picker.press('Enter')
+  assert.equal(await picker.inputValue(), 'Documentation')
+  await p.getByLabel('First message').fill('Review the setup guide')
+  await shot('new-chat')
+  await press('Start chat')
+  await said('Your chat has started')
+  const launched = t3.calls.at(-1)
+  assert.equal(launched.projectId, 'docs')
+  assert.equal(launched.initialMessage.text, 'Review the setup guide')
+  assert.equal(launched.threadId, launched.commandId)
+  assert.equal(launched.tag, 'orchestration.launchThread')
+  await p.locator('main', { hasText: 'Review the setup guide' }).waitFor()
+
   // A read-only grant hides every action.
   t3.scopes = ['orchestration:read']
   await stop()
@@ -434,7 +458,7 @@ try {
   await press('Running')
   await p.locator('.row', { hasText: 'Update the import guide' }).first().click()
   await p.locator('main a.primary').waitFor()
-  for (const name of ['Reply', 'Redirect', 'Stop', 'Delegate'])
+  for (const name of ['Reply', 'Redirect', 'Stop', 'Delegate', 'New chat'])
     assert.equal(await p.getByRole('button', { name, exact: true }).count(), 0)
   const count = t3.calls.length
   const id = 'fixture/run'

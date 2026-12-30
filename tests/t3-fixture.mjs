@@ -9,7 +9,7 @@ const live = { status: 'pending', responseCapability: { type: 'live' } }
 const thread = (id, title, status, text, extra = {}) => ({
   row: {
     id,
-    projectId: 'p',
+    projectId: extra.projectId ?? 'p',
     title,
     status,
     updatedAt: at(extra.age ?? 5),
@@ -69,7 +69,7 @@ export async function startT3(home) {
     calls.push({ tag, ...c })
     if (fixture.fail === 'reject') return { message: 'This thread cannot take that right now.' }
     if (tag === 'orchestration.launchThread')
-      return void threads.push(thread(c.commandId, c.title, 'running', 'Starting.'))
+      return void threads.push(thread(c.threadId, c.title, 'running', 'Starting.', { projectId: c.projectId }))
     const t = threads.find((t) => t.row.id === c.threadId)
     if (!t) return { message: 'Unknown thread' }
     if (c.type === 'message.dispatch')
@@ -98,7 +98,7 @@ export async function startT3(home) {
       '/api/auth/websocket-ticket': { ticket: 'fixture' },
       '/api/orchestration/shell': {
         snapshotSequence: 1,
-        projects: [{ id: 'p', title: 'Sample app', workspaceRoot: '/sample' }],
+        projects: [{ id: 'p', title: 'Sample app', workspaceRoot: '/sample' }, { id: 'docs', title: 'Documentation', workspaceRoot: '/docs' }],
         threads: threads.map((t) => t.row),
       },
     }[path] ?? (id && { projection: threads.find((t) => t.row.id === id).projection })
