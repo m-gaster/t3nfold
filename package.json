@@ -6,6 +6,7 @@
     "dev": "trap 'kill 0' EXIT; RELAY_MODEL=${RELAY_MODEL:-codex} node --watch --import tsx --experimental-sqlite src/server.ts & vite",
     "start": "npm run build && RELAY_MODEL=${RELAY_MODEL:-codex} node --experimental-sqlite build/src/server.js",
     "test": "tsc && node --experimental-sqlite --test build/tests/*.test.js",
+    "test:memory": "npm run build && node --experimental-sqlite tests/memory-browser.mjs",
     "test:browser": "npm run build && node --experimental-sqlite tests/browser.mjs"
   },
   "keywords": [],

@@ -1,0 +1,32 @@
+/* The list scrolls on its own, so the search field stays put and the dialog keeps its size. */
+dialog:has(.memorySearch){width:min(700px,94vw)}
+.memoryQuery{width:100%;min-height:46px;padding:10px 14px;background:#fff;border:1px solid #32463940;border-radius:15px}
+.memoryStatus{min-height:1.4em;margin:12px 2px 8px;color:var(--sub);font-size:.88rem;line-height:1.4;overflow-wrap:anywhere}
+.memoryNotice{margin:0 0 10px;padding:9px 13px;border-radius:11px;background:#f6eedb;font-size:.9rem;line-height:1.45;overflow-wrap:anywhere}
+.memoryNotice .link{text-decoration:underline;text-underline-offset:4px}
+.memoryResults{list-style:none;margin:0;padding:0 8px 0 2px;height:58dvh;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#d6dbd2 transparent;border-top:1px solid var(--line);transition:opacity .18s}
+.memoryResults[aria-busy=true]{opacity:.55}
+.memoryHit{padding:15px 0 9px}
+.memoryHit+.memoryHit{border-top:1px solid #253d3115}
+.memoryHit h3,.memoryHit h4{margin:4px 0;font-weight:550;line-height:1.35;letter-spacing:-.01em;overflow-wrap:anywhere}
+.memoryHit h3{font-size:1rem}
+.memoryHit h4{font-size:.92rem}
+.memoryByline{display:flex;flex-wrap:wrap;gap:2px 12px;color:#5b695d;font-size:.84rem;line-height:1.4;overflow-wrap:anywhere}
+.memoryByline>*{min-width:0}
+.memoryKind{color:var(--green);font-weight:550}
+.memoryKind::first-letter{text-transform:uppercase}
+.memoryText{color:#4b594e;font-size:.95rem;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.memoryText.clamped{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.memoryActions{display:flex;flex-wrap:wrap;gap:0 20px}
+.memorySearch .link{display:inline-flex;align-items:center;gap:5px;min-height:36px;text-decoration:none}
+.memorySearch .link:hover,.memorySearch .memoryNotice .link{text-decoration:underline}
+.memorySearch .memoryNotice .link{min-height:0}
+.memorySearch .link:focus-visible{outline-offset:-1px}
+.memoryContext{margin:6px 0 10px;padding:4px 16px;border-radius:13px;background:#f4f6ef}
+.memoryContext>p{margin:10px 0;font-size:.9rem}
+.memoryPassage{padding:12px 0}
+.memoryPassage+.memoryPassage{border-top:1px solid #253d3115}
+.memoryPassage.matched{margin-inline:-16px;padding-inline:16px;background:#e8f0e5}
+.memoryMatched{font-weight:550;color:var(--green)}
+@media(max-width:600px){.memoryActions{gap:0 16px}.memorySearch .memoryActions .link{min-height:42px}.memoryContext{padding-inline:12px}.memoryPassage.matched{margin-inline:-12px;padding-inline:12px}}
+@media(max-height:500px){.memoryResults{height:auto;overflow:visible}}

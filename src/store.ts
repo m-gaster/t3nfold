@@ -1,3 +1,4 @@
+import type { MemoryHit } from './memory-types.js'
 import { DatabaseSync } from 'node:sqlite'
 import type { Decision, Chat, Preferences, Task, Snapshot, Thread } from './types.js'
 
@@ -51,6 +52,7 @@ export class Store {
     this.db.exec(`PRAGMA secure_delete=ON;
  CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS decisions(k TEXT PRIMARY KEY, id TEXT, entry TEXT);
+ CREATE TABLE IF NOT EXISTS memory_actions(id TEXT PRIMARY KEY, entry TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS audit(id TEXT,revision TEXT,time TEXT,route TEXT,reason TEXT);`)
   }
   get<T>(key: string, fallback: T): T {
@@ -71,6 +73,9 @@ export class Store {
     this.db
       .prepare('insert or replace into decisions values(?,?,?)')
       .run(key, entry.id, JSON.stringify(entry))
+  }
+  rememberAction(command: string, hit: MemoryHit) {
+    this.db.prepare('insert or ignore into memory_actions values(?,?)').run(command, JSON.stringify(hit))
   }
   history(): Decision[] {
     return this.db
@@ -99,6 +104,7 @@ export class Store {
   }
   forget(id: string) {
     this.db.prepare('delete from kv where k in (?,?)').run('task/' + id, 'source/' + id)
+    this.db.prepare("delete from memory_actions where json_extract(entry, '$.thread')=?").run(id)
     this.db.prepare('delete from decisions where id=?').run(id)
     this.db.prepare('delete from audit where id=?').run(id)
   }

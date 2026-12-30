@@ -40,6 +40,14 @@ Use **⌘1–9** to choose a project, open an inbox or search result, or pick an
 
 Press **I** for Inbox, **J/K** for next or previous, **R** to reply or answer, **C** for Discuss, **D** for details, **L** for Later, **V** for Voice, **T** for the original thread, and **?** for help. In the Inbox, task shortcuts act on the preview and **J/K** move through the current list. Command-K searches.
 
+### Search memory
+
+Press **M** or choose **… → Search memory**. Search by words, project, thread, source link, message or request identifier. Local matches include standing instructions, always-ask rules, saved instructions, decisions, constraints and actions. All your search words must match, in any order. When T3 is connected, its conversation search also supplies relevant messages.
+
+Choose **Show context** to read the surrounding conversation and completed subagent findings from T3. **Open in T3** opens the source thread. Older records sometimes contain only a decision and its time. In that case the dialog labels nearby messages as approximate. A missing history connection leaves only saved messages available. T3 search itself may miss subagent text, so open the parent conversation’s context for findings.
+
+The supervisor can ask for the same search within its project and receives the best matching thread’s context. Prior decisions inform the model without authorizing new work. Private discussions, drafts and excluded threads are outside search. Excluding a thread or removing it from the active cache clears its local action records. The SQLite database retains redacted details of new acknowledged actions, including answers and approvals. Older actions cannot always be reconstructed.
+
 ### Supervision
 
 Open the mode control in the header to choose the default. Under **Projects and threads**, choose a project or a single conversation. A thread setting wins over its project, which wins over the default. Choose the inherited option to remove an override. **Context** also lets you change the current thread directly. These settings persist across restarts.

@@ -1,3 +1,6 @@
+import { MemorySearch } from './memory.js'
+import type { HistorySearch } from './memory-types.js'
+import { actionRecord } from './local-memory.js'
 import { decide, modeFor, requestKey, supervisor } from './supervisor.js'
 import type { Provider } from './model.js'
 import { randomUUID } from 'node:crypto'
@@ -8,7 +11,7 @@ import { createHash } from 'node:crypto'
 import { Store, observes, preferences, rank, type Index } from './store.js'
 import type { Action, Preferences, Target, Thread, Task, Snapshot } from './types.js'
 
-export interface Source {
+export interface Source extends HistorySearch {
   list(): Promise<{ projects: Index['projects']; threads: Thread[]; canAct?: boolean }>
   detail(thread: Thread): Promise<Thread>
   act?(thread: Target, action: Action, id: string): Promise<void>
@@ -199,6 +202,8 @@ export class Observer {
         this.store.record(final ? key : policy, {
           id,
           title: task.title,
+          ref: (task.pending.find((p) => p.kind === 'approval') ?? task.pending[0])?.request
+            ?? task.memory.evidence.at(-1)?.id,
           at: new Date().toISOString(),
           mode,
           action,
@@ -211,7 +216,8 @@ export class Observer {
       const automated = new Set(thread.messages
         .filter((m) => m.role === 'user' && this.store.get('automatic/' + m.id, false))
         .map((m) => m.id))
-      const result = await decide(lead, prefs, task, thread, automated)
+      const memory = new MemorySearch(this.store, this.source, this.tasks, task)
+      const result = await decide(lead, prefs, task, thread, automated, memory)
       if (!current()) continue
       if (!result.action && !result.complete) {
         record('Needs you', result.reason, !!result.suggestion, result.suggestion)
@@ -269,6 +275,8 @@ export class Observer {
       if (automatic && (action.type === 'reply' || action.type === 'delegate'))
         this.store.set('automatic/' + id, true)
       await this.source.act(this.store.get<Thread>('source/' + task.id, null!), action, id)
+      if (observes(this.store.prefs(), task))
+        this.store.rememberAction(id, actionRecord(task, action, id, automatic))
       if (proposal) {
         this.store.record(requestKey(task), {
           ...proposal, suggestion: undefined, action: 'Delegated', at: new Date().toISOString(),

@@ -63,6 +63,15 @@ export async function startT3(home) {
     thread('text', 'Rename the settings page', 'completed', 'Should I call it Preferences or Settings?'),
     thread('run', 'Update the import guide', 'running', 'Rewriting the second section.'),
   ]
+  const history = {
+    ...threads[2].projection,
+    messages: [
+      { id: 'early', role: 'user', createdBy: 'user', text: 'Use the monthly report as the default.', createdAt: at(60) },
+      ...threads[2].projection.messages,
+    ],
+    turnItems: [{type: 'subagent', status: 'completed', childThreadId: 'review', title: 'Review the report',
+      result: 'The monthly report covers the last 30 days.', completedAt: at(25)}],
+  }
   const calls = []
   const fixture = { calls, scopes: ['orchestration:read', 'orchestration:operate'], fail: '' }
   const apply = ({ tag, payload: c }) => {
@@ -104,7 +113,7 @@ export async function startT3(home) {
   }
   const server = createServer((req, res) => {
     const path = new URL(req.url, 'http://x').pathname
-    const id = path.match(/threads\/([^/]+)\/bounded/)?.[1]
+    const id = path.match(/threads\/([^/]+)(?:\/bounded)?$/)?.[1]
     const body = {
       '/.well-known/t3/environment': { orchestrationProtocolVersion: 2, environmentId: 'fixture' },
       '/api/auth/session': { scopes: fixture.scopes },
@@ -114,7 +123,7 @@ export async function startT3(home) {
         projects: [{ id: 'p', title: 'Sample app', workspaceRoot: '/sample' }, { id: 'docs', title: 'Documentation', workspaceRoot: '/docs' }],
         threads: threads.map((t) => t.row),
       },
-    }[path] ?? (id && { projection: threads.find((t) => t.row.id === id).projection })
+    }[path] ?? (path.endsWith('/threads/ask') ? {projection: history} : id && { projection: threads.find((t) => t.row.id === id).projection })
     res.writeHead(body ? 200 : 404, { 'content-type': 'application/json' })
     res.end(JSON.stringify(body ?? null))
   })
@@ -142,6 +151,11 @@ export async function startT3(home) {
       const data = frame.subarray(start + 4, start + 4 + size).map((b, i) => b ^ mask[i % 4])
       const request = JSON.parse(Buffer.from(data).toString())
       if (request._tag !== 'Request' || request.tag === 'orchestration.subscribeShell') return
+      if (request.tag === 'orchestration.searchThreads') {
+        const matches = history.messages.filter((m) => m.text.toLowerCase().includes(request.payload.query.toLowerCase()))
+          .map((m) => ({threadId:'ask', projectId:'p', messageId:m.id, messageCreatedAt:m.createdAt, source:m.role, snippet:m.text}))
+        return send({_tag:'Exit', requestId:request.id, exit:{_tag:'Success', value:{matches}}})
+      }
       const error = apply(request)
       if (fixture.fail === 'drop') return socket.destroy()
       send({

@@ -40,6 +40,8 @@ export type Thread = {
   revision: string
   status: 'running' | 'idle' | 'error' | 'stopped' | 'unknown'
   runId?: string
+  parentId?: string
+  rootId?: string
   planReady?: boolean
   launch?: { modelSelection: { model: string }; runtimeMode: string }
   settled: boolean
@@ -93,7 +95,7 @@ export type Supervision = {
   sessions: Record<string, Mode>
   instructions: string
 }
-export type Decision = { at: string; id: string; title: string; mode: Mode; action: string; reason: string; suggestion?: string }
+export type Decision = { ref?: string; at: string; id: string; title: string; mode: Mode; action: string; reason: string; suggestion?: string }
 export type Preferences = {
   supervision: Supervision
   reviewed?: Record<string, string>

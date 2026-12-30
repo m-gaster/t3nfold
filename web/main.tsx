@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Action, Chat, Decision, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
+import { MemorySearch } from './MemorySearch.js'
 import { converse, type Turn } from './voice.js'
 
 const stateNames: Record<State, string> = {
@@ -1762,6 +1763,7 @@ const shortcuts = [
   ['Open in T3', 'T'],
   ['Focus on current task', 'F'],
   ['Search', '⌘ / Ctrl K'],
+  ['Search memory', 'M'],
   ['Next or previous open task', 'J / K'],
   ['Discuss', 'C'],
   ['Task details', 'D'],
@@ -2043,7 +2045,7 @@ type Panel =
   | { kind: 'inbox'; tab: Tab }
   // Keep the Inbox mounted on its current tab while another dialog is open.
   | { kind: TaskPanel; task: Task; over?: Tab }
-  | { kind: 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new'; task?: Task; over?: Tab }
+  | { kind: 'memory' | 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new'; task?: Task; over?: Tab }
 
 function Briefing({ task }: { task: Task }) {
   const [expanded, setExpanded] = useState(false)
@@ -2169,6 +2171,7 @@ function App() {
     if (panel && k === 'f') return setPanel(undefined)
     if (panel && panel.kind !== 'inbox') return
     const run: Record<string, (() => void) | undefined> = {
+      m: () => setPanel({ kind: 'memory', over: inboxTab }),
       '?': () => setPanel({ kind: 'keys', over: inboxTab }),
       n: snap.canAct ? () => setPanel({ kind: 'new', task: now, over: inboxTab }) : undefined,
       v: () => setPanel({ kind: 'voice', task: now, over: inboxTab }),
@@ -2494,10 +2497,16 @@ function App() {
           onClose={close}
         />
       )}
+      {snap && panel?.kind === 'memory' && (
+        <Dialog title="Search memory" onClose={close}>
+          <MemorySearch />
+        </Dialog>
+      )}
       {snap && panel?.kind === 'settings' && (
         <Dialog title="Workspace" onClose={close}>
           <div className="rows">
             {row('Projects, threads and priority', { kind: 'scope' })}
+            {row('Search memory', { kind: 'memory' })}
             {row('Autonomy', { kind: 'autonomy' })}
             {row('Running tasks', { kind: 'inbox', tab: 'Running' })}
             {row('Keyboard shortcuts', { kind: 'keys' })}

@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { readFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { MemorySearch } from './memory.js'
 import { Store } from './store.js'
 import { check, Observer } from './sync.js'
 import { answer } from './intelligence.js'
@@ -15,6 +16,7 @@ mkdirSync(home, { recursive: true, mode: 0o700 })
 const store = new Store(join(home, 'relay.sqlite'))
 const source = new T3(home)
 const observer = new Observer(store, source)
+const memory = new MemorySearch(store, source, observer.tasks)
 const port = Number(process.env.RELAY_PORT || 4189)
 const host = '127.0.0.1:' + port
 const session = randomUUID()
@@ -61,6 +63,14 @@ createServer(async (req, res) => {
         res.setHeader('X-Relay-Version', observer.version)
         return end(200, observer.snapshot())
       }
+      if (path === '/api/memory')
+        return end(200, await memory.search(url.searchParams.get('q') ?? ''))
+      if (path === '/api/memory/context')
+        return end(200, await memory.context({
+          thread: url.searchParams.get('thread') ?? '',
+          ref: url.searchParams.get('ref') ?? undefined,
+          at: url.searchParams.get('at') ?? undefined,
+        }))
       const id = url.searchParams.get('id')
       if (path === '/api/chat' && id && observer.tasks.has(id)) {
         await observer.expand(id).catch(() => {})
