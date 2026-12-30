@@ -94,6 +94,13 @@ type Projection = {
     resolvedAt?: string
     responseCapability?: { type: string }
   })[]
+  runs?: {
+    id: string
+    status: string
+    restartContinuationOfRunId?: string
+    manualContinuationOfRunId?: string
+    usageLimitContinuationOfRunId?: string
+  }[]
   turnItems: {
     type?: string
     phase?: string
@@ -241,10 +248,19 @@ export function redact(text: string) {
 export function hydrate(t: Thread, p: Projection): Thread {
   // T3 labels progress notes. No label means the provider did not say, which T3 also reads as an answer.
   const interim = new Set(p.turnItems?.flatMap((i) => (i.type === 'assistant_message' && i.phase === 'commentary' ? [i.messageId] : [])))
+  // A turn that T3 cut off and carried on in another one has not ended for the reader.
+  const continued = new Set(p.runs?.flatMap((r) => [r.restartContinuationOfRunId, r.manualContinuationOfRunId, r.usageLimitContinuationOfRunId]))
+  const ended = new Map(p.runs?.map((r) => [
+    r.id, ['completed', 'interrupted', 'failed', 'cancelled'].includes(r.status) && !continued.has(r.id),
+  ]))
   const messages: Message[] = p.messages
     .filter((m) => m.text && m.createdBy !== 'system' && !(m.role === 'user' && m.createdBy === 'agent'))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map((m) => ({ id: m.id, role: m.role, at: m.createdAt, text: redact(m.text), ...(m.runId && { run: m.runId }), ...(interim.has(m.id) && { interim: true }) }))
+    .map((m) => ({
+      id: m.id, role: m.role, at: m.createdAt, text: redact(m.text), ...(m.runId && { run: m.runId }),
+      ...(interim.has(m.id) && { interim: true }),
+      ...(m.role === 'assistant' && m.runId && ended.has(m.runId) && { ended: ended.get(m.runId) }),
+    }))
   const requests = p.runtimeRequests
     .filter((r) => !r.resolvedAt && r.status === 'pending')
     .flatMap((r) => pending(r, p))

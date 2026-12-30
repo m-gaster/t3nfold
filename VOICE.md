@@ -42,7 +42,7 @@ A voice in the room, a replayed reply or a recognition error can all look like t
 | `stop` a worker | ends that one run and holds nothing | unchanged | after speech: a cancelled or paused issue, or a safety stop | new work or a follow-up |
 
 - Up to three words said over the reading reach Astra only as a question, such as "What's the evidence?". Otherwise the reading pauses and the owner hears what was recognized, that no work was cancelled, and how to go on. "Go on" and "stop reading" are handled by the service. A stop of any length that names no work, such as "please just stop all the work now", gets the same question, also in silence. "Stop the reading right now" only stops the reading.
-- `cancel` needs an owner message that names the issue by at least one word of its title. A spoken one must be a plain order in which every word fits, such as "Please cancel the import guide work now." Negations, conditions, questions, second instructions and unknown words are refused, and so are words that fit two open objectives. "Stop", "drop" and similar verbs need a word like "work" or "worker" as well, because "drop the export column" can be the task itself. After a refusal nothing changes, the worker keeps running and Astra asks. A cancellation withdraws unsent work and refuses assign, follow, redirect and close until a typed message sent afterwards asks for the work. This lives in SQLite, so it survives restarts. Beads is unchanged.
+- `cancel` needs an owner message that names the issue by at least one word of its title. A spoken one must be a plain order in which every word fits, such as "Please cancel the import guide work now." A leading "no", negations, conditions, questions, second instructions and unknown words are refused, and so are words that fit two open objectives. The name must be more than what the task does: "Cancel the update" does not name "Update the import guide". "Stop", "drop" and similar verbs need a word like "work" or "worker" as well, because "drop the export column" can be the task itself. After a refusal nothing changes, the worker keeps running and Astra asks. A cancellation withdraws unsent work and refuses assign, follow, redirect and close until a typed message sent afterwards asks for the work. This lives in SQLite, so it survives restarts. Beads is unchanged.
 - Once the owner has spoken since the work was taken on, `stop` is refused unless the issue was cancelled or paused. Astra can still stop a worker for a problem it found itself, with a reason and evidence that do not quote speech. That is recorded as a safety stop, not as the owner's request.
 - Astra then stops the listed workers. `stop` returns the status T3 shows, so Astra can say either that work stopped or that a stop was requested and is not confirmed.
 
@@ -64,12 +64,12 @@ A voice in the room, a replayed reply or a recognition error can all look like t
 
 ### What is read aloud
 
-T3 records which turn each message belongs to and whether Astra sent it as a progress note or an answer. The service uses that instead of guessing from the order. Everything stays on screen.
+T3 records which turn each message belongs to and whether Astra sent it as a progress note or an answer. The service uses that instead of guessing from the order. Everything stays on screen. A turn is over only when T3 records it as completed, failed, stopped or cancelled, and not carried on in another turn. A message waiting behind it does not end it.
 
 | Message | Read aloud |
 | --- | --- |
 | Answer, or a message T3 did not label | yes, once finished |
-| Progress note | no. If a turn ends with nothing else, its last note is read and introduced as such |
+| Progress note | no. If T3 records that a turn ended with nothing else, its last note is read and introduced as such |
 | Exactly "Routine: update recorded.", in a turn T3 shows holds only machine updates | no |
 | Any other reply to a machine update, such as a verified result, blocker or refusal, also after that line | yes |
 | Urgent question or a request waiting in T3 | yes |
@@ -98,11 +98,12 @@ These would let speech do more, so they are not built.
 ## Known limits
 
 - **Title overlap.** Astra writes the title, and one shared word of four or more letters is enough. "Fix the export" therefore also covers an issue called "Delete the export". Words of three letters or fewer, such as CSV or API, do not count, so some valid titles are refused. The check stops accidents. Whether the message really covers the work is Astra's judgment, visible in the record.
-- **Refused cancellations.** The rule for spoken cancellation prefers asking, so natural orders such as "Can you cancel the import guide?" are refused too. A task whose title means ending something in other words, such as "Disable reminders", can still be cancelled by "Cancel the reminders". A typed cancellation only has to name the work, and its meaning is Astra's judgment.
+- **Refused cancellations.** The rule for spoken cancellation prefers asking, so natural orders such as "Can you cancel the import guide?" are refused too. A task whose title means ending something in other words, such as "Disable reminders", can still be cancelled by "Cancel the reminders". Names are compared with a list of common task verbs, so a rarer one alone, such as "Cancel the migrate work", still counts. A typed cancellation only has to name the work, and its meaning is Astra's judgment.
 - **Spoken words.** The scope check compares words, not meaning. It misses a paraphrase ("erase client records" for "delete the customer archive") and short words, and it refuses an innocent word that happened to be spoken first. It looks at the last 50 spoken messages.
 - For work that does not exist yet, any later typed message ends the restriction on standing instructions.
 - A safety stop rests on what Astra states. The service cannot tell whether the problem is real.
 - Whether an update is routine is Astra's judgment. If it sends the exact line and leaves out a blocker, that reply tells the owner nothing.
+- If T3 is restarted during a turn, the last note may be read just before T3 records that it carried the turn on.
 - Something said only in a progress note is not read aloud if the same turn later gives an answer.
 - Without echo cancellation, a real "stop" that matches the sentence being read is ignored, and speech mixed with an echo may be misheard. Use headphones there.
 - If the service, the recognizer or the microphone fails, the page turns the microphone off, plays three falling tones and shows why. The tones need the page to stay open and do not say what failed. A recognizer that hangs without stopping is not noticed.

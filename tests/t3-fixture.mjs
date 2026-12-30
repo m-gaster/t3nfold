@@ -22,6 +22,7 @@ const thread = (id, title, status, text, extra = {}) => ({
     pendingRuntimeRequest: extra.request && { id: extra.request.id, kind: extra.request.kind },
   },
   projection: {
+    runs: [{ id: 'run-' + id, status }],
     messages: [
       { id: id + '1', role: 'user', createdBy: 'user', text: title, createdAt: at(30) },
       { id: id + '2', role: 'assistant', createdBy: 'agent', text, createdAt: at(5) },
@@ -84,13 +85,20 @@ export async function startT3(home, projects = [
     t.row.status = 'completed'
     t.row.updatedAt = at(0)
   }
+  fixture.running = (id) => threads.find((t) => t.row.id === id).row.status === 'running'
+  /** `listed` is what the thread list shows, if that differs from the turn itself. */
+  fixture.runStatus = (id, status, listed = status) => {
+    const { row, projection } = threads.find((t) => t.row.id === id)
+    projection.runs.at(-1).status = status
+    row.status = listed
+    row.itemCount++
+  }
   fixture.assistantReply = (id, text, phase = 'final_answer') => {
     const t = threads.find((t) => t.row.id === id)
     const messageId = id + '/answer/' + t.row.itemCount
     t.projection.messages.push({ id: messageId, role: 'assistant', createdBy: 'agent', text, createdAt: at(0), runId: t.row.latestRunId })
     t.projection.turnItems.push({ type: 'assistant_message', messageId, phase })
-    t.row.status = phase === 'commentary' ? 'running' : 'completed'
-    t.row.itemCount++
+    fixture.runStatus(id, phase === 'commentary' ? 'running' : 'completed')
     t.row.updatedAt = at(0)
   }
   // Sample app has the latest update, but Documentation has the latest user message.
@@ -132,7 +140,10 @@ export async function startT3(home, projects = [
     }
     if (c.type === 'message.dispatch') {
       t.row.settledOverride = undefined
-      if (t.row.status !== 'running') t.row.latestRunId = 'run-' + c.messageId
+      if (t.row.status !== 'running') {
+        t.row.latestRunId = 'run-' + c.messageId
+        t.projection.runs.push({ id: t.row.latestRunId })
+      }
       t.projection.messages.push({
         id: c.messageId,
         role: 'user',
@@ -147,7 +158,7 @@ export async function startT3(home, projects = [
       t.row.pendingRuntimeRequest = undefined
       t.projection.runtimeRequests = []
     }
-    t.row.status = c.type === 'thread.stop' ? 'interrupted' : 'running'
+    t.row.status = t.projection.runs.at(-1).status = c.type === 'thread.stop' ? 'interrupted' : 'running'
     t.row.updatedAt = at(0)
     t.row.itemCount++
   }

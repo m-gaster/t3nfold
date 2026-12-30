@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Conversation, echoes, sentences, utterance } from '../src/chief-voice.js'
 import type { Chief } from '../src/chief.js'
-import { Rejected } from '../src/t3.js'
-import type { ChiefVoiceEvent, Message } from '../src/types.js'
+import { hydrate, Rejected } from '../src/t3.js'
+import type { ChiefVoiceEvent, Message, Thread } from '../src/types.js'
 
 const settle = () => new Promise((done) => setTimeout(done, 15))
 /** A conversation with a stand-in Chief. `play` finishes the sentence being read. */
@@ -308,7 +308,50 @@ test('a turn that ends without an answer gives its last note, said to be one', a
   await f.note('a', 'The tracker refuses me.')
   assert.deepEqual(await f.read(), [])
   f.chief.status = 'stopped'
+  assert.deepEqual(await f.read(), []) // the thread's status alone does not say which turn ended
+  f.messages.at(-1)!.ended = true
   assert.deepEqual(await f.read(), ['Astra ended without a final answer.', 'The last note was: The tracker refuses me.'])
+})
+
+test('a last note is read only once T3 says that its turn ended', async () => {
+  // T3's own record: one turn is still running a tool while another message waits behind it.
+  const show = (f: Awaited<ReturnType<typeof turns>>, status: string, extra: object[] = []) => {
+    const base = { createdBy: 'user', createdAt: 'now' }
+    const { messages } = hydrate({} as Thread, {
+      runtimeRequests: [],
+      runs: [{ id: 'a', status }, { id: 'b', status: 'queued' }, ...extra],
+      turnItems: [{ type: 'assistant_message', messageId: 'note', phase: 'commentary' }],
+      messages: [
+        { ...base, id: 'ask', role: 'user', text: 'Check the import.', runId: 'a' },
+        { ...base, id: 'note', role: 'assistant', text: 'I am running the tests.', runId: 'a' },
+        { ...base, id: 'wake', role: 'user', text: 'Automated update', runId: 'b' },
+      ],
+    } as unknown as Parameters<typeof hydrate>[1])
+    f.messages.splice(0, Infinity, ...messages.map((m) => (m.id === 'wake' ? { ...m, role: 'system' as const } : m)))
+  }
+  for (const listed of ['running', 'idle', 'stopped', 'unknown']) {
+    const f = await turns()
+    f.chief.status = listed // the thread list can lag, or describe the waiting message
+    for (const status of ['running', 'waiting', 'starting']) {
+      show(f, status)
+      assert.deepEqual(await f.read(), [], `${listed}, ${status}`)
+    }
+    show(f, 'interrupted', [{ id: 'c', status: 'running', restartContinuationOfRunId: 'a' }])
+    assert.deepEqual(await f.read(), [], 'continued in another turn')
+    show(f, 'failed')
+    assert.deepEqual(await f.read(), ['Astra ended without a final answer.', 'The last note was: I am running the tests.'])
+  }
+})
+
+test('an answer still being written is not read because an update waits behind it', async () => {
+  const f = await turns()
+  f.chief.status = 'running'
+  await f.add('user', 'a', 'Why did the export fail?')
+  await f.add('assistant', 'a', 'It failed on')
+  await f.add('system', 'b', 'Worker activity received')
+  assert.deepEqual(await f.read(), [])
+  Object.assign(f.messages[1], { text: 'It failed on dates.', ended: true })
+  assert.deepEqual(await f.read(), ['It failed on dates.'])
 })
 
 test('after a machine update only the exact routine line stays silent', async () => {
@@ -350,8 +393,34 @@ test('a reply waits until it is finished, and the next update does not hold it b
   await f.add('user', 'a', 'Why did the export fail?')
   await f.add('assistant', 'a', 'It failed on dates.')
   assert.deepEqual(await f.read(), []) // still being written
+  f.messages[1].ended = true
   await f.add('system', 'b', 'Worker activity received')
   assert.deepEqual(await f.read(), ['It failed on dates.'])
+})
+
+test('an update queued before the first answer does not end that turn, snapshot by snapshot', async () => {
+  const f = await turns()
+  f.chief.status = 'running'
+  const said = async (...expected: string[]) => assert.deepEqual(await f.read(), expected)
+  const end = (run: string) => f.messages.filter((m) => m.run === run && m.role === 'assistant').forEach((m) => (m.ended = true))
+  await f.add('system', '96', 'Worker activity received')
+  await f.add('assistant', '96', 'Checking the build.', { interim: true, ended: false })
+  await said()
+  await f.add('system', '97', 'Worker activity received')
+  await said()
+  await f.add('assistant', '96', 'The tests are running.', { interim: true, ended: false })
+  await said()
+  await f.add('assistant', '96', 'The build', { ended: false })
+  await said()
+  f.messages.at(-1)!.text = 'The build failed.'
+  end('96')
+  await said('The build failed.')
+  await f.add('assistant', '97', 'Reading the update.', { interim: true, ended: false })
+  await said('The build failed.')
+  await f.add('assistant', '97', 'Routine: update recorded.', { ended: false })
+  end('97')
+  f.chief.status = 'idle'
+  await said('The build failed.')
 })
 
 test('a spoken briefing request uses the briefing capture, not a message', async () => {

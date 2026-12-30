@@ -204,14 +204,15 @@ export class Conversation {
       const later = messages.slice(i + 1)
       const turn = m.run ? turns.get(m.run)! : []
       if (m.interim) {
-        // Progress notes stay on screen, unless the turn ended with nothing else.
-        const ended = /^(?:idle|stopped|error)$/.test(status) || later.some((x) => x.role !== 'user' && x.run !== m.run)
+        // Progress notes stay on screen, unless T3 says that the turn ended with nothing else.
         const last = turn.findLast((x) => x.role === 'assistant') === m && turn.every((x) => x.role !== 'assistant' || x.interim)
-        return ended && last ? [{ id: m.id, text: 'Astra ended without a final answer. The last note was: ' + m.text }] : []
+        return m.ended && last ? [{ id: m.id, text: 'Astra ended without a final answer. The last note was: ' + m.text }] : []
       }
       if (m.text.trim() === routine && turn.some((x) => x.role === 'system') && !turn.some((x) => x.role === 'user')) return []
-      // An owner message can join a reply still being written. A worker update waits for the turn to end.
-      return status !== 'running' || later.some((x) => x.role !== 'user') ? [{ id: m.id, text: m.text }] : []
+      // Input can join a reply still being written, or wait behind it, so only more from Astra or T3's record shows it is finished.
+      // A turn that waits for a permission ("unknown") is not writing.
+      const done = status === 'unknown' || (m.ended ?? status !== 'running') || later.some((x) => x.role === 'assistant')
+      return done ? [{ id: m.id, text: m.text }] : []
     })
     return [
       ...replies,
