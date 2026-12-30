@@ -30,7 +30,7 @@ const thread = (id, title, status, text, extra = {}) => ({
     turnItems: extra.item ? [{ requestId: extra.request.id, ...extra.item }] : [],
   },
 })
-export async function startT3(home) {
+export async function startT3(home, root = '/sample') {
   const threads = [
     thread('approve', 'Ship the CSV export', 'waiting', 'The export is ready and tests passed.', {
       age: 40,
@@ -89,8 +89,14 @@ export async function startT3(home) {
   const apply = ({ tag, payload: c }) => {
     calls.push({ tag, ...c })
     if (fixture.fail === 'reject') return { message: 'This thread cannot take that right now.' }
-    if (tag === 'orchestration.launchThread')
-      return void threads.push(thread(c.threadId, c.title, 'running', 'Starting.', { projectId: c.projectId }))
+    if (tag === 'orchestration.launchThread') {
+      const started = thread(c.threadId, c.title, 'running', 'Starting.', { projectId: c.projectId })
+      if (c.modelSelection)
+        Object.assign(started.row, { modelSelection: c.modelSelection, providerInstanceId: c.modelSelection.instanceId })
+      if (c.initialMessage)
+        Object.assign(started.projection.messages[0], { id: c.initialMessage.messageId, text: c.initialMessage.text })
+      return void threads.push(started)
+    }
     const t = threads.find((t) => t.row.id === c.threadId)
     if (!t) return { message: 'Unknown thread' }
     if (c.type === 'thread.settle') {
@@ -132,7 +138,7 @@ export async function startT3(home) {
       '/api/auth/websocket-ticket': { ticket: 'fixture' },
       '/api/orchestration/shell': {
         snapshotSequence: 1,
-        projects: [{ id: 'p', title: 'Sample app', workspaceRoot: '/sample' }, { id: 'docs', title: 'Documentation', workspaceRoot: '/docs' }],
+        projects: [{ id: 'p', title: 'Sample app', workspaceRoot: root }, { id: 'docs', title: 'Documentation', workspaceRoot: '/docs' }],
         threads: threads.map((t) => t.row),
       },
     }[path] ?? (path.endsWith('/threads/ask') ? {projection: history} : id && { projection: threads.find((t) => t.row.id === id).projection })

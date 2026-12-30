@@ -968,8 +968,24 @@ type Chief = {
   error?: string
   pending?: string[] // requests from Astra that wait for your answer in T3
   summary: string
+  asks?: ChiefAsk[]
+  information?: ChiefAsk[]
+  instructions?: { project: string; issue?: string; ref: string; text: string }[]
+  decisions?: { id: number; at: string; issue?: string; text: string }[]
 }
-const chiefApi = (body?: { text: string; command: string } | { summary: string }) =>
+type ChiefAsk = {
+  id: string
+  issue?: string
+  text: string
+  reason: string
+  evidence: string[]
+  by?: string
+  cost?: string
+  rule?: string
+  urgent?: boolean
+}
+type ChiefPost = { text: string; command: string; ask?: string; approve?: boolean }
+const chiefApi = (body?: ChiefPost | { summary: string }) =>
   serial('chief', () => api<Chief>('/api/chief', body))
 const chiefStates: Record<string, string> = {
   running: 'Working',
@@ -1073,6 +1089,145 @@ function ChiefSummary({ summary, put }: { summary: string; put: (c: Chief) => vo
   )
 }
 
+// An unconfirmed message keeps its command, so sending it again cannot run it twice.
+async function tellChief(text: string, answer: { ask?: string; approve?: boolean } = {}) {
+  const key = 'chief/' + JSON.stringify([text, answer])
+  const command = attempts.get(key) ?? crypto.randomUUID()
+  attempts.set(key, command)
+  try {
+    const next = await chiefApi({ text, command, ...answer })
+    attempts.delete(key)
+    return next
+  } catch (e) {
+    if ((e as Error).cause === 409) attempts.delete(key)
+    throw e
+  }
+}
+
+function ChiefQuestion({ ask, put }: { ask: ChiefAsk; put: (c: Chief) => void }) {
+  const key = 'chief/ask/' + ask.id
+  const [text, setText] = useState(drafts.get(key) ?? '')
+  const { busy, run, alert } = useRequest()
+  const send = (answer: string, approve?: boolean) =>
+    run(async () => {
+      const next = await tellChief(answer, { ask: ask.id, ...(approve && { approve }) })
+      drafts.delete(key)
+      put(next)
+    })
+  return (
+    <article className="chief-ask">
+      <strong>{ask.urgent ? 'Needs your decision by ' + stamp(ask.by!) : 'For your decision'}</strong>
+      <p>{ask.text}</p>
+      {ask.cost && <p>Cost of waiting: {ask.cost}</p>}
+      <details>
+        <summary>Why Astra is asking</summary>
+        <p>{[ask.reason, ...ask.evidence].join('\n')}</p>
+      </details>
+      <form
+        className="act"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (text.trim()) send(text)
+        }}
+      >
+        <textarea
+          rows={2}
+          aria-label={'Answer: ' + ask.text}
+          value={text}
+          readOnly={busy}
+          onChange={(e) => {
+            setText(e.target.value)
+            drafts.set(key, e.target.value)
+          }}
+        />
+        {alert}
+        <div>
+          <button className="primary" disabled={busy || !text.trim()}>
+            Send answer
+          </button>
+          {ask.rule && (
+            <button
+              type="button"
+              className="outline"
+              disabled={busy}
+              title={`Lifts your rule “${ask.rule}” for ${ask.issue} only`}
+              onClick={() => send(('Approved. ' + text).trim(), true)}
+            >
+              Approve “{ask.rule}” for {ask.issue}
+            </button>
+          )}
+        </div>
+      </form>
+    </article>
+  )
+}
+
+function ChiefBriefing({ chief, put }: { chief: Chief; put: (c: Chief) => void }) {
+  const [shown, setShown] = useState(false)
+  const asks = (chief.asks ?? []).filter((a) => !a.urgent)
+  const { information = [], instructions = [], decisions = [] } = chief
+  if (!asks.length && !information.length && !instructions.length && !decisions.length) return null
+  const waiting = [
+    asks.length && asks.length + (asks.length === 1 ? ' question' : ' questions'),
+    information.length && information.length + ' to read',
+  ].filter(Boolean)
+  return (
+    <section className="chiefSummary">
+      <button className="link" aria-expanded={shown} onClick={() => setShown(!shown)}>
+        Briefing and decisions{waiting.length ? ' · ' + waiting.join(', ') : ''} <Icon name="right" size={15} />
+      </button>
+      {shown && (
+        <div className="chiefBriefing">
+          {!asks.length && <p>No questions are waiting for you.</p>}
+          {asks.map((a) => (
+            <ChiefQuestion key={a.id} ask={a} put={put} />
+          ))}
+          {!!information.length && <h3>Found outside the current work</h3>}
+          {information.map((a) => (
+            <article key={a.id}>
+              <p>{a.text}</p>
+              <p>{[a.reason, ...a.evidence].join('\n')}</p>
+            </article>
+          ))}
+          {!!instructions.length && <h3>Your standing instructions</h3>}
+          {instructions.map((x) => (
+            <p key={x.ref + x.text + x.issue}>
+              {x.issue ?? 'Whole project'}: “{x.text}”
+            </p>
+          ))}
+          {!!decisions.length && (
+            <details>
+              <summary>Recent decisions</summary>
+              {decisions.map((d) => (
+                <article key={d.id}>
+                  <strong>{d.issue ?? 'Project'}</strong> <time dateTime={d.at}>{stamp(d.at)}</time>
+                  <p>{d.text}</p>
+                </article>
+              ))}
+            </details>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/** The question Astra cannot leave for the next briefing, if there is one. */
+function useInterrupt() {
+  const [ask, setAsk] = useState<ChiefAsk>()
+  useEffect(() => {
+    const poll = () =>
+      chiefApi().then(
+        (c) => setAsk(c.asks?.find((a) => a.urgent)),
+        () => {},
+      )
+    poll()
+    const timer = window.setInterval(poll, 5000)
+    return () => clearInterval(timer)
+  }, [])
+  return ask
+}
+
 function ChiefChat({ onClose }: { onClose: () => void }) {
   const [chief, put] = useState<Chief>()
   const [down, setDown] = useState('')
@@ -1081,6 +1236,7 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
   const log = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
   const asks = chief?.pending ?? []
+  const urgent = (chief?.asks ?? []).filter((a) => a.urgent)
   useEffect(() => {
     let timer = 0,
       stopped = false
@@ -1102,22 +1258,13 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
   // Follow new messages unless you have scrolled up to read.
   useLayoutEffect(() => {
     if (atEnd.current) log.current!.scrollTop = log.current!.scrollHeight
-  }, [chief?.messages.length, chief?.messages.at(-1)?.text, asks.length])
+  }, [chief?.messages.length, chief?.messages.at(-1)?.text, asks.length, urgent.length])
   const working = !down && !asks.length && chief?.online && chief.status === 'running'
   const send = () =>
     run(async () => {
-      const key = 'chief/' + text
-      const command = attempts.get(key) ?? crypto.randomUUID()
-      attempts.set(key, command)
-      try {
-        const next = await chiefApi({ text, command })
-        atEnd.current = true
-        put(next)
-      } catch (e) {
-        if ((e as Error).cause === 409) attempts.delete(key)
-        throw e
-      }
-      attempts.delete(key)
+      const next = await tellChief(text)
+      atEnd.current = true
+      put(next)
       drafts.delete('chief')
       setText('')
     })
@@ -1145,6 +1292,7 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
         )}
       </div>
       {chief && <ChiefSummary summary={chief.summary} put={put} />}
+      {chief && <ChiefBriefing chief={chief} put={put} />}
       <div
         className="messages"
         ref={log}
@@ -1156,7 +1304,7 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
           atEnd.current = scrollHeight - scrollTop - clientHeight < 40
         }}
       >
-        {chief && !chief.messages.length && !asks.length && (
+        {chief && !chief.messages.length && !asks.length && !urgent.length && (
           <div className="chiefEmpty">
             {chief.status === 'connecting' ? (
               <p>Your conversation appears here as soon as T3 lists it.</p>
@@ -1169,6 +1317,9 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
           </div>
         )}
         {chief?.messages.map((m) => <ChiefEntry key={m.id} entry={m} />)}
+        {urgent.map((a) => (
+          <ChiefQuestion key={a.id} ask={a} put={put} />
+        ))}
         {asks.map((ask, i) => (
           <article key={i} className="chief-ask">
             <strong>Astra is waiting for you</strong>
@@ -2358,6 +2509,7 @@ function Briefing({ task }: { task: Task }) {
 
 function App() {
   const { snap, notice, savePrefs, act, launch } = useSnapshot()
+  const interrupt = useInterrupt()
   const [panel, setPanel] = useState<Panel>()
   const [paused, setPaused] = useState<Task>()
   // `open` marks a pick from the queue. It gives way to the next one once T3 resolves it.
@@ -2596,6 +2748,16 @@ function App() {
         </div>
         {workspace()}
       </header>
+      {interrupt && (
+        <div className="interrupt" role="alert">
+          <p>
+            <strong>Astra needs you by {stamp(interrupt.by!)}.</strong> {interrupt.text}
+          </p>
+          <button className="primary" onClick={() => setPanel({ kind: 'chief' })}>
+            Answer
+          </button>
+        </div>
+      )}
       <main aria-label="Focus mode">
         {!snap ? (
           <Message head={notice ? 't3nfold is unavailable.' : 'Catching up…'} />
@@ -2749,7 +2911,7 @@ function App() {
               </TaskControls>
             )
           }}
-          notice={notice}
+          notice={interrupt ? 'Astra needs you by ' + stamp(interrupt.by!) + ': ' + interrupt.text : notice}
           onClose={() => setPanel(undefined)}
         />
       )}
