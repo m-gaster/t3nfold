@@ -20,10 +20,10 @@ const host = '127.0.0.1:' + port
 const session = randomUUID()
 const cookie = 'relay_' + port + '=' + session
 const assets = new Map([
-  ['/', ['web/index.html', 'text/html']],
-  ['/app.js', ['build/app.js', 'text/javascript']],
-  ['/style.css', ['web/style.css', 'text/css']],
-  ['/lake.png', ['web/lake.png', 'image/png']],
+  ['/', ['build/page/index.html', 'text/html']],
+  ['/app.js', ['build/page/app.js', 'text/javascript']],
+  ['/index.css', ['build/page/index.css', 'text/css']],
+  ['/lake.png', ['build/page/lake.png', 'image/png']],
 ])
 createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')

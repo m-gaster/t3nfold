@@ -2,7 +2,8 @@
   "name": "t3nfold",
   "version": "1.0.0",
   "scripts": {
-    "build": "tsc && esbuild web/main.tsx --bundle --minify --outfile=build/app.js",
+    "build": "tsc && vite build",
+    "dev": "trap 'kill 0' EXIT; RELAY_MODEL=${RELAY_MODEL:-codex} node --watch --import tsx --experimental-sqlite src/server.ts & vite",
     "start": "npm run build && RELAY_MODEL=${RELAY_MODEL:-codex} node --experimental-sqlite build/src/server.js",
     "test": "tsc && node --experimental-sqlite --test build/tests/*.test.js",
     "test:browser": "npm run build && node --experimental-sqlite tests/browser.mjs"
@@ -19,9 +20,11 @@
     "@types/node": "^22.20.8",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "esbuild": "^0.28.2",
+    "@vitejs/plugin-react": "^6.4.0",
     "playwright": "^1.66.1",
-    "typescript": "^5.9.3"
+    "tsx": "^4.23.18",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.6"
   },
   "private": true,
   "type": "module"

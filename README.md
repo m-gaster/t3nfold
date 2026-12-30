@@ -6,6 +6,8 @@ A companion to the local T3 Code desktop app. Open [t3nfold](http://127.0.0.1:41
 
 From this repository, with T3 running and a session installed, run `npm start`. This builds the application and serves it at **http://127.0.0.1:4189/**. Stop just t3nfold with Control-C in its terminal. Keep the same host and port when reopening it.
 
+To work on the code, stop t3nfold and run `npm run dev`, then open **http://127.0.0.1:5173/**. Page edits appear as you save, and server edits restart the server. It uses the same data, agents and model as `npm start`, so supervision still acts.
+
 For a fresh installation use Node.js 22.12 or later and run `npm ci`. Node 22 may print an experimental SQLite notice. The browser test additionally needs `npx playwright install chromium`.
 
 ### Connect or renew access
