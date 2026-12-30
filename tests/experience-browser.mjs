@@ -38,6 +38,7 @@ try {
       if (drop && path === '/api/chief') { drop = false; return route.abort() }
     }
     if (path === '/api/state' || path === '/api/prefs') return route.fulfill({ json: state })
+    if (path === '/api/chat') return route.fulfill({ json: { entries: [], draft: '' } })
     if (path === '/api/act') return route.fulfill({ json: state })
     if (path === '/api/chief') return route.fulfill({ json: { ...chief, check: coverage, now: ago(0), inbox: ago(inboxAge), asked, opened: older && asked === older.id ? older : undefined } })
     errors.push('Unexpected request: ' + path)
@@ -597,8 +598,51 @@ try {
   console.log(`Grouping, on the same 40 automated turns: ${routine.length} qualified.`)
   console.table(reach)
 
+  // Voice leads to Talk, with the microphone off until you press it.
+  const talkButton = button('Talk')
+  const focused = (what) => what.evaluate((e) => new Promise((done) => {
+    const look = (left) => e === document.activeElement || !left ? done(e === document.activeElement && e.matches(':focus-visible')) : setTimeout(look, 50, left - 1)
+    look(40)
+  }))
+  state = snapshot([task('w1')])
+  await size(1360, 850)
+  await load('#focus')
+  await page.evaluate(() => { window.talks = 0 })
+  await page.keyboard.press('v')
+  assert.ok(await focused(talkButton), 'V focuses Talk')
+  await button('Focus').click()
+  await button('Voice').click()
+  assert.ok(await focused(talkButton), 'Voice focuses Talk')
+  await shot('voice-to-talk')
+  assert.equal(await page.evaluate(() => window.talks), 0)
+  await page.keyboard.press('Enter')
+  await button('End conversation').click()
+  // One task by voice is reached from its discussion.
+  await button('Focus').click()
+  await page.keyboard.press('c')
+  await shot('discussion')
+  await button('Talk with Codex').click()
+  await page.locator('#vQuestion', { hasText: 'Run the export check?' }).waitFor()
+  await shot('one-task')
+  await shut()
+  await size(390, 844)
+  await page.keyboard.press('c')
+  await page.locator('dialog.chat').waitFor()
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await shot('discussion-phone')
+  await shut()
+  await page.getByRole('button', { name: 'Settings and activity' }).click()
+  await button('Talk with Astra').click()
+  assert.ok(await focused(talkButton), 'The menu focuses Talk on a phone')
+  await shot('voice-to-talk-phone')
+  // Without a conversation there is no Talk yet, so you can type.
+  chief = { ...chief, hasConversation: false }
+  await load('#focus')
+  await page.keyboard.press('v')
+  assert.ok(await focused(composer), 'V focuses the message box')
+
   assert.deepEqual(errors, [])
-  console.log('Return to Astra passed: quiet, unknown, held, incomplete history, worker request, missed deadline, Talk, panels, drafts, place, evidence, redirect, grouping and every size.')
+  console.log('Return to Astra passed: quiet, unknown, held, incomplete history, worker request, missed deadline, Talk, Voice, panels, drafts, place, evidence, redirect, grouping and every size.')
 } finally {
   await browser?.close()
   await dev.close()

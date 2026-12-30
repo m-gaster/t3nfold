@@ -300,7 +300,7 @@ All figures here come from mocked or isolated runs on 2026-12-30.
 
 - Under 750 high the last three columns are one view at a time, each one tap away.
 - Resizing 390 × 844 to 390 × 500 to 844 × 390 and back keeps the text, cursor, panel, message being read and the same Talk session.
-- At 430 wide or less, **Voice** and **Autonomy** move to the **…** menu to make room for the three pages.
+- At 430 wide or less, **Voice** (there **Talk with Astra**) and **Autonomy** move to the **…** menu to make room for the three pages.
 - The raw text of a failed check is closed under **What the last check reported**. The card already states the cause.
 - Which panel is open did not survive a reload in this stage. Evidence has an address since stage 3.
 

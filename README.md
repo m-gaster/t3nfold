@@ -1,6 +1,6 @@
 # t3nfold
 
-A persistent engineering assistant for the local T3 Code desktop app. Open [t3nfold](http://127.0.0.1:4189/) to talk with Astra by text or aloud with **Talk** ([setup and rules](VOICE.md)). Give it an outcome, change course while it works, or return after closing the browser. **Focus** shows one decision at a time to act on: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to a coding agent.
+A persistent engineering assistant for the local T3 Code desktop app. Open [t3nfold](http://127.0.0.1:4189/) to talk with Astra by text or aloud with **Talk** ([setup and rules](VOICE.md)). Give it an outcome, change course while it works, or return after closing the browser. **Focus** shows one decision at a time to act on: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Talk with Codex** never send anything to a coding agent.
 
 ## Start
 
@@ -36,9 +36,9 @@ Use **⌘1–9** to choose a project, open an inbox or search result, or pick an
 3. **Approve** and **Reject** decide the one request on screen. The headline summarizes what it allows and the box shows the exact text. **Answer** opens the agent's questions. **Let agent cook** appears beside **Reply** when the agent is idle and nothing is waiting for your answer. One click tells it to continue the agreed work within its current scope. Hover over the button to read the exact message. **Reply** opens a message box directly in Focus or the Inbox preview. Press Escape to close it and keep your draft. Sending starts an idle agent. For a running task, **Redirect** delivers it now or after the current turn, and **Stop** ends the run and holds queued messages. **Delegate** starts a new T3 thread with the same model, permissions and folder. It does not inherit the conversation. Replies appear in the new thread.
 4. **Context** opens the suggested next step, thread mode and latest decision. **See details and evidence** shows the source excerpts, branch and working directory. **Discuss privately** keeps a separate conversation and draft for each task. Opening a discussion fetches available context for older settled work.
 5. **… → Projects, threads and priority** controls what appears. Turning an item off drops its t3nfold summary and copied source. Titles remain in preferences so you can switch it back on. Local discussions and drafts are retained.
-6. **Autonomy** controls supervision and shows decision history. **Voice** uses an independent cursor, typed commands and a local browser voice if available. **Talk with Codex** there starts a spoken conversation about the task on screen. See below.
+6. **Autonomy** controls supervision and shows decision history. **Voice** opens the Astra page at **Talk**, which covers all your work.
 
-Press **I** for Inbox, **J/K** for next or previous, **R** to reply or answer, **C** for Discuss, **D** for details, **L** for Later, **V** for Voice, **T** for the original thread, and **?** for help. In the Inbox, task shortcuts act on the preview and **J/K** move through the current list. Command-K searches.
+Press **I** for Inbox, **J/K** for next or previous, **R** to reply or answer, **C** for Discuss, **D** for details, **L** for Later, **V** to talk with Astra, **T** for the original thread, and **?** for help. In the Inbox, task shortcuts act on the preview and **J/K** move through the current list. Command-K searches.
 
 ### Search memory
 
@@ -64,7 +64,7 @@ Astra can inspect the repository, run checks and use the local command service. 
 
 ### Talk with Astra
 
-Run `npm run speech:models` once (482 MB), then press **Talk** on the Astra page after starting the conversation by typing. Speech is recognized and read aloud on this Mac. The words go to Astra as part of the same conversation.
+Run `npm run speech:models` once (482 MB), then press **Voice** (or **V**) and **Talk** after starting the conversation by typing. Speech is recognized and read aloud on this Mac. The words go to Astra as part of the same conversation.
 
 - **Speech asks, typing decides.** Astra can start work by voice only if you asked for it in a typed message. It cannot take approvals, new scope, a pause or a resumption from speech.
 - **Speak over it.** Any speech pauses the reading. Ask "What's the evidence?" or say what you want. "Go on" resumes an interrupted reading. "Brief me" starts a briefing. Words that match what is being read are ignored as an echo, so use headphones if it stops hearing you.
@@ -83,11 +83,11 @@ The service and its Unix socket assume a trusted local account. A coding agent w
 
 ### Talk with Codex
 
-In **Voice**, press **Talk with Codex** and allow the microphone. Ask about the task on screen and Codex answers aloud, with the last exchange shown as text. This needs the `codex` command (tested with 0.180.0) signed in with a ChatGPT account. Run `codex login` if it is not. It uses that account's Codex allowance and no API key.
+For a spoken conversation about one task only, open **Discuss privately**, choose **Talk with Codex**, press the button there and allow the microphone. Ask about the task on screen and Codex answers aloud, with the last exchange shown as text. This needs the `codex` command (tested with 0.180.0) signed in with a ChatGPT account. Run `codex login` if it is not. It uses that account's Codex allowance and no API key.
 
 - **It only talks.** t3nfold gives the voice no way to approve, reply or delegate in T3. Saying “approve” does nothing. Use **Review in Focus** to act. The voice can still misstate what it did or what the notes say, so trust the screen.
 - **What leaves this machine.** While a conversation is open, your microphone audio and the task's notes go to OpenAI. The notes hold its title, project, branch, summary, pending requests and recent message excerpts. Nothing is sent before you press the button. t3nfold does not save the audio or the words.
-- **When it ends.** Press **End conversation**, exit Voice, move to another task or close the page. The microphone and the Codex process stop. **Mute** silences the reply, not your microphone.
+- **When it ends.** Press **End conversation**, choose **Exit**, move to another task or close the page. The microphone and the Codex process stop. **Mute** silences the reply, not your microphone.
 
 Typed commands and prompts work during a conversation, but are shown and not read aloud.
 

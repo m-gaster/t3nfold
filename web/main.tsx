@@ -855,7 +855,7 @@ function Context({
 }
 
 const prompts = ['What are the risks?', 'What changed?']
-function Discussion({ task, context, onClose }: { task: Task; context: () => void; onClose: () => void }) {
+function Discussion({ task, context, talk, onClose }: { task: Task; context: () => void; talk: () => void; onClose: () => void }) {
   const id = task.id
   const [entries, setEntries] = useState<Chat['entries']>()
   const [draft, setDraft] = useState('')
@@ -930,6 +930,9 @@ function Discussion({ task, context, onClose }: { task: Task; context: () => voi
     <Dialog title={task.title} className="chat" onClose={onClose}>
       <div className="subnav">
         <span>{task.project} · Private to t3nfold</span>
+        <button className="link" onClick={talk}>
+          Talk with Codex
+        </button>
         <button className="link" onClick={context}>
           Task details
         </button>
@@ -1458,8 +1461,8 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
   standing: Attention
   request: (task: Task) => ReactNode
   covered: boolean
-  /** What brought you here: to answer the first question, or to write. */
-  intent?: 'answer' | 'write'
+  /** What brought you here: to answer the first question, to write, or to talk. */
+  intent?: 'answer' | 'write' | 'talk'
   handled: () => void
   /** The evidence in the address. */
   spot?: Spot
@@ -1535,9 +1538,11 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
       if (!beside.matches) (setOther(undefined), look())
     }
     const timer = setTimeout(() => {
-      const field = intent === 'write' ? composer.current : document.querySelector<HTMLElement>('.astraCard .chief-ask textarea')
+      // Talk appears once a typed message has started the conversation.
+      const field = intent === 'answer' ? document.querySelector<HTMLElement>('.astraCard .chief-ask textarea')
+        : (intent === 'talk' && document.querySelector<HTMLElement>('.chiefTalk button')) || composer.current
       field?.scrollIntoView({ block: 'nearest' })
-      field?.focus()
+      field?.focus({ focusVisible: true } as FocusOptions) // shows where Voice led, also after a click
       handled()
     })
     return () => clearTimeout(timer)
@@ -2853,7 +2858,7 @@ const shortcuts = [
   ['New chat', 'N'],
   ['Choose a numbered option', '⌘1–9'],
   ['Inbox', 'I'],
-  ['Voice mode', 'V'],
+  ['Talk with Astra', 'V'],
   ['Reply or answer', 'R'],
   ['Open in T3', 'T'],
   ['Focus', 'F'],
@@ -2868,7 +2873,7 @@ const shortcuts = [
   ['Keyboard shortcuts', '?'],
 ]
 
-// Voice. Commands are read aloud with on-device voices only. Talking is a separate, private Codex session.
+// One task by voice. Commands are read aloud with on-device voices only. Talking is a separate, private Codex session.
 // Neither is ever treated as permission to act.
 
 function localVoice() {
@@ -3017,10 +3022,10 @@ function Voice({
     say('I understand recap, progress, goal, risks, tradeoff, autonomy, inbox, previous and next task.')
   }
   return (
-    <Dialog id="voice" aria-label="Voice mode" data-phase={speaking || call === 'live' ? 'speaking' : 'idle'} onClose={onClose}>
+    <Dialog id="voice" aria-label="Talk with Codex" data-phase={speaking || call === 'live' ? 'speaking' : 'idle'} onClose={onClose}>
       <div className="voiceBar">
         <span>
-          <Icon name="wave" size={20} /> Voice
+          <Icon name="wave" size={20} /> One task with Codex
         </span>
         <button className="quiet" onClick={onClose}>
           <Icon name="close" size={20} /> Exit
@@ -3150,12 +3155,12 @@ function address(): { page: Page; panel?: Panel; spot?: Spot } {
   if (name === 'inbox') return { page: 'astra', panel: { kind: 'inbox', tab: tabs.find((t) => t === tab) ?? 'Inbox' } }
   return { page: name === 'focus' ? 'focus' : 'astra' }
 }
-type TaskPanel = 'context' | 'chat' | 'answer' | 'delegate' | 'proposal'
+type TaskPanel = 'context' | 'chat' | 'voice' | 'answer' | 'delegate' | 'proposal'
 type Panel =
   | { kind: 'inbox'; tab: Tab }
   // Keep the Inbox mounted on its current tab while another dialog is open.
   | { kind: TaskPanel; task: Task; over?: Tab }
-  | { kind: 'memory' | 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new'; task?: Task; over?: Tab }
+  | { kind: 'memory' | 'settings' | 'keys' | 'scope' | 'autonomy' | 'new'; task?: Task; over?: Tab }
 
 function Briefing({ task }: { task: Task }) {
   const [expanded, setExpanded] = useState(false)
@@ -3183,7 +3188,7 @@ function App() {
   const { chief, put, down } = useChief(spot?.briefing)
   const [page, setPage] = useState<Page>(address().page)
   const [panel, setPanel] = useState<Panel | undefined>(address().panel)
-  const [intent, setIntent] = useState<'answer' | 'write'>()
+  const [intent, setIntent] = useState<'answer' | 'write' | 'talk'>()
   const [paused, setPaused] = useState<Task>()
   // `open` marks a pick from the queue. It gives way to the next one once T3 resolves it.
   const [picked, setPicked] = useState<{ id: string; open: boolean; started?: boolean; replying?: boolean }>()
@@ -3264,7 +3269,7 @@ function App() {
     addEventListener('popstate', back)
     return () => removeEventListener('popstate', back)
   }, [])
-  const visit = (next: Page, why?: 'answer' | 'write') => {
+  const visit = (next: Page, why?: 'answer' | 'write' | 'talk') => {
     setPanel(undefined)
     setPage(next)
     setIntent(why)
@@ -3330,7 +3335,7 @@ function App() {
       m: () => setPanel({ kind: 'memory', over: inboxTab }),
       '?': () => setPanel({ kind: 'keys', over: inboxTab }),
       n: snap.canAct ? () => setPanel({ kind: 'new', task: now, over: inboxTab }) : undefined,
-      v: () => setPanel({ kind: 'voice', task: now, over: inboxTab }),
+      v: () => visit('astra', 'talk'),
       i: () => setPanel({ kind: 'inbox', tab: 'Inbox' }),
       j: page === 'focus' ? () => move(1) : undefined,
       k: page === 'focus' ? () => move(-1) : undefined,
@@ -3441,10 +3446,9 @@ function App() {
       )}
       <button
         className="voiceNav"
-        aria-label="Voice mode"
-        title="Voice mode (V)"
-        disabled={!snap}
-        onClick={() => setPanel({ kind: 'voice', task: preview, over })}
+        aria-label="Voice"
+        title="Talk with Astra (V)"
+        onClick={() => visit('astra', 'talk')}
       >
         <Icon name="wave" size={20} />
         <span>Voice</span>
@@ -3669,6 +3673,7 @@ function App() {
           key={panel.task.id}
           task={live(panel.task)}
           context={() => setPanel({ ...panel, kind: 'context' })}
+          talk={() => setPanel({ ...panel, kind: 'voice' })}
           onClose={close}
         />
       )}
@@ -3698,7 +3703,7 @@ function App() {
       {snap && panel?.kind === 'voice' && (
         <Voice
           snap={snap}
-          start={panel.task ?? (paused ? queue[0] : task)}
+          start={panel.task}
           tasks={tasks}
           queue={queue}
           laterCount={laterTasks.length}
@@ -3718,7 +3723,10 @@ function App() {
             {row('Projects, threads and priority', { kind: 'scope' })}
             {row('Search memory', { kind: 'memory' })}
             {row('Autonomy', { kind: 'autonomy' })}
-            {row('Voice mode', { kind: 'voice' })}
+            <button className="item" onClick={() => visit('astra', 'talk')}>
+              Talk with Astra
+              <Icon name="right" />
+            </button>
             {row('Running tasks', { kind: 'inbox', tab: 'Running' })}
             {row('Keyboard shortcuts', { kind: 'keys' })}
           </div>
