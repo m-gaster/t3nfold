@@ -123,11 +123,15 @@ An unsent message that is out of date is dropped and reported to Astra once. A r
 
 ## Lessons from needless and missed requests
 
-**Mechanism.** `lesson` saves what a traced case taught Astra: whether the request was `unnecessary` or `missed`, its cause, and the memory records it rests on. A lesson from one record stays with one issue. A lesson for the whole project needs two. `replaces` retires a lesson. Lessons in force appear in `status` and every wake. `decide` refuses until Astra names the ones that bear on the route: needless asks before asking, missed asks before any other route except `withdraw`. The decision record keeps them.
+**Lessons are advice.** `lesson` saves what a traced case taught Astra: whether a request was `unnecessary` or `missed`, its cause, and the memory records behind it. A lesson for one issue cites only that issue's records. A lesson for the whole project needs records from two different issues. An issue and its reviews count as one. `replaces` retires a lesson.
+
+**Use.** `status` and wakes show lessons for the whole project and for open issues, without their sources. `decide` never refuses or waits because of a lesson. It records the decision first. If a lesson of the matching kind was not mentioned, the reply returns it under `consider`. Nothing is returned against an ask with a deadline or an always-ask rule. Astra adds `lessons` with `changed` true and what it did differently, or false and why the lesson does not fit. The record includes the previous and new route as the service saw them. A repeated decision can add the note without asking the owner again.
 
 **Limits on authority.** A lesson cannot be cited as an owner instruction, settle a question, lift an always-ask rule or replace a review. A lasting owner preference still needs `instruct` and the owner's exact words.
 
-**Optional feedback.** The first briefing sent after this version goes live ends with one optional line. One short answer covers missed input, unneeded updates, rechecking, confidence and fatigue. It is never an ask, holds no work and is not repeated in later briefings. A refused briefing passes it to the next one. Silence means nothing. An answer is recorded as an ordinary owner message about that period. The wording is `feedbackPrompt` in `src/chief-briefing-synthesis.ts`.
+**Optional feedback.** One closed line under the briefing sources opens a single field about missed input, unneeded updates, rechecking, confidence and fatigue. The page shows it, so a failed briefing or an incomplete reply from Astra cannot lose it. It stays until it is answered or dismissed once. It has no count, alert or ask, and wakes nobody. The answer has its own kind, `feedback`. It leaves the generation alone, cannot be cited, and is not read back in briefings. Astra sees the latest one in `status`. A message typed to Astra is still an instruction.
+
+**Staged tests.** `remember` with kind `experiment` records exactly what was staged on an issue. After it is reviewed, it returns as background whenever that issue has new evidence. It covers only the report or failure it names. Checks and corrections keep their own labels and counts.
 
 ### What the live record shows on December 30
 
@@ -136,22 +140,32 @@ Numbers are memory record IDs in the live database, which was only read. All six
 | Finding | Evidence | Cause and state |
 | --- | --- | --- |
 | Unnecessary machine wake, not an owner interruption | A worker result (13) arrived while Astra was busy. Astra closed `t3nfold-2sv` (16), was woken anyway, and replied "No further action needed" (18). | Closing an issue did not settle its waiting events. Commit 80fb7e6 already fixed it. Of 23 result wakes, this is the only one sent after closure. A regression now covers it. |
-| Optional feedback questions omitted from a briefing, not an escalation | Questions meant for the owner's return were saved in a note (52). Briefing 203 did not include them. | Nothing carried them into a briefing. The optional line above now does. Records 296 and 297 are optional notes and not a missed escalation. |
+| Optional feedback questions omitted from a briefing, not an escalation | Questions meant for the owner's return were saved in a note (52). Briefing 203 did not include them. | Nothing carried them to the page. The optional field above now does. Records 296 and 297 are optional notes and not a missed escalation. |
 | Staged report, not a worker error | The first success claim for `t3nfold-vsk` (30) was scripted by the test harness at 07:20:06Z. The failed check (31), correction (32, 33) and pass (34) are real. Briefing 203 omitted the setup. | The setup existed only in the worker thread, and the later note (296) is on another issue. `remember` with kind `experiment` now keeps the setup in that issue's briefings. |
 | Real briefing error, separate from the staged report | The first briefing showed the real pass (34) as a plain note. The overseeing agent found it (189). | Receipt matching accepted only a worker's launch, not a follow-up. Fixed earlier in 947f725. |
 
+**Corrections and delegation in the same record.** These are Astra's corrections to workers. They are evidence of supervision and not of owner interruptions.
+
+| Work | What was wrong | Evidence and correction |
+| --- | --- | --- |
+| `t3nfold-o1u.9` | The requirement for a tracked task per review round reached the worker in a redirect (68), after the assignment (44). | A delegation gap. The handoff (37) already asked for distinct tracked review tasks. Only an excerpt of the assignment was compared. |
+| `t3nfold-o1u.9` | A verdict could be credited to an unrelated request. | Fable objected, Astra confirmed it and sent a correction (128). Fixed in 44dfbd4. |
+| `t3nfold-o1u.11` | The briefing took the 20 oldest sources and could hide a correction. | The overseeing agent noticed it (95). Astra confirmed it and sent a correction (103). |
+| `t3nfold-o1u.10` | Messages to a worker bypassed a hold. | The overseeing agent pointed to it (214). Astra reproduced six cases (216) and sent a correction (217). They passed at 927a7d8 (227). |
+| `t3nfold-o1u.10` | "Do not resume" could resume paused work. | Astra's own test found it (259) and it sent a correction (265). Fixed in 4a03190. |
+
 ### Fixture cases
 
-These are invented and scripted, in `tests/chief.test.ts`. They show that the service stores a traced lesson and brings it to the next similar decision after a restart. They do not show how well the live model judges.
+These are invented, in `tests/chief.test.ts`. The text, causes and choices are scripted. They show what the service records and allows. They do not show how the live model judges or how an owner felt.
 
-| Fixture | First decision | Cause | Later decision |
-| --- | --- | --- | --- |
-| Missed urgent escalation | An expiring key that only the owner could renew was filed as `information`. It expired unanswered. | Information never interrupts. | Filing an expiring certificate as information is refused with the lesson. Astra asks with a deadline and cost, and the owner is interrupted. |
-| Unnecessary owner interruption | An urgent ask about a format the owner had already chosen. | The earlier message was not checked. | Asking again is refused with the lesson. Astra proceeds on the earlier message, with no question. A new question still gets through. |
+| Fixture | Lesson ignored | Choice corrected |
+| --- | --- | --- |
+| Missed escalation | An expiring certificate is filed as `information`. The choice stands, `consider` returns the lesson, and no use is recorded. | The same decision becomes an ask with a deadline. The record says `information to ask`. The owner is interrupted and a new worker launch is refused. |
+| Unnecessary ask | The ask still reaches the owner, with the lesson beside it. A repeat records why it does not fit, without a second question. | On another issue, Astra proceeds on a recorded message. No question is added and a worker is launched. |
 
-**Follow-up.** After integration, Astra can record the `t3nfold-vsk` setup on that issue with kind `experiment`, so that later briefings show it. Nothing was written to the live service.
+**Follow-up.** After integration, Astra can record the `t3nfold-vsk` setup on that issue with kind `experiment`. Nothing was written to the live service.
 
-**Known limits.** The service cannot judge whether a lesson is true, whether its records support it, or whether Astra really applied it. Two records can describe the same event. A lesson applies to every decision of its kind in scope, related or not, so the list should stay short. Astra must record a staged test itself. The feedback line appears only if Astra repeats it as told. The effect on live decisions is not yet measured.
+**Known limits.** The service checks which issue a record belongs to, not whether the lesson is true or follows from it. Astra writes its own note about a change. Only the routes are checked. A `proceed` that avoided an ask has no earlier route, so that change rests on Astra's note. An ask that ignored a lesson has already reached the owner. Any local program can use the feedback field. The field is offered once per installation. Astra must record a staged test itself. The effect on live decisions is not yet measured.
 
 ## Local evidence
 
