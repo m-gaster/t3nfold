@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
 import { ChiefBriefings, type VerificationAtCapture } from './chief-briefing.js'
-import { briefingOverview, briefingPrompt, feedbackPrompt } from './chief-briefing-synthesis.js'
+import { briefingLookup, briefingPrompt, feedbackPrompt } from './chief-briefing-synthesis.js'
 import { Authority, declines, names, routes, type Choice, type Lesson } from './authority.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
@@ -276,7 +276,7 @@ export class Chief {
     let action = a
     if (d.origin === 'briefing' && a.type === 'reply') {
       try {
-        action = { ...a, text: briefingPrompt(this.briefings.forDelivery(id, t.id)) + (d.spoken ? aloud : '') }
+        action = { ...a, text: briefingPrompt(this.briefings.forDelivery(id, t.id), d.spoken ? aloud : '') }
       } catch (e) {
         this.reject(d, error(e))
         throw new Rejected(error(e))
@@ -734,7 +734,7 @@ export class Chief {
       if (!this.live) throw Error('No active supervisor conversation')
       if (r.op === 'briefing') {
         const packet = this.briefings.open(required(r.ref), this.session)
-        if (r.source === undefined) return { result: briefingOverview(packet, true) }
+        if (r.source === undefined) return { result: briefingLookup(packet, r.group, r.offset) }
         const result = packet.evidence.find((entry) => entry.id === r.source)
         if (!result) throw Error('Source unavailable in this briefing')
         return { result }
