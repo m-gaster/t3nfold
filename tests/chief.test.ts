@@ -2787,3 +2787,61 @@ test('activity after a capture is told apart by its own time, and an exclusion r
   f.chief.policy()
   assert.equal(f.chief.view().check.newer, undefined)
 })
+
+test('a message about one objective shows what its worker was then told, and never a redirect that was refused', async (t) => {
+  const f = await governed(t)
+  const other = await create(f.chief, 'Change the export') // the same title
+  const editing = (await f.edit()).thread
+  const reading = (await assign(f.chief, other, await generation(f.chief))).thread
+  for (const id of [editing, reading]) f.fleet.finish(id)
+  await f.chief.tool({ op: 'verify', issue: f.issue.id, generation: await generation(f.chief), argv: [process.execPath, '-e', ''] })
+  const checked = async () => (await f.chief.requestBriefing(randomUUID())).briefing!.groups
+    .find((g) => g.objective === f.issue.id)!.verification.state
+  assert.equal(await checked(), 'passed')
+
+  const key = (issue: Issue) => JSON.stringify([project, ['issue', issue.id]])
+  const shown = (issue: Issue, chief = f.chief) => chief.view().directions[key(issue)]
+  const about = (issue: Issue, text: string) =>
+    f.say(`About issue ${issue.id} in project ${project}, briefing ${f.chief.view().briefing!.id}:\n${text}`)
+  assert.deepEqual(f.chief.view().directions, {})
+  const old = await generation(f.chief)
+  await about(other, 'Compare the monthly range.')
+  const redirect = async (issue: Issue, thread: string, extra: object = {}) =>
+    f.chief.tool({ op: 'redirect', issue: issue.id, thread, text: 'Compare the monthly range first.', generation: await generation(f.chief), ...extra })
+  await assert.rejects(redirect(other, reading, { generation: old }), /latest owner instruction/)
+  await assert.rejects(redirect(other, editing), /current assignment thread/)
+  assert.deepEqual([shown(other).state, shown(other).given, shown(f.issue)], ['sent', undefined, undefined])
+  assert.ok(shown(other).at)
+  assert.equal(await checked(), 'unverified', 'the message also ends the other objective\'s pass')
+
+  const before = f.fleet.calls.length
+  await redirect(other, reading)
+  assert.deepEqual(f.fleet.calls.slice(before).map((c) => [c.target.id, 'when' in c.action && c.action.when]), [[reading, 'now']])
+  assert.deepEqual(shown(other).given, { state: 'sent', text: 'Compare the monthly range first.' })
+  assert.equal(shown(f.issue), undefined)
+
+  // During a hold an editing worker is refused. A read-only one can still be redirected.
+  await about(f.issue, 'Keep the old order.')
+  for (const issue of [f.issue.id, other.id]) await f.decide('ask', { issue, decision: 'hold ' + issue })
+  await assert.rejects(redirect(f.issue, editing), /Settle/)
+  assert.equal(shown(f.issue).given, undefined)
+  await redirect(other, reading, { text: 'Only read.' })
+  assert.equal(shown(other).given!.text, 'Only read.')
+
+  await f.call('pause')
+  await assert.rejects(redirect(f.issue, editing), /paused|No current assignment/)
+  assert.equal(shown(f.issue).given, undefined)
+
+  // An unconfirmed direction says so. It survives a restart, and exclusions apply at once.
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(redirect(other, reading, { text: 'Stop at March.' }))
+  const chief = f.restart()
+  assert.deepEqual(shown(other, chief).given, { state: 'waiting', text: 'Stop at March.' })
+  await chief.tick()
+  assert.equal(shown(other, chief).given!.state, 'sent')
+  const exclude = (change: object) => chief.store.set('prefs', { ...chief.store.prefs(), ...change })
+  exclude({ excludedThreads: [reading] })
+  assert.equal(shown(other, chief).given, undefined)
+  exclude({ excludedThreads: [], excludedProjects: [project] })
+  assert.deepEqual(chief.view().directions, {})
+})

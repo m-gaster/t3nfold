@@ -26,6 +26,8 @@ Freeze verification status and coverage at capture. For open work, use only the 
 
 `attention` in `web/attention.ts` gives one answer for Astra, Focus and the Inbox: something needs the owner, requests cannot be confirmed, something is on hold, or there are no requests. It speaks only of visible work. `view().check` carries what it needs from the service: when the last full check ended, the kinds of gap found, whether history is incomplete, and any activity newer than the latest briefing. Newer means that the record's own time is later than the capture's. Record totals appear only in Evidence.
 
+`view().directions` holds, for each issue, the owner's latest message sent with **Redirect** and the latest direction recorded for its worker after it. It reports sent, waiting or refused and changes nothing. The `redirect` operation keeps all its checks.
+
 A gap in active coverage (`tracker`, `issue`, `worker`, `conversation`, `updates`, `delivery`) prevents a quiet answer and clears when that part is next read. Incomplete history is separate. It qualifies the heading until the lost conversation returns, and nothing dismisses it. Excluded projects and threads are left out before either is worked out, and no message mentions them. See [EXPERIENCE.md](EXPERIENCE.md).
 
 ## Operational contract after review

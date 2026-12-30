@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
-import { ChiefBriefings, type VerificationAtCapture } from './chief-briefing.js'
+import { ChiefBriefings, objectiveKey, type VerificationAtCapture } from './chief-briefing.js'
 import { briefingLookup, briefingDelivery, feedbackPrompt } from './chief-briefing-synthesis.js'
 import { Authority, cancels, declines, names, onlySpoken, routes, type Choice, type Lesson } from './authority.js'
 import { ChiefMemory, reserved } from './chief-memory.js'
@@ -37,6 +37,8 @@ type Delivery = {
 }
 /** What could not be checked. The page words these, so no error text or name leaves here. */
 export type Gap = 'tracker' | 'issue' | 'worker' | 'conversation' | 'updates' | 'delivery'
+/** How the page starts a message about one objective. */
+const aboutIssue = /^About issue (\S+) in project (\S+), briefing \S+:\n/
 const criteria = (i: Issue) => [i.title, i.description, i.acceptance_criteria].join('\n')
 const required = (s?: string) => {
   if (typeof s !== 'string' || !s.trim()) throw Error('Missing required text or identifier')
@@ -473,6 +475,7 @@ export class Chief {
         const issue = deliveries.find((d) => d.origin === 'worker' && d.target.id === t.id)?.issue
         return issue ? [[t.id, issue]] : []
       })),
+      directions: this.directions(deliveries),
       held: this.authority.held
         .filter((c) => c.route !== 'review' || !this.reviewHidden(c.project, c.issue))
         .map(({ id, issue, text, route, answer }) => ({
@@ -483,6 +486,22 @@ export class Chief {
       instructions: this.authority.instructions,
       decisions: this.memory.recent(this.fleet.projects.map((p) => p.id), 20, 'decision'),
     }
+  }
+  /** The owner's latest message about each objective, and what Astra then recorded for its worker. */
+  private directions(deliveries: Delivery[]) {
+    const state = (d: Delivery) => (d.sent ? 'sent' : d.rejected ? 'refused' : 'waiting')
+    return Object.fromEntries(deliveries.flatMap((d, i) => {
+      if (d.origin !== 'owner' || d.spoken) return []
+      const [, issue, project] = aboutIssue.exec(this.store.get('owner/' + d.id, '')) ?? []
+      if (!issue || this.store.prefs().excludedProjects.includes(project)) return []
+      const given = deliveries.slice(i + 1).findLast((x) =>
+        x.origin === 'worker' && x.action.type !== 'stop' && x.issue === issue && x.target.projectId === project &&
+        x.generation >= d.generation && !this.hidden(x.target))
+      const text = given && (given.request ?? ('text' in given.action ? given.action.text : ''))
+      return [[objectiveKey(project, issue), {
+        at: this.memory.instruction(d.id)?.at, state: state(d), ...(given && { given: { state: state(given), text: redact(text!) } }),
+      }]]
+    }))
   }
   /** An earlier briefing under the present exclusions. Every reason for not having one looks the same. */
   opened(id: string) {

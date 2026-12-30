@@ -1031,10 +1031,17 @@ type Chief = Supervising & {
   asked?: string
   opened?: ChiefBriefingView
   feedback?: string
+  /** By objective: the owner's latest message about it, and what its worker was then told. */
+  directions?: Record<string, { at?: string; state: Sent; given?: { state: Sent; text: string } }>
   information?: ChiefAsk[]
   instructions?: { project: string; issue?: string; ref: string; text: string }[]
   decisions?: { id: number; at: string; issue?: string; text: string }[]
 }
+type Sent = 'sent' | 'waiting' | 'refused'
+/** The objective that the composer's message is about. */
+type About = { briefing: string; group: string; label: string; issue: string }
+const draftOf = (about?: About) => (about ? 'chief/about/' + about.group : 'chief')
+const recheck = 'Your message means earlier passing checks on all open work need checking again.'
 type ChiefPost = { text: string; command: string; ask?: string; approve?: boolean }
 let earlier = '' // the briefing in the address, which can be older than the latest
 const chiefApi = (body?: ChiefPost | { summary: string } | { feedback: string; command: string } |
@@ -1396,7 +1403,8 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
   spot?: Spot
   look: (spot?: Spot) => void
 }) {
-  const [text, setText] = useState(drafts.get('chief') ?? '')
+  const [about, setAbout] = useState<About | undefined>(() => JSON.parse(drafts.get('chief/about') ?? 'null') ?? undefined)
+  const [text, setText] = useState(drafts.get(draftOf(about)) ?? '')
   const { busy, run, alert } = useRequest()
   const { busy: capturing, run: capture, alert: captureAlert } = useRequest()
   const [other, setOther] = useState<Side>()
@@ -1472,13 +1480,23 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
     return () => clearTimeout(timer)
   }, [intent])
   const working = !down && !asks.length && chief?.online && chief.status === 'running'
+  /** Each objective has its own draft, so changing the subject leaves the others as they were. */
+  const aim = (next?: About) => {
+    if (next) drafts.set('chief/about', JSON.stringify(next))
+    else drafts.delete('chief/about')
+    setAbout(next)
+    setText(drafts.get(draftOf(next)) ?? '')
+    composer.current?.focus()
+  }
   const send = () =>
     run(async () => {
-      const next = await tellChief(text)
+      const [project] = about ? JSON.parse(about.group) : []
+      const next = await tellChief(about ? `About issue ${about.issue} in project ${project}, briefing ${about.briefing}:\n${text}` : text)
       go()
       put(next)
-      drafts.delete('chief')
-      setText('')
+      drafts.delete(draftOf(about))
+      if (about) aim()
+      else setText('')
     })
   const brief = () => {
     show('evidence')
@@ -1614,12 +1632,13 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
                   put={put}
                   discuss={(id) => {
                     const prefix = `About briefing ${id}: `
-                    if (!text.startsWith(prefix)) {
-                      setText(prefix + text)
-                      drafts.set('chief', prefix + text)
-                    }
-                    composer.current?.focus()
+                    const plain = drafts.get('chief') ?? ''
+                    if (!plain.startsWith(prefix)) drafts.set('chief', prefix + plain)
+                    aim()
                   }}
+                  directions={chief.directions ?? {}}
+                  redirect={aim}
+                  sending={busy}
                 />
               </>
             )}
@@ -1678,16 +1697,24 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
             if (!busy && text.trim()) send()
           }}
         >
+          {about && (
+            <div className="about">
+              <span title={about.label}>About {about.issue}<span className="aboutRest">{about.label}</span></span>
+              <button type="button" className="icon" aria-label={'Stop writing about ' + about.issue} disabled={busy} onClick={() => aim()}>
+                <Icon name="close" size={16} />
+              </button>
+            </div>
+          )}
           <textarea
             ref={composer}
             rows={2}
             aria-label="Message to Astra"
-            placeholder={working ? 'Add to or change what Astra is doing' : 'Give Astra an objective or ask a question'}
+            placeholder={about ? 'What should change?' : working ? 'Add to or change what Astra is doing' : 'Give Astra an objective or ask a question'}
             value={text}
             readOnly={busy}
             onChange={(e) => {
               setText(e.target.value)
-              drafts.set('chief', e.target.value)
+              drafts.set(draftOf(about), e.target.value)
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -1700,9 +1727,11 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
             <small>
               {busy
                 ? 'Sending…'
-                : working
-                  ? 'Astra is working. Your message steers its current work.'
-                  : 'Enter to send, Shift+Enter for a new line'}
+                : about
+                  ? recheck
+                  : working
+                    ? 'Astra is working. Your message steers its current work.'
+                    : 'Enter to send, Shift+Enter for a new line'}
             </small>
             {away && <button type="button" className="link latest" onClick={() => go()}>Latest <span aria-hidden="true">↓</span></button>}
             <button className="primary" aria-label="Send" disabled={busy || !text.trim()}>
@@ -1736,13 +1765,32 @@ function EvidenceRecord({ record: r, current }: { record: BriefingEvidence; curr
   )
 }
 
-function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, look }: {
+/** What came of the owner's message. It never says the worker was redirected before a direction is recorded and sent. */
+function Direction({ told }: { told?: NonNullable<Chief['directions']>[string] }) {
+  if (!told) return null
+  const { state, given } = told
+  const when = told.at ? ' at ' + stamp(told.at) : ''
+  return (
+    <div className="direction" role="status">
+      <p>{state === 'refused' ? 'Your message' + when + ' did not reach Astra.'
+        : state === 'waiting' ? 'Your message' + when + ' is waiting for T3 to confirm it.'
+        : 'Sent to Astra' + when + '.' + (given ? '' : ' No new direction to the worker is recorded yet.')}</p>
+      {given && <p><strong>{{ sent: 'Astra’s direction was sent to the worker:', waiting: 'Astra’s direction is waiting for T3 to confirm it:', refused: 'Astra’s direction was refused and did not reach the worker:' }[given.state]}</strong> <span>{given.text}</span></p>}
+      {state !== 'refused' && <small>{recheck}</small>}
+    </div>
+  )
+}
+
+function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, look, directions, redirect, sending }: {
   feedback?: string
   briefing?: ChiefBriefingView
   online: boolean
   put: (chief: Chief) => void
   discuss: (id: string) => void
   newer?: NonNullable<Supervising['check']>['newer']
+  directions: NonNullable<Chief['directions']>
+  redirect: (about: About) => void
+  sending: boolean
   spot: Spot
   look: (spot: Spot) => void
 }) {
@@ -1825,6 +1873,7 @@ function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, 
               {group.isObjective && <p>At capture, {stamp(briefing.at)}: <strong>{verificationLabel(group.verification)}</strong></p>}
               <p>Checks: {checks(records)}</p>
               <p>Records: {now.length} new{records.length > now.length && `, ${records.length - now.length} reviewed before`}.</p>
+              <Direction told={directions[group.id]} />
               <div className="rowLinks">
                 {threads.map(([id, url], i) => (
                   <a key={id} className="threadOpen" href={url} target="_blank" rel="noopener noreferrer">
@@ -1832,6 +1881,11 @@ function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, 
                   </a>
                 ))}
                 {setups.map((r) => <button key={r.id} className="link" onClick={() => go(r)}>Test setup{setups.length > 1 && ' ' + r.id}</button>)}
+                {group.isObjective && group.verification.state !== 'closed' && (
+                  <button className="link" disabled={sending} aria-label={'Redirect ' + group.objective} onClick={() => redirect({
+                    briefing: briefing.id, group: group.id, issue: group.objective, label: [group.title, group.project].filter(Boolean).join(' · '),
+                  })}>Redirect</button>
+                )}
               </div>
               {shown && (
                 <div className="objectiveBody">
@@ -1845,7 +1899,7 @@ function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, 
                         <tr key={label}>
                           <th scope="row">{label}</th>
                           <td data-column="Reviewed before">{cell(before, '–')}</td>
-                          <td data-column="New">{cell(now, label === 'Closure' && !before ? 'None recorded' : '–')}</td>
+                          <td data-column="New">{cell(now, label === 'Closure' && !before ? 'No closure receipt in this briefing' : '–')}</td>
                         </tr>
                       ))}
                     </tbody>

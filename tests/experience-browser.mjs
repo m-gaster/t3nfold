@@ -410,7 +410,7 @@ try {
   await page.getByText('Includes 143 not shown in closed rows and notes.', { exact: false }).waitFor()
   const line = (name) => row.locator('tr', { has: page.getByRole('rowheader', { name }) }).locator('td')
   assert.deepEqual(await line('Worker’s claim').allInnerTexts(), ['Export passes. · 902', 'Worker outcome report for objective 0. ' + 'Mechanical detail. '.repeat(20).trim() + ' · 6 +1'])
-  assert.deepEqual(await line('Closure').allInnerTexts(), ['–', 'None recorded'])
+  assert.deepEqual(await line('Closure').allInnerTexts(), ['–', 'No closure receipt in this briefing'])
   // A setup is always whole, and a note opens on request.
   assert.equal(await row.locator('#record-901 .sourceText').innerText(), setup)
   assert.equal(await row.locator('#record-8').count(), 0)
@@ -440,12 +440,26 @@ try {
   await page.waitForFunction((hash) => location.hash === hash, `#evidence/${opened}/${group}/7`)
   assert.ok(await nowAt(7))
 
+  // Work whose present state is unavailable still shows its earlier checks and notes.
+  const doubt = objective('app-2')
+  await doubt.locator('.objectiveHead').click()
+  await doubt.getByText('Unavailable', { exact: false }).first().waitFor()
+  await doubt.getByText('Checks: New: 1 failed, 1 passed.').waitFor()
+  for (const id of [24, 27]) await doubt.locator('#record-' + id).waitFor()
+  await doubt.getByRole('button', { name: 'Show 3 notes' }).click()
+  await doubt.locator('#record-28').waitFor()
+  await doubt.locator('.objectiveHead').click()
+
   // On a phone the columns stack. The place holds through another view and other window sizes.
   await size(390, 844)
   await line('Worker’s claim').first().getByText('902').waitFor()
   await side.evaluate((e) => e.scrollTo(0, 0))
   await row.locator('.objectiveHead').evaluate((e) => e.scrollIntoView())
+  const closure = line('Closure').getByText('No closure receipt in this briefing')
+  assert.ok(await closure.evaluate((e) => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= innerWidth))
   await shot('evidence-open-phone')
+  await closure.evaluate((e) => e.scrollIntoView({ block: 'center' }))
+  await shot('evidence-closure-phone')
   await size(390, 500)
   await row.locator('table').evaluate((e) => e.scrollIntoView())
   await page.waitForTimeout(100)
@@ -461,6 +475,55 @@ try {
   await button('Mark 10 new records of app-1 reviewed').click()
   await page.waitForTimeout(200)
   assert.deepEqual(posts.at(-1).sources, [11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
+
+  // Redirect puts a label on the composer. Each objective, and the plain message, keeps its own draft.
+  await composer.fill('An unrelated thought')
+  assert.equal(await objective('app-0').getByRole('button', { name: 'Redirect' }).count(), 0, 'closed work has nobody to redirect')
+  await button('Redirect app-1').click()
+  assert.deepEqual(await composer.evaluate((e) => [e.value, e === document.activeElement]), ['', true])
+  await composer.fill('Use the old order.')
+  await button('Redirect app-2').click()
+  assert.equal(await composer.inputValue(), '')
+  await button('Redirect app-1').click()
+  await page.reload()
+  assert.equal(await composer.inputValue(), 'Use the old order.')
+  chief.asks = [late()]
+  await banner.waitFor()
+  await talk()
+  for (const [w, h] of sizes) {
+    await size(w, h)
+    await page.waitForTimeout(60)
+    for (const [locator, name] of [[page.locator('.about'), 'label'], [button('Stop writing about app-1'), 'its close button'], [composer, 'composer'], [button('Send'), 'Send'], [end, 'End']])
+      await reachable(locator, name + ' while redirecting')
+    // Only the title may be cut short, never the issue ID.
+    assert.ok(await page.locator('.aboutRest').evaluate((e) => e.getBoundingClientRect().left <= e.parentElement.getBoundingClientRect().right), 'issue ID at ' + [w, h])
+    if (await button('Conversation').count()) await button('Conversation').click()
+    assert.ok(await height('.messages') >= (h === 380 ? 110 : w < 900 && h < 750 ? 130 : 160), 'conversation while redirecting at ' + [w, h, await height('.messages')])
+    await clear('while redirecting')
+    await shot(`redirect-${w}x${h}`)
+  }
+  await size(1360, 850)
+  chief.asks = []
+  drop = true
+  await button('Send').click()
+  await page.locator('.writer [role=alert]').waitFor()
+  await button('Send').click()
+  await page.locator('.about').waitFor({ state: 'detached' })
+  assert.equal(await composer.inputValue(), 'An unrelated thought')
+  const [lost, redirected] = posts.filter((p) => p.text?.endsWith('Use the old order.'))
+  assert.equal(redirected.text, `About issue app-1 in project p, briefing ${opened}:\nUse the old order.`)
+  assert.equal(lost.command, redirected.command)
+  // The row reports only what is recorded.
+  const told = objective('app-1').locator('.direction')
+  const say = async (direction, text) => {
+    chief.directions = { [JSON.stringify(['p', ['issue', 'app-1']])]: { at: ago(60), ...direction } }
+    await told.getByText(text).waitFor()
+  }
+  await say({ state: 'waiting' }, 'is waiting for T3 to confirm it.')
+  await say({ state: 'refused' }, 'did not reach Astra.')
+  await say({ state: 'sent' }, 'No new direction to the worker is recorded yet.')
+  await say({ state: 'sent', given: { state: 'refused', text: 'Use the old order.' } }, 'did not reach the worker')
+  await say({ state: 'sent', given: { state: 'sent', text: 'Use the old order.' } }, 'was sent to the worker')
 
   // An earlier briefing opens at its own time. One that is gone and one that never existed read the same.
   older = briefing({ id: '22222222-2222-4222-8222-222222222222', at: '2026-01-05T09:00:00.000Z' })
@@ -490,7 +553,7 @@ try {
   assert.equal(new URL(page.url()).hash, '')
 
   assert.deepEqual(errors, [])
-  console.log('Return to Astra passed: quiet, unknown, held, incomplete history, worker request, missed deadline, Talk, panels, drafts, place, evidence and every size.')
+  console.log('Return to Astra passed: quiet, unknown, held, incomplete history, worker request, missed deadline, Talk, panels, drafts, place, evidence, redirect and every size.')
 } finally {
   await browser?.close()
   await dev.close()
