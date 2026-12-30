@@ -13,7 +13,7 @@ const task = (id: string, x = {}) => ({ id, url: id, pending: [], ...x }) as unk
 const at = (c: Partial<Supervision> = {}, i: Partial<Requests> = {}) => attention({ ...calm, ...c }, { ...empty, ...i })
 
 test('only a complete and recent reading with nothing waiting is quiet', () => {
-  assert.deepEqual(at(), { state: 'quiet', heading: 'No requests in visible work', first: undefined, astra: undefined, more: 0, outages: [], notes: [] })
+  assert.deepEqual(at(), { items: [], state: 'quiet', heading: 'No requests in visible work', first: undefined, astra: undefined, more: 0, outages: [], notes: [] })
   // Work that is only worth reading does not block it.
   assert.equal(at({ information: [ask('i')] }, { later: [task('a')], agents: 2 }).state, 'quiet')
   assert.equal(at({ hasConversation: false, status: 'idle' }).state, 'quiet')

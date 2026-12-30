@@ -43,6 +43,7 @@ export type First =
 export type Attention = {
   state: 'needs' | 'unknown' | 'held' | 'quiet'
   heading: string
+  items: First[]
   first?: First
   more: number
   /** Each thing that cannot be confirmed now. It leaves when that thing is read again. */
@@ -79,7 +80,7 @@ export function attention(chief: Supervision | undefined, inbox: Requests | unde
   if (chief) {
     const { check, asks = [], sends = [], unconfirmed = [], workers = {} } = chief
     items.push(...asks.filter((a) => a.urgent).map((ask) => ({ kind: 'ask' as const, ask })))
-    items.push(...asks.filter((a) => a.late).map((ask) => ({ kind: 'ask' as const, ask })))
+    items.push(...asks.filter((a) => a.late && !a.urgent).map((ask) => ({ kind: 'ask' as const, ask })))
     items.push(...(chief.pending ?? []).map((text) => ({ kind: 'astra' as const, text })))
     items.push(...unconfirmed.filter((u) => u.sent === false).map(({ text }) => ({ kind: 'unsent' as const, text })))
     items.push(...sends.filter((s) => s.refused).map(({ text }) => ({ kind: 'unsent' as const, text })))
@@ -124,7 +125,7 @@ export function attention(chief: Supervision | undefined, inbox: Requests | unde
   const own = items.filter((x) => x.kind !== 'task')
   const unsettled = !!chief?.held?.length || !!chief?.sends?.length || !!chief?.unconfirmed?.length
   return {
-    state, first, astra: own.length ? count(own.length, 'request') + ' for you' : unsettled ? 'Something is on hold or not confirmed' : undefined,
+    state, items, first, astra: own.length ? count(own.length, 'request') + ' for you' : unsettled ? 'Something is on hold or not confirmed' : undefined,
     more: Math.max(0, items.length - 1), outages, notes,
     heading: {
       needs: first?.kind === 'unsent' ? 'A message did not reach Astra' : 'Needs you',

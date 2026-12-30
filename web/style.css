@@ -462,3 +462,34 @@ main.astra{flex:1;min-height:0;width:min(780px,100%);margin:0 auto;padding:0 22p
  .objectiveBody thead{display:none}.objectiveBody :is(tr,th,td){display:block;border:0;padding:1px 0}.objectiveBody tr{padding:7px 0;border-bottom:1px solid var(--line)}
  .objectiveBody td:before{content:attr(data-column) ': ';color:var(--sub)}
 }
+
+/* Reading the selected Inbox item */
+.read .byline { justify-content:space-between; flex-wrap:wrap }
+.enterFocus { display:inline-flex; gap:6px; align-items:center; margin-left:auto }
+.read p + p, .source, .secondary, .options { margin-top:14px }
+.read p, .standingTask p { white-space:pre-wrap }
+.secondary, .source, .coverage { color:var(--sub); font-size:.92rem }
+.secondary summary, .source summary, .coverage summary { cursor:pointer; padding-block:8px }
+.secondary .also { margin-top:0 }
+.options { padding-left:20px; line-height:1.55 }
+.options li + li { margin-top:6px }
+.coverage { padding:0 30px; max-height:20vh; overflow:auto }
+.reading { flex:1; overflow:auto; background:#f4f6ef; border-top:1px solid var(--line); margin-top:14px }
+.reading .read { margin:clamp(12px,8vh,100px) auto; padding:clamp(20px,4vw,48px) }
+.reading .read h3 { display:block; font-size:clamp(2rem,4vw,3.2rem); margin:16px 0 24px }
+.reading .read p { font-size:1.1rem; line-height:1.6 }
+.reading .read .byline, .mobilePreview .read .byline:has(.enterFocus) { display:flex }
+.read .chief-ask { margin-top:16px }
+.metrics { margin:24px 0 }
+.metrics div { display:grid; grid-template-columns:1fr auto; gap:3px 12px; margin:12px 0 }
+.metrics meter { width:100%; height:16px; grid-column:1/-1 }
+.comparisons { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr)); gap:12px; margin:20px 0 }
+.comparisons img { display:block; width:100%; margin-bottom:6px }
+@media(max-width:600px) {
+  .concentrating .dialoghead { padding:10px 12px 0 }
+  .concentrating nav { gap:12px }
+  .concentrating .outline { padding-inline:10px }
+  .concentrating .dialoghead h2 { font-size:1.2rem }
+  .reading .read { margin:0 auto }
+  .coverage { padding:0 14px }
+}
