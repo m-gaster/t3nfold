@@ -2538,7 +2538,7 @@ function NewChat({
           className="act"
           onSubmit={(e) => {
             e.preventDefault()
-            run(() => start(project, text, model))
+            if (!busy && text.trim()) run(() => start(project, text, model))
           }}
         >
           <ProjectPicker projects={projects} project={project} choose={setId} />
@@ -2565,6 +2565,12 @@ function NewChat({
             onChange={(e) => {
               setText(e.target.value)
               drafts.set('new', e.target.value)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                e.currentTarget.form!.requestSubmit()
+              }
             }}
           />
           {launch && (
