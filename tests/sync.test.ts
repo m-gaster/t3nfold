@@ -118,6 +118,17 @@ test('messages keep the run T3 assigned to them', () => {
   assert.deepEqual(t.messages.map((x) => x.run), ['run', undefined])
 })
 
+test('messages that T3 labels as progress notes are marked, and unlabelled ones are not', () => {
+  const m = { role: 'assistant' as const, createdBy: 'agent', text: 'Done', createdAt: 'now' }
+  const phases = ['commentary', 'partial_answer', 'final_answer', undefined]
+  const t = hydrate(a, {
+    messages: phases.map((_, i) => ({ ...m, id: String(i) })),
+    runtimeRequests: [],
+    turnItems: phases.map((phase, i) => ({ type: 'assistant_message', messageId: String(i), phase })),
+  })
+  assert.deepEqual(t.messages.map((x) => x.interim), [true, undefined, undefined, undefined])
+})
+
 test('actions bind to the visible request and become the matching T3 command', () => {
   const live = { status: 'pending', responseCapability: { type: 'live' } }
   const t = hydrate(a, {

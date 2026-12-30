@@ -84,10 +84,12 @@ export async function startT3(home, projects = [
     t.row.status = 'completed'
     t.row.updatedAt = at(0)
   }
-  fixture.assistantReply = (id, text) => {
+  fixture.assistantReply = (id, text, phase = 'final_answer') => {
     const t = threads.find((t) => t.row.id === id)
-    t.projection.messages.push({ id: id + '/answer/' + t.row.itemCount, role: 'assistant', createdBy: 'agent', text, createdAt: at(0) })
-    t.row.status = 'completed'
+    const messageId = id + '/answer/' + t.row.itemCount
+    t.projection.messages.push({ id: messageId, role: 'assistant', createdBy: 'agent', text, createdAt: at(0), runId: t.row.latestRunId })
+    t.projection.turnItems.push({ type: 'assistant_message', messageId, phase })
+    t.row.status = phase === 'commentary' ? 'running' : 'completed'
     t.row.itemCount++
     t.row.updatedAt = at(0)
   }
@@ -110,7 +112,7 @@ export async function startT3(home, projects = [
       if (c.modelSelection) Object.assign(t.row, { modelSelection: c.modelSelection, providerInstanceId: c.modelSelection.instanceId, runtimeMode: c.runtimeMode })
       Object.assign(t.row, { worktreePath: c.workspaceStrategy?.worktreePath, branch: c.workspaceStrategy?.branch })
       if (c.initialMessage) t.projection.messages = [{
-        id: c.initialMessage.messageId, role: 'user', createdBy: 'user', text: c.initialMessage.text, createdAt: at(0),
+        id: c.initialMessage.messageId, role: 'user', createdBy: 'user', text: c.initialMessage.text, createdAt: at(0), runId: t.row.latestRunId,
       }]
       threads.push(t)
       return
@@ -130,12 +132,14 @@ export async function startT3(home, projects = [
     }
     if (c.type === 'message.dispatch') {
       t.row.settledOverride = undefined
+      if (t.row.status !== 'running') t.row.latestRunId = 'run-' + c.messageId
       t.projection.messages.push({
         id: c.messageId,
         role: 'user',
         createdBy: 'user',
         text: c.text,
         createdAt: at(0),
+        runId: t.row.latestRunId,
       })
     }
     if (c.type === 'runtime-request.respond') {

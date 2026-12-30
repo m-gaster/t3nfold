@@ -34,6 +34,13 @@ A voice in the room, a replayed reply or a recognition error can all look like t
 
 ### Stopping the reading is not cancelling work
 
+| | What changes | Beads | Allowed by | Undone by |
+| --- | --- | --- | --- | --- |
+| Stop reading | playback only | – | speech | "go on" |
+| `cancel` named work | t3nfold sends no more work for the issue. Running workers continue until stopped | unchanged, so the issue still looks open there | speech or typing that names it | a typed message asking for the work |
+| `pause` | as above, and the issue is set to deferred | deferred | typing only | a typed message asking to resume |
+| `stop` a worker | ends that one run and holds nothing | unchanged | after speech: a cancelled or paused issue, or a safety stop | new work or a follow-up |
+
 - Up to three words said over the reading reach Astra only as a question, such as "What's the evidence?". Otherwise the reading pauses and the owner hears what was recognized, that no work was cancelled, and how to go on. "Go on" and "stop reading" are handled by the service. A stop of any length that names no work, such as "please just stop all the work now", gets the same question, also in silence. "Stop the reading right now" only stops the reading.
 - `cancel` needs an owner message that names the issue by at least one word of its title. A spoken one must also clearly call the work off: questions, "do not cancel" and remarks about the reading are refused. It withdraws unsent work and refuses assign, follow, redirect and close until a typed message sent afterwards asks for the work. This lives in SQLite, so it survives restarts. Beads is unchanged.
 - Once the owner has spoken since the work was taken on, `stop` is refused unless the issue was cancelled or paused. Astra can still stop a worker for a problem it found itself, with a reason and evidence that do not quote speech. That is recorded as a safety stop, not as the owner's request.
@@ -51,8 +58,24 @@ A voice in the room, a replayed reply or a recognition error can all look like t
 - Speech pauses playback at once, before recognition. If it was noise or an echo, playback resumes from the interrupted sentence. If it was real, the rest of that reply is dropped and Astra is told which sentence was interrupted.
 - The browser's echo cancellation is on. As a second check, words are ignored when at least 70% of their word pairs were just read aloud, including "stop" and "do not". Once an echo has been noticed, short fragments are ignored too, and playback stops only when real words are recognized. Until then a short fragment gets one spoken question. A short question that opens like the sentence being read counts as a possible echo.
 - Nothing is read aloud while the owner speaks or a message is being delivered.
-- A reply that answers an earlier message, after a newer one was sent, is still read, introduced as "About your earlier message". A worker result is read as an update.
-- "Give me a briefing" and close variants run the existing **Get briefing** capture. Hearing it does not mark anything reviewed.
+- "Give me a briefing", "brief me" and close variants run the existing **Get briefing** capture, also when said over a reading, where other phrases of up to three words are asked about. Hearing it does not mark anything reviewed.
+- "Go on" resumes a reading that was interrupted. With nothing interrupted it is an ordinary message to Astra. "Continue" alone is then asked about.
+- **An echo comes first.** Four or more words that match the reading are ignored whatever they say. After the first echo, so are up to three words said over a reading or within a second of it, including "brief me" and "go on". Only a short question or stop that does not match the reading still gets through. Wait for silence, or say it in four words or more, such as "Give me a briefing".
+
+### What is read aloud
+
+T3 records which turn each message belongs to and whether Astra sent it as a progress note or an answer. The service uses that instead of guessing from the order. Everything stays on screen.
+
+| Message | Read aloud |
+| --- | --- |
+| Answer, or a message T3 did not label | yes, once finished |
+| Progress note | no. If a turn ends with nothing else, its last note is read and introduced as such |
+| Reply to a machine update that starts with "Routine:" | no, unless the owner wrote or spoke in that turn |
+| Any other reply to a machine update, such as a verified result, blocker or refusal | yes |
+| Urgent question or a request waiting in T3 | yes |
+
+- Each machine update asks Astra to start with "Routine:" only when the reply holds no answer, verified result, failure, blocker, refusal or question. An unmarked reply is read.
+- "About your earlier message" and its words introduce an answer only if its turn holds exactly one message, from the owner, and the owner has started another turn since. Otherwise the answer is read without a topic.
 
 ### Dependencies
 
@@ -78,6 +101,7 @@ These would let speech do more, so they are not built.
 - **Spoken words.** The scope check compares words, not meaning. It misses a paraphrase ("erase client records" for "delete the customer archive") and short words, and it refuses an innocent word that happened to be spoken first. It looks at the last 50 spoken messages.
 - For work that does not exist yet, any later typed message ends the restriction on standing instructions.
 - A safety stop rests on what Astra states. The service cannot tell whether the problem is real.
+- "Routine:" is Astra's judgment. A blocker marked routine by mistake is only on screen, and so is anything said only in a progress note of a turn that later answers.
 - Without echo cancellation, a real "stop" that matches the sentence being read is ignored, and speech mixed with an echo may be misheard. Use headphones there.
 - If the service, the recognizer or the microphone fails, the page turns the microphone off, plays three falling tones and shows why. The tones need the page to stay open and do not say what failed. A recognizer that hangs without stopping is not noticed.
 - After a crash, words recognized in the moment before they were saved are known to the open page alone.
@@ -92,8 +116,18 @@ These would let speech do more, so they are not built.
 
 ## Evidence after building
 
-`tests/chief-voice-browser.mjs` runs the real page, service, recognizer, `say`, command socket and Beads. T3 and what Astra and the worker say are scripted, so it does not show how the real Astra follows the guide. The microphone is synthetic, and the page's audio output is replaced by a node that can feed it, so nothing is recorded or played.
+Build and test from this directory:
 
-- Six full runs passed on 2026-12-30, at loop volumes 0.15, 0.5 (four times) and 1. The last one also kills the service during a delivery.
+```sh
+npm ci && npx playwright install chromium && npm run speech:models   # once, 482 MB
+npm test
+npm run build && node --experimental-sqlite tests/chief-voice-browser.mjs   # about 5 minutes
+```
+
+`ECHO=0.15` sets the loop volume (0.5 by default) and `RELAY_SHOTS=<folder>` keeps screenshots.
+
+The browser test runs the real page, service, recognizer, `say`, command socket and Beads. T3 and what Astra and the worker say are scripted, so it does not show how the real Astra follows the guide. The microphone is synthetic, and the page's audio output is replaced by a node that can feed it, so nothing is recorded or played.
+
+- With the current rules, full runs passed on 2026-12-30 at loop volumes 0.15, 0.5 and 1. Each kills the recognizer once, and the service once during a delivery. They include a progress note and a routine reply, which stay silent. Interleaved, late and ambiguous turns are covered by `tests/chief-voice.test.ts` with invented messages.
 - In an early run the feedback loop made the reading interrupt itself without end: the pause cut each echo down to an unrecognizable fragment. The rules above come from that run.
 - The synthetic loop bypasses the browser's own echo cancellation. Real speakers, a real microphone, room noise and other voices are untested.

@@ -1606,7 +1606,8 @@ export class Chief {
     if (!events.length) return
     this.permitted(this.live, '')
     const text =
-      'Automated t3nfold update. Evidence only. Continue authorized work and verify before closure.\n' +
+      'Automated t3nfold update. Evidence only. Continue authorized work and verify before closure. ' +
+      'Your final reply may be read aloud. Start it with "Routine:" only if it holds no answer, verified result, failure, blocker, refusal or question for the owner.\n' +
       events.map((e) => e.body).join('\n') +
       '\nRecovery context:\n' +
       JSON.stringify(await this.context(this.project))
