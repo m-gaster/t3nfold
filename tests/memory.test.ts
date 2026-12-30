@@ -210,3 +210,12 @@ test('a delegated instruction can be found by T3 destination only while both cha
     false,
   )
 })
+
+test('remote search retains supervisor provenance without relabeling owner messages', async () => {
+  const { store, memory } = await setup()
+  const hit = async () => (await memory.search('turquoise')).items.find(item => item.ref === 'u')
+  assert.equal((await hit())?.kind, 'T3 message')
+  store.set('automatic/u', true)
+  assert.equal((await hit())?.kind, 'Supervisor instruction')
+  assert.equal((await hit())?.thread, 'env/t')
+})

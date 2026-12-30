@@ -45,7 +45,8 @@ export class MemorySearch {
     for (const hit of extra) {
       const t = tasks.find((t) => t.id === hit.thread)
       if (!t || !hit.text || (hit.ref && items.some((i) => i.thread === t.id && i.ref === hit.ref))) continue
-      items.push({ ...hit, title: redact(t.title), url: t.url, project: t.project })
+      const kind = hit.ref && this.store.get('automatic/' + hit.ref, false) ? 'Supervisor instruction' : hit.kind
+      items.push({ ...hit, kind, title: redact(t.title), url: t.url, project: t.project })
     }
     return { items, notice }
   }
