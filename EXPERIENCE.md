@@ -1,6 +1,6 @@
 # Returning to Astra (t3nfold-o1u.15)
 
-Status, 2026-12-30: the design is accepted and is being built in stages on `chief/experience`. The faults and measurements below describe the page at `bff539c`, before any stage.
+Status, 2026-12-30: the design is accepted and all five stages are built on `chief/experience`. It is not merged or live. The faults and measurements below describe the page at `bff539c`, before any stage.
 
 | Stage | State |
 | --- | --- |
@@ -8,7 +8,7 @@ Status, 2026-12-30: the design is accepted and is being built in stages on `chie
 | 2. Pages and layout | Built |
 | 3. Evidence | Built |
 | 4. Redirect | Built |
-| 5. Grouping | Not started |
+| 5. Grouping | Built |
 
 **Settled since the first review**
 
@@ -106,7 +106,7 @@ Opening any page sends nothing and marks nothing reviewed.
 - **Latest** goes to the end. It sits in the composer beside Send, in its own space, so it never covers a message. Every message stays in its place, so replies that cannot be matched with certainty are still read in order.
 - The owner's last message is the last one typed or spoken in the app, or typed in T3. If the loaded history has none, there is no link.
 
-**Grouping new routine turns.** This is a separate improvement, built last. It does nothing for existing history, because no earlier turn has the fixed line or the stored record number. Turns are grouped as "12 routine updates, 9:02 to 9:40: 5 assignments, 4 checks passed, 3 closures". Opening the group shows every original message in order, the records behind it and their threads. Nothing is deleted or rewritten.
+**Grouping new routine turns.** This is a separate improvement, built last. It does nothing for existing history, because no earlier turn has the fixed line or the stored record number. Neighbouring turns are grouped as "12 routine updates, 9:02 to 9:40: 5 assignments, 4 checks passed, 3 closures". Opening the group shows every original message in order, the records behind it and their threads. Nothing is deleted or rewritten.
 
 A turn is grouped only if **all** of these hold:
 
@@ -114,11 +114,11 @@ A turn is grouped only if **all** of these hold:
 2. The turn has finished, is not the latest one, and holds no owner, spoken or unrecognized message.
 3. No earlier message from the owner is still waiting for a finished reply.
 4. Every record made during the turn is an assignment, a follow-up, a finished worker report, a passing check or a closure, and there is at least one.
-5. Astra's whole reply is the fixed line "Routine update recorded."
+5. Astra's whole reply is exactly "Routine: update recorded."
 
 Everything else stays in full. That includes direct replies, acknowledgements, blockers, refusals, failed checks, test setups, decisions, spoken messages and anything unclear. A worker report is the worker's claim, and the group labels it that way.
 
-Rule 5 needs one sentence in Astra's guide: use that line when an automated turn leaves nothing to tell the owner. I chose it over judging the wording of replies, because a reader that looks for blockers in prose will sometimes miss one. If Astra writes anything else, the turn stays visible. Rule 4 needs each automated delivery to store the number of the last record before it. If any rule cannot be checked, the turn stays in full.
+Rule 5 needs one sentence in Astra's guide: use that line when an automated turn leaves nothing to tell the owner. I chose it over judging the wording of replies, because a reader that looks for blockers in prose will sometimes miss one. If Astra writes anything else, the turn stays visible. Rule 2 needs T3's run IDs, which show that no later message joined the turn. Rule 4 needs each message to Astra to store the number of the last record before it, and an automated one to store the records of the events it carries. A worker's report is judged with the message that brought it, not with the turn during which it arrived. Excluded records are left out, as everywhere. If any rule cannot be checked, the turn stays in full.
 
 ## Evidence
 
@@ -210,7 +210,7 @@ Each stage is its own reviewed commit series, with its cases passing before the 
 | 2. Pages and layout | Astra first, card moved to the page, last exchange, panels, phone layout, Talk, drafts | `web/main.tsx`, `web/style.css`, `web/index.html` | 1, 19 to 25 |
 | 3. Evidence | Comparison, review scope, addresses. Whole setups on the page and in what Astra receives | `src/server.ts`, `src/chief-briefing-synthesis.ts`, `web/evidence.ts` (new), `web/main.tsx` | 10 to 16 |
 | 4. Redirect | Label, own draft, recorded result | `web/main.tsx`, `src/chief.ts` | 17, 18 |
-| 5. Grouping | Fixed line, stored record number, groups | `src/chief-protocol.ts`, `src/chief.ts`, `src/chief-memory.ts`, `web/main.tsx` | 8, 9 |
+| 5. Grouping | Fixed line, stored record number, groups | `src/routine.ts` (new), `src/chief-protocol.ts`, `src/chief.ts`, `src/chief-memory.ts`, `web/main.tsx` | 8, 9 |
 
 Each stage updates its tests and `CHIEF.md`, `README.md` or `VOICE.md`. Existing tests that start on Focus or open the side panel change in stage 2.
 
@@ -269,6 +269,21 @@ All figures here come from mocked or isolated runs on 2026-12-30.
 - `tests/chief.test.ts` covers the hold, where a worker that can edit is refused and a read-only one is not, a paused issue, an unconfirmed direction across a restart, both exclusions, and the other objective's pass reading unverified afterwards.
 - `tests/experience-browser.mjs` covers separate drafts, a reload, a lost answer retried with the same command ID, and every wording of the result.
 - The issue ID in the label is never cut at any of the seven sizes. The label costs a line on phones. At 360 × 380 with a late banner and Talk on, the conversation is then 112 pixels high instead of 140.
+
+### Stage 5: grouping
+
+- `tests/routine.test.ts` covers the wording and the turn: the old wording "Routine update recorded.", other near copies, extra text before or after the line, an owner message before, during or after the turn, a start that the service did not send, missing run IDs, and the latest turn. All stay in full.
+- `tests/chief.test.ts` covers the records through the service. A worker report with a follow-up or a passing check is grouped. A failed check, a staged test, a decision, a remembered note that calls itself an assignment, and a turn without the stored number are not. Groups are the same after a restart, and excluded work is not named in one.
+- `tests/experience-browser.mjs` covers the page. Opening a group shows every message in order with the text the page showed before grouping, then its records and links to their threads. As before, an automated message reads "Worker activity received", and its full text is in T3.
+- Measured on one set of 40 invented automated turns, 32 of them marked as routine, with the same messages before and after:
+
+| Size | Rows before | Rows after | Screens before | Screens after |
+| --- | --- | --- | --- | --- |
+| 1360 × 850 | 82 | 26 | 12.9 | 4.3 |
+| 390 × 844 | 82 | 26 | 15.5 | 5.6 |
+
+- The share of 32 in 40 was chosen for the test. It does not predict how often the real Astra qualifies. Newly ready work is not on the list in rule 4, so a turn that brings it stays in full.
+- Nothing is grouped if the loaded history has no owner message, because rule 3 cannot then be checked.
 
 ## Acceptance criteria
 

@@ -12,6 +12,7 @@ import { modeFor } from './supervisor.js'
 import { Store, observes } from './store.js'
 import { canonical, redact, Rejected } from './t3.js'
 import type { Target, Thread, Message, Action } from './types.js'
+import { routineTurns, type Work } from './routine.js'
 import { Verification, type Receipt } from './verification.js'
 
 type Link = { project: string; issue: string; actor: string }
@@ -32,6 +33,9 @@ type Delivery = {
   superseded?: string
   /** From the microphone. Astra's reply is read aloud. An owner message with this mark is never authority. */
   spoken?: boolean
+  /** For messages to Astra: the last record before this one, and the records of the events it carries. */
+  after?: number
+  events?: number[]
   /** The question an owner message answers, as it stood before. */
   ask?: Choice
 }
@@ -458,6 +462,7 @@ export class Chief {
       url: this.live?.url,
       pending: this.live?.pending.map((p) => p.text),
       messages,
+      routine: this.routine(deliveries),
       error: this.lastError,
       summary: project ? this.memory.summary(project) : '',
       briefing,
@@ -486,6 +491,47 @@ export class Chief {
       instructions: this.authority.instructions,
       decisions: this.memory.recent(this.fleet.projects.map((p) => p.id), 20, 'decision'),
     }
+  }
+  /** Automated turns that recorded only routine work and that Astra had nothing to say about. */
+  private routine(deliveries: Delivery[]) {
+    const sent = new Map(deliveries.map((d) => [d.id, d]))
+    const woke = new Set(deliveries.flatMap((d) => d.events ?? []))
+    return routineTurns(
+      this.live?.messages ?? [],
+      (m) => {
+        const d = sent.get(m.id)
+        return d?.origin === 'event' && 'text' in d.action && redact(d.action.text) === m.text
+      },
+      (start, next) => {
+        const { after, events } = sent.get(start.id)!
+        const through = sent.get(next.id)?.after
+        if (after === undefined || through === undefined || !events || events.includes(0)) return
+        const projects = this.fleet.projects.map((p) => p.id)
+        // An event that arrived meanwhile belongs to the message that carried it.
+        const rows = [
+          ...events.flatMap((id) => this.memory.between(id - 1, id, projects)),
+          ...this.memory.between(after, through, projects).filter((r) => r.kind !== 'response' && !woke.has(r.id)),
+        ]
+        const found = new Map(this.briefings.records(rows.map((r) => r.id)).map((r) => [r.row.id, r]))
+        const work: Work[] = []
+        for (const row of rows) {
+          const source = found.get(row.id)
+          if (!source) return
+          // Each assignment also records the authority for it.
+          const launch = found.get(row.id - 1)?.row
+          if (row.kind === 'decision' && launch?.kind === 'assignment' && launch.thread === row.thread && row.text.startsWith('assign: ')) continue
+          const order = row.ref ? sent.get(row.ref) : undefined
+          const given = order?.origin === 'worker' && !!order.sent && !order.rejected
+          const kind = given && row.kind === 'assignment' ? 'assignment' : given && row.kind === 'follow' ? 'follow-up'
+            : source.kind === 'passed' ? 'check' : source.kind === 'closure' ? 'closure'
+            : row.kind === 'event' && row.key?.startsWith(`${row.project}/${row.issue}/result/`) &&
+              row.text.startsWith(row.issue + ' worker finished.') ? 'report' : undefined
+          if (!kind) return
+          work.push({ id: row.id, kind, issue: row.issue, text: source.text.slice(0, 240), url: source.url })
+        }
+        return work
+      },
+    )
   }
   /** The owner's latest message about each objective, and what Astra then recorded for its worker. */
   private directions(deliveries: Delivery[]) {
@@ -635,7 +681,7 @@ export class Chief {
           const target = this.fleet.target(this.project, this.cwd, 'astra')
           target.id = this.session
           delivery = {
-            id, target, origin: 'briefing', generation: this.generation, spoken,
+            id, target, origin: 'briefing', generation: this.generation, spoken, after: this.memory.last(),
             action: { type: 'reply', text: '', when: 'next' },
           }
           this.store.set('owner/' + id, 'Get a briefing since my last review.')
@@ -724,6 +770,7 @@ export class Chief {
         origin: 'owner',
         generation: next,
         spoken: !!voice || undefined,
+        after: this.memory.last(),
         ask,
         action: launch ? { type: 'delegate', text: body } : { type: 'reply', text: body, when: 'now' },
       }
@@ -1818,6 +1865,8 @@ export class Chief {
       origin: 'event',
       action: { type: 'reply', text, when: 'next' },
       generation: this.generation,
+      after: this.memory.last(),
+      events: events.map((e) => this.memory.keyed(String(e.project), String(e.key))),
     }
     this.transaction(() => {
       this.save(d)

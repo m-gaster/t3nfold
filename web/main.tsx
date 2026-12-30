@@ -13,6 +13,7 @@ import {
 import { createRoot } from 'react-dom/client'
 import type { BriefingEvidence, ChiefBriefingView } from '../src/chief-briefing.js'
 import type { Action, Chat, Decision, Message as Entry, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
+import type { RoutineTurn, Work } from '../src/routine.js'
 import { arrange, brief as inBrief, checks, compare, isNew, isRoutine, isSetup } from './evidence.js'
 import { verificationLabel } from './verification-label.js'
 import { attention as standingOf, incomplete, type Attention, type ChiefAsk, type Supervision as Supervising } from './attention.js'
@@ -1031,6 +1032,7 @@ type Chief = Supervising & {
   asked?: string
   opened?: ChiefBriefingView
   feedback?: string
+  routine?: RoutineTurn[]
   /** By objective: the owner's latest message about it, and what its worker was then told. */
   directions?: Record<string, { at?: string; state: Sent; given?: { state: Sent; text: string } }>
   information?: ChiefAsk[]
@@ -1145,6 +1147,41 @@ function ChiefSummary({ summary, put }: { summary: string; put: (c: Chief) => vo
 }
 
 // An unconfirmed message keeps its command, so sending it again cannot run it twice.
+const kinds: Record<Work['kind'], [string, string, string]> = {
+  assignment: ['assignment', 'assignments', 'Assignment'],
+  'follow-up': ['follow-up', 'follow-ups', 'Follow-up to the worker'],
+  report: ['worker claim', 'worker claims', 'Worker’s own claim'],
+  check: ['check passed', 'checks passed', 'Independent check passed'],
+  closure: ['closure', 'closures', 'Closure'],
+}
+/** Neighbouring routine turns as one line. Opening it shows every message as it was, and what was recorded. */
+function RoutineGroup({ turns, messages }: { turns: RoutineTurn[]; messages: Entry[] }) {
+  const records = turns.flatMap((t) => t.records)
+  const counts = Object.entries(kinds).flatMap(([kind, [one, many]]) => {
+    const n = records.filter((r) => r.kind === kind).length
+    return n ? [`${n} ${n === 1 ? one : many}`] : []
+  })
+  return (
+    <details className="routine" id={'r-' + messages[0].id}>
+      <summary>{plural(turns.length, 'routine update')}, {stamp(messages[0].at)} to {stamp(messages.at(-1)!.at)}: {counts.join(', ')}</summary>
+      {turns.map((turn) => (
+        <div key={turn.messages[0]}>
+          {messages.filter((m) => turn.messages.includes(m.id)).map((m) => <ChiefEntry key={m.id} entry={m} />)}
+          <ul>
+            {turn.records.map((r) => (
+              <li key={r.id}>
+                <strong>{kinds[r.kind][2]}</strong>{r.issue && ' · ' + r.issue}{' '}
+                {r.url && <a href={r.url} target="_blank" rel="noopener noreferrer" className="threadOpen">Open in T3</a>}
+                <p>{r.text}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </details>
+  )
+}
+
 async function tellChief(text: string, answer: { ask?: string; approve?: boolean } = {}) {
   const key = 'chief/' + JSON.stringify([text, answer])
   const command = attempts.get(key) ?? crypto.randomUUID()
@@ -1389,6 +1426,20 @@ type Side = keyof typeof panels
 const beside = matchMedia('(min-width: 900px)')
 const place = 'chief/place' // the message at the top of the conversation, unless you left it at the end
 
+/** The messages in order, with neighbouring routine turns together. */
+function conversation({ messages, routine = [] }: Chief) {
+  const turns = new Map(routine.flatMap((turn) => turn.messages.map((id) => [id, turn])))
+  const parts: (Entry | RoutineTurn[])[] = []
+  for (const m of messages) {
+    const turn = turns.get(m.id)
+    const last = parts.at(-1)
+    if (!turn) parts.push(m)
+    else if (!Array.isArray(last)) parts.push([turn])
+    else if (!last.includes(turn)) last.push(turn)
+  }
+  return parts
+}
+
 function ChiefPage({ chief, put, down, standing, request, covered, intent, handled, spot, look }: {
   chief?: Chief
   put: (c: Chief) => void
@@ -1433,7 +1484,8 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
     if (!l.clientHeight || !chief?.messages.length) return
     const end = () => { l.scrollTop = l.scrollHeight }
     const [id, past] = JSON.parse(drafts.get(place) ?? '[]') as [string?, number?]
-    let at = id ? document.getElementById(id) : null
+    const left = id ? document.getElementById(id) : null
+    let at = left?.closest<HTMLElement>('.routine') ?? left // grouped since you left
     if (!opened.current) {
       opened.current = true
       if (!at) {
@@ -1675,7 +1727,9 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
             )}
           </div>
         )}
-        {chief?.messages.map((m) => <ChiefEntry key={m.id} entry={m} />)}
+        {chief && conversation(chief).map((part) => Array.isArray(part)
+          ? <RoutineGroup key={part[0].messages[0]} turns={part} messages={chief.messages.filter((m) => part.some((t) => t.messages.includes(m.id)))} />
+          : <ChiefEntry key={part.id} entry={part} />)}
         {asks.map((ask, i) => (
           <article key={i} className="chief-ask">
             <strong>Astra is waiting for you</strong>

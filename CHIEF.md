@@ -28,6 +28,8 @@ Freeze verification status and coverage at capture. For open work, use only the 
 
 `view().directions` holds, for each issue, the owner's latest message sent with **Redirect** and the latest direction recorded for its worker after it. It reports sent, waiting or refused and changes nothing. The `redirect` operation keeps all its checks.
 
+`view().routine` lists automated turns that the page may group. The rules are in `src/routine.ts` and `Chief.routine`: the service sent the message, the turn is over, no owner is waiting, everything it recorded is routine, and Astra's whole reply is "Routine: update recorded." Every message stays in `view().messages`.
+
 A gap in active coverage (`tracker`, `issue`, `worker`, `conversation`, `updates`, `delivery`) prevents a quiet answer and clears when that part is next read. Incomplete history is separate. It qualifies the heading until the lost conversation returns, and nothing dismisses it. Excluded projects and threads are left out before either is worked out, and no message mentions them. See [EXPERIENCE.md](EXPERIENCE.md).
 
 ## Operational contract after review

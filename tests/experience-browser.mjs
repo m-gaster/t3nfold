@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
-import { ago, ask, briefing, calm, check, late, setup, snapshot, task } from './experience-fixture.mjs'
+import { ago, ask, briefing, calm, check, grouped, late, setup, snapshot, task } from './experience-fixture.mjs'
 
 const { createServer } = await import('vite')
 const shots = process.env.RELAY_SHOTS
@@ -552,8 +552,41 @@ try {
   await button('Close evidence').click()
   assert.equal(new URL(page.url()).hash, '')
 
+  // Routine turns, once the service marks them. The same messages are measured without and with the marks.
+  reset()
+  const { messages, routine } = grouped()
+  const reach = []
+  for (const [name, w, h] of [['desktop', 1360, 850], ['phone', 390, 844]]) {
+    await size(w, h)
+    for (const marks of [undefined, routine]) {
+      Object.assign(chief, { messages, routine: marks })
+      await load()
+      await log.locator('article').first().waitFor()
+      reach.push({ size: name, grouped: !!marks, rows: await log.evaluate((l) => [...l.children].filter((c) => c.id).length),
+        screens: await log.evaluate((l) => +(l.scrollHeight / l.clientHeight).toFixed(1)) })
+    }
+    // The owner's exchange and every turn that said something stay in full.
+    assert.deepEqual(await top(), ['m-owner-last', 0])
+    assert.equal(await log.locator('.routine').count(), 8)
+    assert.equal(await log.getByText('I sent the worker a correction.').filter({ visible: true }).count(), 8)
+    assert.equal(await log.getByText('Routine: update recorded.').filter({ visible: true }).count(), 0)
+    const first = log.locator('.routine').first()
+    await first.getByText(/^4 routine updates, .+ to .+: 1 assignment, 1 follow-up, 4 worker claims, 1 check passed, 1 closure$/).waitFor()
+    await shot('grouped-closed-' + name)
+    await first.locator('summary').click()
+    assert.deepEqual(await first.locator('article').evaluateAll((all) => all.map((e) => [e.id.slice(2), e.querySelector('p').innerText])),
+      messages.slice(2, 10).map((m) => [m.id, m.text]))
+    assert.equal(await first.getByText('Worker’s own claim').count(), 4)
+    assert.equal(await first.getByRole('link', { name: 'Open in T3' }).first().getAttribute('href'), 'https://app.t3.codes/threads/fixture/w0')
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await first.evaluate((e) => e.scrollIntoView())
+    await shot('grouped-open-' + name)
+  }
+  console.log(`Grouping, on the same 40 automated turns: ${routine.length} qualified.`)
+  console.table(reach)
+
   assert.deepEqual(errors, [])
-  console.log('Return to Astra passed: quiet, unknown, held, incomplete history, worker request, missed deadline, Talk, panels, drafts, place, evidence, redirect and every size.')
+  console.log('Return to Astra passed: quiet, unknown, held, incomplete history, worker request, missed deadline, Talk, panels, drafts, place, evidence, redirect, grouping and every size.')
 } finally {
   await browser?.close()
   await dev.close()

@@ -190,6 +190,12 @@ export class ChiefBriefings {
     return view
   }
 
+  /** Visible records with the labels that Evidence gives them. */
+  records(ids: number[]) {
+    const scope = this.scope()
+    return this.sources(scope, [...scope.projects.keys()], ids)
+  }
+
   /** Records that cannot be opened for a reason other than the owner's exclusions. */
   private missing(scope: ReturnType<ChiefBriefings['scope']>, projects: string[], found: number[]) {
     const excluded = this.memory.briefingEntries(projects, scope.threadProjects)

@@ -116,6 +116,23 @@ export class ChiefMemory {
     return clean
   }
 
+  /** The record made under this key, or zero. */
+  keyed(project: string, key: string) {
+    const hash = createHash('sha256').update(key).digest('hex')
+    return Number(this.store.db.prepare('select id from chief_memory where project = ? and key_hash = ?').get(project, hash)?.id ?? 0)
+  }
+
+  last() {
+    return Number(this.store.db.prepare('select coalesce(max(id), 0) id from chief_memory').get()!.id)
+  }
+
+  /** Every visible record after one ID and up to another. */
+  between(after: number, through: number, projects: string[]): Entry[] {
+    return this.store.db.prepare(`
+      select ${columns} from chief_memory where ${inScope} and id > ? and id <= ? order by id
+    `).all(...this.scope(projects).map((ids) => JSON.stringify(ids)), after, through).map(entry)
+  }
+
   review(through: number, projects: string[]): void {
     this.store.db.prepare(`
       update chief_memory set reviewed = 1 where id <= ? and reviewed = 0 and ${inScope}

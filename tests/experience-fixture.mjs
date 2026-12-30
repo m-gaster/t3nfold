@@ -46,6 +46,23 @@ export function history() {
   ]
 }
 
+/** The same exchange, then 40 turns from after grouping existed. The service marked 32 of them as routine. Every fifth told the owner something. */
+export function grouped() {
+  const messages = history()
+  const routine = []
+  for (let i = 0; i < 40; i++) {
+    const [start, reply] = messages.slice(2 + i * 2, 4 + i * 2)
+    if (i % 5 === 4) { reply.text = `Check ${i} failed. I sent the worker a correction.`; continue }
+    reply.text = 'Routine: update recorded.'
+    const at = { issue: 'app-' + i, url: url + 'w' + i }
+    routine.push({ messages: [start.id, reply.id], records: [
+      { id: 2 * i, kind: 'report', text: `app-${i} worker finished. Report only, verify independently.`, ...at },
+      { id: 2 * i + 1, kind: ['check', 'closure', 'assignment', 'follow-up'][i % 4], text: 'Recorded for app-' + i, ...at },
+    ] })
+  }
+  return { messages, routine }
+}
+
 export const task = (id, change = {}) => ({
   id: 'fixture/' + id, environmentId: 'fixture', projectId: 'p', project, title: 'Worker ' + id, url: url + id, repo: '/r', branch: 'b', cwd: '/r',
   agent: 'fixture', model: 'm', updated: ago(60), revision: 'r1', status: 'idle', settled: false,
