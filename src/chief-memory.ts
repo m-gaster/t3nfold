@@ -1,0 +1,127 @@
+import { createHash } from 'node:crypto'
+import type { SQLOutputValue } from 'node:sqlite'
+import type { Store } from './store.js'
+import { redact } from './t3.js'
+
+type MemoryRecord = {
+  project: string
+  issue?: string
+  thread?: string
+  ref?: string
+  kind: string
+  text: string
+  key?: string
+}
+
+export type Entry = MemoryRecord & { id: number; at: string; reviewed: boolean }
+
+const columns = 'id, at, reviewed, project, issue, thread, ref, kind, text, key'
+const inScope = `project in (select value from json_each(?))
+  and (thread is null or thread not in (select value from json_each(?)))`
+
+function entry(row: Record<string, SQLOutputValue>): Entry {
+  return {
+    id: Number(row.id),
+    at: String(row.at),
+    reviewed: row.reviewed === 1,
+    project: String(row.project),
+    kind: String(row.kind),
+    text: String(row.text),
+    ...(typeof row.issue === 'string' && { issue: row.issue }),
+    ...(typeof row.thread === 'string' && { thread: row.thread }),
+    ...(typeof row.ref === 'string' && { ref: row.ref }),
+    ...(typeof row.key === 'string' && { key: row.key }),
+  }
+}
+
+export class ChiefMemory {
+  constructor(private store: Store) {
+    store.db.exec(`
+      create table if not exists chief_memory (
+        id integer primary key,
+        at text not null,
+        reviewed integer not null default 0,
+        project text not null,
+        issue text,
+        thread text,
+        ref text,
+        kind text not null,
+        text text not null,
+        key text,
+        key_hash text,
+        unique(project, key_hash)
+      );
+      create index if not exists chief_memory_project_id on chief_memory(project, id);
+    `)
+  }
+
+  private scope(projects: string[]): [string[], string[]] {
+    const { excludedProjects, excludedThreads } = this.store.prefs()
+    const hidden = new Set(excludedThreads)
+    if (hidden.size || excludedProjects.length) {
+      for (const task of this.store.tasks()) {
+        if (
+          excludedProjects.includes(task.projectId) ||
+          [task.parentId, task.rootId].some((id) => id && excludedThreads.includes(id))
+        )
+          hidden.add(task.id)
+      }
+    }
+    return [projects.filter((project) => !excludedProjects.includes(project)), [...hidden]]
+  }
+
+  /** Returns zero when the source is excluded. A retry keeps the original entry and review marker. */
+  record({ project, issue, thread, ref, kind, text, key }: MemoryRecord): number {
+    const [allowed, hidden] = this.scope([project])
+    if (!allowed.length || (thread !== undefined && hidden.includes(thread))) return 0
+    // Distinct retry keys can have the same redacted display text.
+    const keyHash = key === undefined ? null : createHash('sha256').update(key).digest('hex')
+    const row = this.store.db.prepare(`
+      insert into chief_memory(at, project, issue, thread, ref, kind, text, key, key_hash)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(project, key_hash) do update set id = id
+      returning id
+    `).get(
+      new Date().toISOString(), project, issue === undefined ? null : redact(issue), thread ?? null,
+      ref === undefined ? null : redact(ref), redact(kind), redact(text),
+      key === undefined ? null : redact(key), keyHash,
+    )!
+    return Number(row.id)
+  }
+
+  search(query: string, projects: string[]): Entry[] {
+    const phrase = query.trim().toLowerCase()
+    const words = phrase.split(/\s+/).filter(Boolean)
+    const rows = this.store.db.prepare(`
+      select ${columns} from chief_memory where ${inScope} order by id desc
+    `).all(...this.scope(projects).map((ids) => JSON.stringify(ids)))
+    return rows.map(entry).flatMap((hit) => {
+      const content = `${hit.kind}\n${hit.text}`.toLowerCase()
+      const index = [content, hit.project, hit.issue, hit.thread, hit.ref, hit.key].join('\n').toLowerCase()
+      if (!words.every((word) => index.includes(word))) return []
+      const score = words.filter((word) => content.includes(word)).length + Number(content.includes(phrase))
+      return [{ hit, score }]
+    }).sort((a, b) => b.score - a.score || b.hit.id - a.hit.id).map(({ hit }) => hit)
+  }
+
+  summary(project: string, text?: string): string {
+    if (this.store.prefs().excludedProjects.includes(project)) return ''
+    const key = 'chief/summary/' + project
+    if (text === undefined) return this.store.get(key, '')
+    const clean = redact(text)
+    this.store.set(key, clean)
+    return clean
+  }
+
+  review(through: number, projects: string[]): void {
+    this.store.db.prepare(`
+      update chief_memory set reviewed = 1 where id <= ? and reviewed = 0 and ${inScope}
+    `).run(through, ...this.scope(projects).map((ids) => JSON.stringify(ids)))
+  }
+
+  recent(projects: string[], limit = 20): Entry[] {
+    return this.store.db.prepare(`
+      select ${columns} from chief_memory where ${inScope} order by id desc limit ?
+    `).all(...this.scope(projects).map((ids) => JSON.stringify(ids)), limit).map(entry)
+  }
+}
