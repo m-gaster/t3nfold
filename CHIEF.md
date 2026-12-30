@@ -61,6 +61,44 @@ State is derived on each read. One unreadable review shows as unknown and does n
 
 **Known limits.** Read-only is an instruction to Fable, not a T3 restriction. The verdict line shows that Fable finished, not that the review was good. A text-only proposal has no file to compare, so only changed criteria make it stale. If the service stops between creating a review task in Beads and storing its link, that task is not counted as a round.
 
+## Authority, decisions and cancellation
+
+**Goal.** Astra keeps a team's worth of work moving while the owner attends to one thing. The owner hears only what needs them, and can see why each step was taken. The design follows the reviews in t3nfold-bmk, t3nfold-c0q and t3nfold-4f2.
+
+**Authority.** `create`, `enroll`, `assign`, `resume` and the `proceed` and `review` routes each cite an owner message by ID, or `global` for the standing instructions in Autonomy, and give a reason. The service accepts only messages it recorded from the owner. Text that Astra stored, worker reports and reviews do not qualify. The service checks that the message exists. Astra judges whether it covers the work. Follow-ups, redirects, checks and stops within an assignment need no new citation.
+
+**Freshness.** Every owner message raises one global generation. So does a change to standing instructions, always-ask rules or autonomy. New commitments, decisions and dispatches need the current number. Unrelated owner messages can therefore force a recheck, which is cheaper than acting on stale instructions. Open decisions from an earlier generation are marked `recheck` in `status`.
+
+**Instructions.** Global ones are edited in Autonomy. `instruct` saves the owner's exact words for a project or one issue, with the message ID. The latest direct message comes first, then issue, project and global.
+
+| Route in `decide` | Use | Effect |
+| --- | --- | --- |
+| proceed | authorized and clear | recorded |
+| review | authorized, with a consequential ambiguity | holds edits and closure of the issue until `proceed` |
+| ask | authority unclear, an always-ask rule, or a choice only the owner can make | the same hold, and one question for the owner |
+| information | found outside the authorized scope | shown in the briefing, starts nothing |
+| withdraw | no longer applies, or already briefed | removed from the open list |
+
+- **Review.** Create the Fable round with the same `decision`. Agreement on the current version, with Astra's response recorded, clears the hold. Otherwise a reversible choice needs the unresolved disagreement in writing, and one marked `irreversible` waits for agreement or the owner. A review cannot clear an ask or information.
+- **Asks.** There is one per project, issue and decision name. Repeating it does not add another. It closes on the owner's answer, a later owner message that Astra cites, withdrawal, a pause or closure of the issue. An answered question is refused if asked again with the same criteria.
+- **Interrupts.** An ask waits in **Briefing and decisions** unless it has a future deadline, a cost of waiting and evidence. Then a banner shows in Focus and the Inbox. At the deadline it stops interrupting and Astra is told once. Nothing is sent outside the app.
+- **Always-ask rules.** They are checked against the issue criteria and the requested action before each dispatch, follow-up, check and closure. Tracking an issue is allowed and reports the rule. A direct prohibition such as "do not deploy" is not a request. Anything conditional or unclear counts as one. The **Approve** button on the ask lifts one rule for one issue with its current criteria. The command service has no such operation, so Astra cannot approve for the owner.
+
+**Cancellation is separate from stopping.** `pause` sets the Beads issue to `deferred`, keeps its claim, drops its unsent messages and withdraws its open asks. A decision waiting for review stays open. It lists the runs still active. `stop` ends one exact run and does not hold the issue. `resume` needs an owner message sent after the pause.
+
+An unsent message that is out of date is dropped and reported to Astra once. A refused stop is reported the same way and is never aimed at a later run. If an old attempt runs again after a pause, stop, closure or replacement, Astra is told once per run and cause. The service does not stop it, because the owner may have restarted it.
+
+**Record.** Each decision, assignment, pause and resumption goes to memory with its reason and the owner's words. The latest 20 decisions and assignments are in **Briefing and decisions**. Beads holds task state. SQLite holds the open decisions and approvals.
+
+**Known limits.**
+
+- The service cannot tell whether a cited message covers the work, whether a choice is consequential, or whether a discovery is out of scope. Those are Astra's judgments, visible in the record.
+- A follow-up already accepted by T3 can wait in T3's own queue. The service cannot withdraw it. It reports the run if that message restarts a stopped worker.
+- Rules match phrases, not meaning. "Schema" does not match "table layout".
+- A pause covers one issue and its reviews. Dependent issues that are already open need their own pause.
+- A hold blocks new edits and closure. It does not block a follow-up to a worker that is already assigned.
+- An existing Astra conversation gets this guide with the owner's next message. Until then its older requests are refused with an explanation.
+
 ## Local evidence
 
 The T3 protocol probe on 2026-12-30 selected codex / gpt-6.3-astra in the chief/runtime worktree. A fresh client read the same conversation after each turn. The first run reported 89d8468, the correct path and roadmap heading. The second recalled “kingfisher” and returned the exact package test script. T3 recorded completed command_execution items for both runs. See [the probe](https://app.t3.codes/threads/2bb4911f-4a4b-462e-9323-84a2499ee135/8300ee08-ac3a-4bf6-9846-64e466827621). Fable 5.2 reviewed independently through the installed Claude provider. The design accepts a dependency on T3 availability and model access.
