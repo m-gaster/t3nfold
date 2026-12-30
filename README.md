@@ -25,7 +25,7 @@ t3nfold reads the file on each request and shows the action buttons within 30 se
 
 ## Use
 
-Choose **New chat** (the plus on mobile) or press **N**. **Project** lists projects by most recent chat activity, with unused projects last. Type to filter, then click a result or use the arrow keys and Enter. Enter your first message and choose **Start chat**. The conversation opens in the project’s main folder. Pick a **Model** from those available in T3, or keep the project default, which comes from the project or its latest chat along with settings such as effort. Permissions come from that chat. A project with no chats can use the latest available model and asks before acting.
+Choose **New chat** (the plus on mobile) or press **N**. **Project** lists projects by most recent chat activity, with unused projects last. Type to filter, then click a result or use the arrow keys and Enter. Enter your first message and press Return, or choose **Start chat**. Shift+Return adds a line. The conversation opens in the project’s main folder. Pick a **Model** from those available in T3, or keep the project default, which comes from the project or its latest chat along with settings such as effort. Permissions come from that chat. A project with no chats can use the latest available model and asks before acting.
 
 Use **⌘1–9** to choose a project, open an inbox or search result, or pick an answer, message delivery time or default supervision mode. The numbers follow the filtered list. Selecting an answer leaves it for you to send. Browsers that reserve these shortcuts for tab switching may intercept them.
 
