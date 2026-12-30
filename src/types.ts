@@ -1,4 +1,4 @@
-export type Message = { id: string; role: 'user' | 'assistant' | 'system'; text: string; at: string; run?: string; spoken?: boolean; interim?: boolean; from?: 'agent'
+export type Message = { id: string; role: 'user' | 'assistant' | 'system'; text: string; at: string; run?: string; spoken?: boolean; interim?: boolean; ended?: boolean; from?: 'agent'
   /** The objective the owner chose with Redirect. `group` is its key in the briefing. */
   about?: { issue: string; briefing: string; group: string }
   /** Worker reports that Astra answered only with the fixed routine line. */
