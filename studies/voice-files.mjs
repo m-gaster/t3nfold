@@ -1,9 +1,24 @@
-// Feasibility study: spoken conversation tested only with audio files. No microphone, speaker, sign-in or network.
-// Run: npm run build && node --experimental-sqlite studies/voice-files.mjs [output folder]
+// Feasibility study: spoken conversation tested only with audio files. No microphone, speaker or sign-in.
 //
-// Real: Chrome's microphone path, web/voice.ts, /api/voice, src/voice.ts, WebRTC audio both ways,
+// Run from the repository root, with a small fixed environment:
+//   npm run build
+//   env -i PATH="$PATH" HOME="$HOME" USER="$USER" TMPDIR=/private/tmp LANG=en_US.UTF-8 \
+//     node --experimental-sqlite studies/voice-files.mjs /private/tmp/voice-files-out
+// Needs macOS, ffmpeg, Playwright's Chromium, and T3 Code (Beta) with its English speech model downloaded.
+//
+// Real: Chrome's microphone path fed from a file, web/voice.ts, /api/voice, src/voice.ts, WebRTC audio both ways,
 //       speech recognition (Parakeet), speech detection (Silero) and macOS speech written by `say -o`.
 // Stand-ins: the `codex` command, Astra, T3, and the step that hands final words to Astra, which t3nfold lacks.
+//
+// What a pass does not show:
+// - Interruption in the product. The far-end stand-in detects speech and calls its own hush(). src/voice.ts leaves
+//   interruption to OpenAI's voice service, which is not used here.
+// - Echo. The reply never feeds back into the microphone file, so a reply interrupting itself is untested.
+// - Delivery to Astra. Nothing calls the real /api/chief. A small local server copies only its repeated-ID rule.
+// - Repeated final words. Each final event gets a new UUID. Sending one request twice is accepted once, but the same
+//   final event arriving twice would get two UUIDs and be accepted twice. No run produces that case.
+// - A stable setup. Recognition uses private files inside the T3 Code app and its data folder, with no supported
+//   interface. An app update can break this script.
 import { chromium } from 'playwright'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -31,7 +46,7 @@ const until = async (what, test, limit = 60000) => {
   for (const end = Date.now() + limit; !test(); await wait(20)) if (Date.now() > end) throw Error('Timed out: ' + what)
 }
 
-// --- Offline recognition: the engine and models T3 Code already installed. The app is only read.
+// --- Offline recognition: private files of the installed T3 Code, only read. An app update can move or change them.
 async function recognizer() {
   const app = process.env.T3_RESOURCES ?? '/Applications/T3 Code (Beta).app/Contents/Resources'
   const models = join(homedir(), '.t3/userdata/speech/models')
@@ -107,7 +122,7 @@ wav(join(out, 'microphone.wav'), mic)
 const { session, vad } = await recognizer()
 note('models ready')
 
-// --- Astra stand-in. Same contract as POST /api/chief: a repeated command UUID is accepted once.
+// --- Astra stand-in. It is not /api/chief. It copies one rule: a repeated command UUID is accepted once.
 const astra = { requests: [], accepted: new Map() }
 const astraServer = createServer(async (req, res) => {
   if (req.method === 'GET') return res.setHeader('content-type', 'text/html').end('<title>Voice stand-in</title>') // a local page for the far end
@@ -174,7 +189,7 @@ async function frame(pcm) {
   if (!turn) {
     if (over < 3) return // 96 ms of speech starts a turn
     note('speech detected', { whileReplying: playing })
-    if (playing) await peer.evaluate(() => hush())
+    if (playing) await peer.evaluate(() => hush()) // the stand-in interrupts itself; the product has no such step
     turn = { stream: await session.stream({ timestamps: 'none' }), shown: '' }
     for (const p of recent) await turn.stream.feed(p)
     return
@@ -284,7 +299,8 @@ const productPage = () => {
     return new Response(theirs, res)
   }
 }
-// The missing delivery step. Each message is sent twice, as after a lost response, with one command UUID.
+// The missing delivery step. The UUID belongs to this call, so its two requests count once.
+// Two final events with the same words would count twice.
 const final = async (text) => {
   const body = JSON.stringify({ text, command: randomUUID() })
   for (let n = 0; n < 2; n++) await fetch(astraUrl, { method: 'POST', body })
@@ -298,7 +314,8 @@ try {
   const port = String(await listen(spare)) // other sessions run tests on fixed ports
   spare.close()
   server = spawn(process.execPath, ['--experimental-sqlite', 'build/src/server.js'], {
-    env: { ...process.env, PATH: bin + ':' + process.env.PATH, HOME: home, RELAY_HOME: home, RELAY_PORT: port, RELAY_MODEL: '', RELAY_SUPERVISOR: '' },
+    // Nothing else is inherited: a T3NFOLD_ROOTS from the caller would hide the sample tasks.
+    env: { PATH: bin + ':' + process.env.PATH, TMPDIR: tmpdir(), LANG: 'en_US.UTF-8', HOME: home, RELAY_HOME: home, RELAY_PORT: port, RELAY_MODEL: '', RELAY_SUPERVISOR: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   await Promise.race([once(server.stdout, 'data'), once(server, 'exit').then(() => { throw Error('t3nfold exited') })])
