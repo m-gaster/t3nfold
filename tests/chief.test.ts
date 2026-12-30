@@ -2446,6 +2446,10 @@ test('through the command tool, unclear speech cancels and stops nothing, and a 
     ['Drop it in the import guide folder.', guide, writer],
     ['If the export fails, cancel it.', f.issue.id, thread],
     ['Stop the playback and explain the export.', f.issue.id, thread],
+    ['No, cancel the import guide work.', guide, writer],
+    ['Cancel the update.', guide, writer],
+    ['Stop the update work.', guide, writer],
+    ['Cancel the change task.', f.issue.id, thread],
   ]) {
     const ref = await hear(words)
     await assert.rejects(tool({ op: 'cancel', issue, ref, text: 'Cancelled aloud' }), /Nothing was cancelled/, words)
@@ -2471,10 +2475,11 @@ test('through the command tool, unclear speech cancels and stops nothing, and a 
 test('only a plain order that names the work calls it off', () => {
   const guide = 'Update the import guide'
   for (const text of [
-    'Cancel the import guide.', 'No, cancel the import guide work.', "I'd like to cancel the import guide.", 'Stop working on the import guide.',
+    'Cancel the import guide.', 'Yes, cancel the import guide work.', 'Cancel the update of the import guide.', "I'd like to cancel the import guide.", 'Stop working on the import guide.',
     'Stop the import guide worker, please.', 'Go ahead and drop the import guide task.', 'Call off the import guides, thank you.',
   ]) assert.equal(cancels(text, guide), true, text)
   for (const text of [
+    'No, cancel the import guide work.', 'No. No, stop the import guide work.', 'Cancel the update.', 'Cancel the updates task.', 'Stop updating.',
     'Cancel it.', 'Cancel the work.', 'Cancel the important work.', 'Cancel the import guide?', 'Can you cancel the import guide?',
     'Cancel the import guide. Actually, wait.', 'Cancel the import guide unless it is nearly done.', 'Cancel the import guide and the export.',
     'Cancel the import guide tests.', 'Stop the import guide.', 'Drop the import guide.', 'Stop the import guide from being deleted.',

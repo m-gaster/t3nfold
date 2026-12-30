@@ -87,11 +87,13 @@ export function onlySpoken(request: string, spoken: string, known: string) {
 }
 export const asks = /^\W*(?:(?:and|so|but|ok|okay|well|wait)\W+)?(?:what|why|how|who|whose|when|where|which|is|are|was|were|did|does|has|have you|do (?:you|we|they)|should|any)\b/i
 const order = new RegExp(
-  '^(?:(?:ok|okay|yes|no|hey|astra|actually|please|just|now) )*' +
+  '^(?:(?:ok|okay|yes|hey|astra|actually|please|just|now) )*' +
   '(?:(?:lets|go ahead and|i want to|i want you to|i need you to|id like to|id like you to) )?(?:(?:please|just) )*' +
   '(cancel|abandon|call off|stop|halt|drop|scrap) (.+?)' +
   '(?: (?:please|now|right now|right away|immediately|completely|entirely|astra|thanks|thank you))*$',
 )
+// What a task does to its subject. "Cancel the update" could mean any of them.
+const authoring = /^(?:add|adjust|build|chang|check|clean|correct|creat|delet|develop|document|draft|edit|finish|fix|implement|improv|investigat|mak|mov|prepar|refactor|remov|renam|repair|replac|review|revis|rewrit|test|tidy|updat|upgrad|verif|writ)(?:e|es|s|ed|d|y|ies|ied|ing)?$/
 const joins = /^(?:and|or|but|if|unless|when|while|until|till|once|after|before|except|only|without|instead|not|never)$/
 const twoWays = /^(?:cancel|abandon|call|stop|halt|drop|scrap|reading|talking|speaking|briefing|playback|audio|voice)/
 /**
@@ -108,7 +110,7 @@ export function cancels(text: string, title: string) {
   // "Drop the export column" can be the task itself, and "stop the briefing" the reading.
   const clear = /^(?:cancel|abandon|call off)$/.test(verb) && ![...said, ...subject].some((w) => twoWays.test(w))
   return (work || clear) && !said.some((w) => joins.test(w)) &&
-    said.some((w) => w.length > 3 && !generic.test(w) && inTitle(w)) &&
+    said.some((w) => w.length > 3 && !generic.test(w) && !authoring.test(w) && inTitle(w)) &&
     said.every((w) => inTitle(w) || /^(?:the|that|this|all|my|our|on|for|of|work|working|workers?|tasks?|jobs?|issue)$/.test(w))
 }
 
