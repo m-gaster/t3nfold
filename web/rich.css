@@ -1,0 +1,12 @@
+/* Lists and tables in Astra's replies. They are spans, because a reply is a paragraph. */
+.richList{display:block;margin:4px 0}
+.richList>*{display:list-item;margin:3px 0 3px 2em;list-style:disc}
+.richList>:has(>.richNumber){list-style:none}
+.richList ::marker{color:var(--sub)}
+.richNumber{display:inline-block;min-width:2em;margin-left:-2em;padding-right:.35em;color:var(--sub);font-variant-numeric:tabular-nums}
+.richTable{display:block;max-width:100%;margin:8px 0;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;scrollbar-color:#d6dbd2 transparent}
+.richTable:focus-visible{outline:2px solid #6b8a78;outline-offset:3px}
+.richTable>*{display:table;border-collapse:collapse;font-size:.95em;line-height:1.5;overflow-wrap:normal}
+.richTable [role=row]{display:table-row;border-bottom:1px solid var(--line)}
+.richTable :is([role=columnheader],[role=cell]){display:table-cell;min-width:5em;padding:6px 18px 6px 0;vertical-align:top}
+.richTable [role=columnheader]{color:var(--sub);font-weight:600}
