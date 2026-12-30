@@ -2,7 +2,6 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
 const target = 'http://127.0.0.1:' + (process.env.RELAY_PORT || 4189)
-const dev = 'http://127.0.0.1:5173'
 
 export default defineConfig({
   root: 'web',
@@ -23,8 +22,12 @@ export default defineConfig({
         changeOrigin: true,
         // Only the dev page's own origin is translated, so the server still refuses other sites.
         configure: (proxy) =>
-          void proxy.on('proxyReq', (req) => {
-            if (req.getHeader('origin') === dev) req.setHeader('origin', target)
+          void proxy.on('proxyReq', (req, incoming) => {
+            const port = incoming.socket.localPort
+            const host = incoming.headers.host
+            if ((host === `127.0.0.1:${port}` || host === `localhost:${port}`) &&
+                incoming.headers.origin === 'http://' + host)
+              req.setHeader('origin', target)
           }),
       },
       // The page renews its session with fetch('/'), which must reach the server. Opening the page stays with Vite.

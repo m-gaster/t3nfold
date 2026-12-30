@@ -1,5 +1,6 @@
 import { Store } from '../build/src/store.js'
 import { requestKey } from '../build/src/supervisor.js'
+import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -427,6 +428,7 @@ try {
   await shows('Stopped: Update the import guide')
   assert.equal(t3.calls.at(-1).type, 'thread.stop')
   await shot('settle-chat')
+  await p.context().clearCookies() // server restarts expire the session before an action
   await press('Settle chat')
   await said('Chat settled in T3')
   assert.equal(t3.calls.at(-1).type, 'thread.settle')
@@ -475,6 +477,27 @@ try {
   assert.equal(launched.threadId, launched.commandId)
   assert.equal(launched.tag, 'orchestration.launchThread')
   await p.locator('main', { hasText: 'Review the setup guide' }).waitFor()
+
+  // Exercise the real development proxy with both loopback addresses and the isolated T3.
+  process.env.RELAY_PORT = '4197'
+  const dev = await createServer({ server: { port: 0, hmr: false } })
+  try {
+    await dev.listen()
+    const port = dev.httpServer.address().port
+    for (const host of ['127.0.0.1', 'localhost']) {
+      const origin = 'http://' + host + ':' + port
+      await p.request.get(origin + '/')
+      const action = { id: 'fixture/' + launched.threadId, command: crypto.randomUUID(),
+        action: { type: host === 'localhost' ? 'settle' : 'stop' } }
+      const send = (from) => p.request.post(origin + '/api/act', { data: action, headers: { origin: from } })
+      assert.equal((await send('https://example.org')).status(), 403)
+      assert.equal((await send(origin)).status(), 200)
+    }
+    assert.equal(t3.calls.at(-1).type, 'thread.settle')
+    assert.equal(t3.calls.at(-1).threadId, launched.threadId)
+  } finally {
+    await dev.close()
+  }
 
   // A read-only grant hides every action.
   t3.scopes = ['orchestration:read']

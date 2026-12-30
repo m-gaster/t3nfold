@@ -42,7 +42,7 @@ const laterHours = 4
 
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const json = body === undefined ? undefined : JSON.stringify(body)
-  const res = await fetch(
+  const request = () => fetch(
     path,
     json === undefined
       ? {}
@@ -53,10 +53,21 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
           keepalive: json.length < 20000, // lets a draft finish saving as the tab closes; browsers cap this at 64 KB
         },
   )
-  if (!res.ok)
-    throw new Error((await res.json().catch(() => null))?.error ?? 't3nfold could not do this. Try again.', {
-      cause: res.status,
-    })
+  let res = await request()
+  // A server restart invalidates the session before the next state poll can renew it.
+  // A 401 is returned before the server reads the command.
+  if (res.status === 401) {
+    await fetch('/')
+    res = await request()
+  }
+  if (!res.ok) {
+    const message = (await res.json().catch(() => null))?.error
+    const reason = res.status === 401 ? 'The session expired. Reload t3nfold.'
+      : res.status === 403 ? 'Access denied. Open t3nfold from its local address.'
+      : res.status === 404 ? 'This item is no longer available. Refresh the inbox.'
+      : `t3nfold could not complete the request (HTTP ${res.status}).`
+    throw new Error(message || reason, { cause: res.status })
+  }
   return res.json()
 }
 // An unconfirmed action keeps its id, so T3 runs it once however often it is retried.
