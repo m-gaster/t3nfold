@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Action, Chat, Decision, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
+import type { Action, Chat, Decision, Message as Entry, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
 import { MemorySearch } from './MemorySearch.js'
 import { converse, type Turn } from './voice.js'
 
@@ -957,6 +957,279 @@ function Discussion({ task, context, onClose }: { task: Task; context: () => voi
   )
 }
 
+// Astra, the supervisor. One conversation, which T3 keeps running after this page closes.
+
+type Chief = {
+  online: boolean
+  status: string
+  url?: string
+  messages: Entry[]
+  error?: string
+  pending?: string[] // requests from Astra that wait for your answer in T3
+  summary: string
+}
+const chiefApi = (body?: { text: string; command: string } | { summary: string }) =>
+  serial('chief', () => api<Chief>('/api/chief', body))
+const chiefStates: Record<string, string> = {
+  running: 'Working',
+  idle: 'Ready',
+  connecting: 'Connecting…',
+  error: 'Stopped by an error',
+  stopped: 'Stopped',
+  unknown: 'Status unknown',
+}
+const stamp = (iso: string) =>
+  new Date(iso).toDateString() === new Date().toDateString()
+    ? clock(iso)
+    : new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+
+function ChiefEntry({ entry: { role, text, at } }: { entry: Entry }) {
+  const long = role === 'system' && (text.length > 240 || text.split('\n').length > 4)
+  return (
+    <article className={'chief-' + role}>
+      <strong>{role === 'user' ? 'You' : role === 'assistant' ? 'Astra' : 'Machine update'}</strong>{' '}
+      <time dateTime={at}>{stamp(at)}</time>
+      {long ? (
+        <details>
+          <summary>{text.trim().split('\n')[0].slice(0, 140)}…</summary>
+          <p>{text}</p>
+        </details>
+      ) : (
+        <p>{text}</p>
+      )}
+    </article>
+  )
+}
+
+function ChiefSummary({ summary, put }: { summary: string; put: (c: Chief) => void }) {
+  const key = 'chief/summary'
+  const [text, setText] = useState(drafts.get(key)) // undefined unless you are editing
+  const [shown, setShown] = useState(text !== undefined)
+  const { busy, run, alert } = useRequest()
+  const edit = (value: string) => {
+    setText(value)
+    drafts.set(key, value)
+  }
+  const stop = () => {
+    setText(undefined)
+    drafts.delete(key)
+  }
+  return (
+    <section className="chiefSummary">
+      <button className="link" aria-expanded={shown} onClick={() => setShown(!shown)}>
+        Working summary <Icon name="right" size={15} />
+      </button>
+      {shown &&
+        (text === undefined ? (
+          <>
+            <p>{summary || 'Nothing here yet. Add anything Astra should keep in mind.'}</p>
+            <button
+              className="link"
+              onClick={() => {
+                drafts.set('chief/base', summary)
+                edit(summary)
+              }}
+            >
+              Edit summary
+            </button>
+          </>
+        ) : (
+          <form
+            className="act"
+            onSubmit={(e) => {
+              e.preventDefault()
+              run(async () => {
+                put(await chiefApi({ summary: text }))
+                stop()
+              })
+            }}
+          >
+            <textarea
+              autoFocus
+              rows={6}
+              aria-label="Working summary"
+              value={text}
+              readOnly={busy}
+              onChange={(e) => edit(e.target.value)}
+            />
+            {summary !== drafts.get('chief/base') && (
+              <p className="note" role="status">
+                The summary changed while you were editing. Saving replaces this version: “{summary}”
+              </p>
+            )}
+            {alert}
+            <div>
+              <button className="primary" disabled={busy}>
+                {busy ? 'Saving…' : 'Save summary'}
+              </button>
+              <button type="button" className="quiet" disabled={busy} onClick={stop}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        ))}
+    </section>
+  )
+}
+
+function ChiefChat({ onClose }: { onClose: () => void }) {
+  const [chief, put] = useState<Chief>()
+  const [down, setDown] = useState('')
+  const [text, setText] = useState(drafts.get('chief') ?? '')
+  const { busy, run, alert } = useRequest()
+  const log = useRef<HTMLDivElement>(null)
+  const atEnd = useRef(true)
+  const asks = chief?.pending ?? []
+  useEffect(() => {
+    let timer = 0,
+      stopped = false
+    const poll = async () => {
+      try {
+        put(await chiefApi())
+        setDown('')
+      } catch (e) {
+        setDown((e as Error).cause ? (e as Error).message : 't3nfold is not responding.')
+      }
+      if (!stopped) timer = window.setTimeout(poll, 2000)
+    }
+    poll()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [])
+  // Follow new messages unless you have scrolled up to read.
+  useLayoutEffect(() => {
+    if (atEnd.current) log.current!.scrollTop = log.current!.scrollHeight
+  }, [chief?.messages.length, chief?.messages.at(-1)?.text, asks.length])
+  const working = !down && !asks.length && chief?.online && chief.status === 'running'
+  const send = () =>
+    run(async () => {
+      const key = 'chief/' + text
+      const command = attempts.get(key) ?? crypto.randomUUID()
+      attempts.set(key, command)
+      try {
+        const next = await chiefApi({ text, command })
+        atEnd.current = true
+        put(next)
+      } catch (e) {
+        if ((e as Error).cause === 409) attempts.delete(key)
+        throw e
+      }
+      attempts.delete(key)
+      drafts.delete('chief')
+      setText('')
+    })
+  return (
+    <Dialog title="Astra" className="chat chief" onClose={onClose}>
+      <div className="subnav">
+        <span role="status" className={'chiefStatus' + (working ? ' working' : '')}>
+          {!chief
+            ? down
+              ? 'Unavailable'
+              : 'Connecting…'
+            : down
+              ? 'Not responding'
+              : !chief.online
+                ? 'T3 is offline'
+                : asks.length
+                  ? 'Waiting for you'
+                  : (chiefStates[chief.status] ?? (chief.status || 'Ready'))}
+        </span>
+        {chief?.url && (
+          <a href={chief.url} target="_blank" rel="noopener noreferrer" className="threadOpen">
+            <Icon name="thread" size={16} />
+            Open in T3
+          </a>
+        )}
+      </div>
+      {chief && <ChiefSummary summary={chief.summary} put={put} />}
+      <div
+        className="messages"
+        ref={log}
+        role="log"
+        aria-label="Conversation with Astra"
+        tabIndex={0}
+        onScroll={(e) => {
+          const { scrollHeight, scrollTop, clientHeight } = e.currentTarget
+          atEnd.current = scrollHeight - scrollTop - clientHeight < 40
+        }}
+      >
+        {chief && !chief.messages.length && !asks.length && (
+          <div className="chiefEmpty">
+            {chief.status === 'connecting' ? (
+              <p>Your conversation appears here as soon as T3 lists it.</p>
+            ) : (
+              <>
+                <h3>What should Astra take on?</h3>
+                <p>Describe the outcome you want. Astra keeps working after you close this page.</p>
+              </>
+            )}
+          </div>
+        )}
+        {chief?.messages.map((m) => <ChiefEntry key={m.id} entry={m} />)}
+        {asks.map((ask, i) => (
+          <article key={i} className="chief-ask">
+            <strong>Astra is waiting for you</strong>
+            <p>{ask}</p>
+            {chief!.url && (
+              <a href={chief!.url} target="_blank" rel="noopener noreferrer" className="threadOpen">
+                Answer in T3
+              </a>
+            )}
+          </article>
+        ))}
+      </div>
+      <div className="writer">
+        {(down || chief?.error) && (
+          <p className="note failed" role="alert">
+            {down ? down + (chief ? ' Showing the last update.' : ' Trying again…') : chief!.error}
+          </p>
+        )}
+        {alert}
+        <form
+          className="reply"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!busy && text.trim()) send()
+          }}
+        >
+          <textarea
+            data-autofocus
+            rows={2}
+            aria-label="Message to Astra"
+            placeholder={working ? 'Add to or change what Astra is doing' : 'Give Astra an objective or ask a question'}
+            value={text}
+            readOnly={busy}
+            onChange={(e) => {
+              setText(e.target.value)
+              drafts.set('chief', e.target.value)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                e.currentTarget.form!.requestSubmit()
+              }
+            }}
+          />
+          <div className="replyFoot">
+            <small>
+              {busy
+                ? 'Sending…'
+                : working
+                  ? 'Astra is working. Your message steers its current work.'
+                  : 'Enter to send, Shift+Enter for a new line'}
+            </small>
+            <button className="primary" aria-label="Send" disabled={busy || !text.trim()}>
+              <Icon name="send" />
+            </button>
+          </div>
+        </form>
+      </div>
+    </Dialog>
+  )
+}
+
 // Acting in T3 yourself. Every action here starts from a button press and names one thread.
 
 /** The request on screen: approvals first, matching the headline. */
@@ -1769,6 +2042,7 @@ function Autonomy({
 }
 
 const shortcuts = [
+  ['Talk to Astra', 'A'],
   ['New chat', 'N'],
   ['Choose a numbered option', '⌘1–9'],
   ['Inbox', 'I'],
@@ -2059,7 +2333,7 @@ type Panel =
   | { kind: 'inbox'; tab: Tab }
   // Keep the Inbox mounted on its current tab while another dialog is open.
   | { kind: TaskPanel; task: Task; over?: Tab }
-  | { kind: 'memory' | 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new'; task?: Task; over?: Tab }
+  | { kind: 'chief' | 'memory' | 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new'; task?: Task; over?: Tab }
 
 function Briefing({ task }: { task: Task }) {
   const [expanded, setExpanded] = useState(false)
@@ -2187,6 +2461,7 @@ function App() {
     if (panel && k === 'f') return setPanel(undefined)
     if (panel && panel.kind !== 'inbox') return
     const run: Record<string, (() => void) | undefined> = {
+      a: () => setPanel({ kind: 'chief', over: inboxTab }),
       m: () => setPanel({ kind: 'memory', over: inboxTab }),
       '?': () => setPanel({ kind: 'keys', over: inboxTab }),
       n: snap.canAct ? () => setPanel({ kind: 'new', task: now, over: inboxTab }) : undefined,
@@ -2239,6 +2514,15 @@ function App() {
   )
   const workspace = (over?: Tab, preview?: Task) => (
     <nav aria-label="Workspace">
+      <button
+        className="chiefNav"
+        aria-label="Talk to Astra"
+        title="Talk to Astra (A)"
+        onClick={() => setPanel({ kind: 'chief', over })}
+      >
+        <Icon name="chat" />
+        <span>Astra</span>
+      </button>
       {(!snap || snap.canAct) && (
         <button
           className="primary newChat"
@@ -2264,11 +2548,12 @@ function App() {
       {!over && (
         <button
           className="inbox"
+          aria-label="Inbox"
           disabled={!snap}
           onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}
         >
           <Icon name="inbox" size={19} />
-          Inbox
+          <span>Inbox</span>
         </button>
       )}
       <button
@@ -2365,6 +2650,9 @@ function App() {
                 onClick={() => setPanel({ kind: 'inbox', tab: laterTasks.length ? 'Later' : 'All' })}
               >
                 {laterTasks.length ? 'View later tasks' : 'View all tasks'}
+              </button>
+              <button className="quiet" onClick={() => setPanel({ kind: 'chief' })}>
+                Give Astra an objective
               </button>
             </div>
           </Message>
@@ -2481,6 +2769,7 @@ function App() {
           onClose={close}
         />
       )}
+      {panel?.kind === 'chief' && <ChiefChat onClose={close} />}
       {panel?.kind === 'answer' && <Answer task={panel.task} act={act} onClose={close} />}
       {(panel?.kind === 'delegate' || panel?.kind === 'proposal') && (
         <Compose task={panel.kind === 'proposal' ? panel.task : live(panel.task)}

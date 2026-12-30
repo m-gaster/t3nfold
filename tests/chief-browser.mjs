@@ -1,0 +1,223 @@
+// Astra's conversation against mocked responses. Nothing here reaches T3 or a t3nfold server.
+// Run: node tests/chief-browser.mjs. Set RELAY_SHOTS to a folder to keep screenshots.
+process.env.RELAY_PORT = '1' // an unmocked request fails instead of finding the real t3nfold
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+
+const { createServer } = await import('vite')
+const shots = process.env.RELAY_SHOTS
+if (shots) mkdirSync(shots, { recursive: true })
+
+const now = new Date().toISOString()
+const state = {
+  history: [], supervisor: 'fixture', tasks: [], projects: [], threads: [], online: true, canAct: true,
+  lastSync: now, model: '',
+  prefs: {
+    supervision: { mode: 'manual', projects: {}, sessions: {}, instructions: '' },
+    selected: '', excludedProjects: [], excludedThreads: [], priority: [], later: {},
+    rules: { delegate: false, review: false, always: [], reviewer: '' },
+  },
+}
+const url = 'https://app.t3.codes/threads/fixture/astra'
+let chief = { online: true, status: 'idle', messages: [], pending: [], summary: '' }
+let respond // overrides the next POST: { status, body }, or 'drop' to lose the response
+const posts = []
+// The first message starts the conversation, which T3 lists a moment later. Later ones join it.
+const deliver = ({ text, command }) => chief.messages.length
+  ? { messages: [...chief.messages, { id: command, role: 'user', text, at: new Date().toISOString() }] }
+  : { status: 'connecting' }
+
+const dev = await createServer({ server: { port: 0, hmr: false }, logLevel: 'error' })
+let browser
+try {
+  await dev.listen()
+  const base = 'http://127.0.0.1:' + dev.httpServer.address().port
+  browser = await chromium.launch()
+  const page = await browser.newPage({ viewport: { width: 1360, height: 850 } })
+  page.setDefaultTimeout(5000)
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.route('**/api/**', async (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/api/state' || path === '/api/prefs') return route.fulfill({ json: state })
+    if (path !== '/api/chief') {
+      errors.push('Unexpected request: ' + path)
+      return route.abort()
+    }
+    if (request.method() === 'POST') {
+      const body = request.postDataJSON()
+      posts.push(body)
+      const now = respond
+      respond = undefined
+      if (now === 'drop') return route.abort()
+      if (now) return route.fulfill({ status: now.status, json: now.body })
+      chief = 'summary' in body ? { ...chief, summary: body.summary } : { ...chief, ...deliver(body) }
+    }
+    return route.fulfill({ json: chief })
+  })
+  const shot = async (name) => {
+    if (!shots) return
+    await page.waitForTimeout(400) // let the entrance animation finish
+    await page.screenshot({ path: join(shots, name + '.png') })
+  }
+  const panel = page.locator('dialog.chief')
+  const box = panel.getByLabel('Message to Astra')
+  const status = panel.locator('.chiefStatus')
+  const says = (text) => status.filter({ hasText: text }).waitFor()
+  const open = () => page.getByRole('button', { name: 'Talk to Astra' }).first().click()
+  const closed = () => panel.waitFor({ state: 'detached' })
+
+  // Reachable with no tasks, by button and by key.
+  await page.goto(base)
+  await page.getByText('Your inbox is clear.').waitFor()
+  await shot('chief-clear')
+  await page.getByRole('button', { name: 'Give Astra an objective' }).click()
+  await panel.getByText('What should Astra take on?').waitFor()
+  await says('Ready')
+  assert.ok(await box.evaluate((e) => e === document.activeElement))
+  assert.equal(await panel.locator('a').count(), 0) // no link before the conversation exists
+  await shot('chief-empty')
+
+  // An unsent message survives closing, and a lost response is retried with the same command.
+  await box.fill('Find out why the export test fails, then fix it.')
+  await page.keyboard.press('Escape')
+  await closed()
+  await page.keyboard.press('a')
+  assert.equal(await box.inputValue(), 'Find out why the export test fails, then fix it.')
+  respond = 'drop'
+  await box.press('Enter')
+  await panel.locator('.writer [role=alert]').waitFor()
+  assert.equal(await box.inputValue(), 'Find out why the export test fails, then fix it.')
+  await box.press('Enter')
+  await panel.getByText('Your conversation appears here').waitFor()
+  await says('Connecting…')
+  assert.equal(await box.inputValue(), '')
+  assert.equal(posts.length, 2)
+  assert.deepEqual(posts[0], posts[1])
+  assert.match(posts[0].command, /^[0-9a-f-]{36}$/)
+
+  // Delivered and running: you, Astra and machine updates are told apart, with the T3 source.
+  const report = 'Worker finished: export investigation\n' + 'npm test: 41 passed, 1 failed\n'.repeat(12) + 'END OF REPORT'
+  chief = {
+    online: true, status: 'running', url, pending: [], summary: 'Fix the CSV export. Keep the 30-day default.',
+    messages: [
+      { id: '1', role: 'user', text: posts[0].text, at: '2026-01-05T09:00:00.000Z' },
+      { id: '2', role: 'assistant', text: 'I am running the test on its own first.\n\nThe failure may come from the date filter.', at: now },
+      { id: '3', role: 'system', text: 'Worker started: export investigation', at: now },
+      { id: '4', role: 'system', text: report, at: now },
+      { id: '5', role: 'assistant', text: 'The worker reported success, but one test still fails. I sent it back.', at: now },
+    ],
+  }
+  await says('Working')
+  assert.deepEqual(
+    await panel.locator('article > strong').allInnerTexts(),
+    ['You', 'Astra', 'Machine update', 'Machine update', 'Astra'],
+  )
+  assert.equal(await panel.getByRole('link', { name: 'Open in T3' }).getAttribute('href'), url)
+  assert.ok(await panel.getByText('END OF REPORT').isHidden())
+  await shot('chief-running')
+  await panel.locator('.chief-system summary').click()
+  await panel.getByText('END OF REPORT').waitFor()
+
+  // Steering while it works, including a refusal that keeps the text and starts a new command.
+  await panel.getByText('Your message steers its current work.').waitFor()
+  await box.fill('Leave the date filter alone.')
+  respond = { status: 409, body: { error: 'Astra has just finished. Send again.' } }
+  await panel.getByRole('button', { name: 'Send' }).click()
+  await panel.getByText('Astra has just finished. Send again.').waitFor()
+  await box.press('Shift+Enter')
+  assert.equal(posts.length, 3) // a new line does not send
+  await box.press('Backspace')
+  await box.press('Enter')
+  await panel.locator('.chief-user', { hasText: 'Leave the date filter alone.' }).waitFor()
+  assert.equal(posts[3].text, posts[2].text)
+  assert.notEqual(posts[3].command, posts[2].command)
+
+  // Reading earlier messages is not interrupted by new ones; at the end, new ones are followed.
+  const log = panel.getByRole('log')
+  const add = (id) => {
+    const message = { id, role: 'assistant', text: 'Step ' + id + '\nReading the export code.'.repeat(12) + '\ndone ' + id, at: now }
+    chief = { ...chief, messages: [...chief.messages, message] }
+  }
+  add('6')
+  await panel.getByText('done 6').waitFor()
+  const fromEnd = () => log.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight)
+  assert.ok((await fromEnd()) < 40)
+  await log.evaluate((e) => e.scrollTo(0, 0))
+  add('7')
+  await panel.getByText('done 7').waitFor()
+  assert.equal(await log.evaluate((e) => e.scrollTop), 0)
+
+  // The summary can be edited. A change made meanwhile is shown before it is replaced.
+  await panel.getByRole('button', { name: 'Working summary' }).click()
+  await panel.getByText('Fix the CSV export. Keep the 30-day default.').waitFor()
+  await panel.getByRole('button', { name: 'Edit summary' }).click()
+  const summary = panel.getByRole('textbox', { name: 'Working summary' })
+  await summary.fill('Fix the CSV export. Never change the date filter.')
+  chief = { ...chief, summary: 'Fix the CSV export. One test left.' }
+  await panel.getByText('The summary changed while you were editing.').waitFor()
+  assert.equal(await summary.inputValue(), 'Fix the CSV export. Never change the date filter.')
+  await shot('chief-summary')
+  await panel.getByRole('button', { name: 'Save summary' }).click()
+  await summary.waitFor({ state: 'detached' })
+  await panel.getByText('Fix the CSV export. Never change the date filter.').waitFor()
+  assert.deepEqual(posts.at(-1), { summary: 'Fix the CSV export. Never change the date filter.' })
+
+  // A request that only T3 can answer.
+  chief = { ...chief, pending: ['Allow git push origin csv-export?'] }
+  await says('Waiting for you')
+  const ask = panel.locator('.chief-ask', { hasText: 'Allow git push origin csv-export?' })
+  assert.equal(await ask.getByRole('link', { name: 'Answer in T3' }).getAttribute('href'), url)
+  await log.evaluate((e) => e.scrollTo(0, e.scrollHeight))
+  await shot('chief-waiting')
+
+  // Offline, with the server's own explanation.
+  chief = { ...chief, online: false, status: 'unknown', error: 'T3 could not be reached.', pending: [] }
+  await says('T3 is offline')
+  await panel.getByText('T3 could not be reached.').waitFor()
+  await shot('chief-offline')
+
+  // Opens over the Inbox and returns to it. The same conversation is there after a reload.
+  chief = { ...chief, online: true, status: 'idle', error: undefined, pending: [] }
+  await page.keyboard.press('Escape')
+  await closed()
+  await page.keyboard.press('i')
+  await page.locator('.inboxPanel').getByRole('button', { name: 'Talk to Astra' }).click()
+  await says('Ready')
+  await page.keyboard.press('Escape')
+  await closed()
+  assert.ok(await page.locator('.inboxPanel').isVisible())
+  await page.reload()
+  await open()
+  await panel.getByText('done 7').waitFor()
+
+  // Phones: everything fits, in the panel and in both headers.
+  for (const width of [390, 360]) {
+    await page.setViewportSize({ width, height: 844 })
+    assert.ok(await panel.evaluate((e) => e.scrollWidth <= e.clientWidth && e.offsetWidth === innerWidth && e.offsetHeight === innerHeight))
+    await shot('chief-' + width)
+    await page.keyboard.press('Escape')
+    await closed()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'header at ' + width)
+    const [mark, nav] = await page.locator('header').evaluate((e) => [
+      e.querySelector('.wordmark').getBoundingClientRect().right,
+      e.querySelector('nav').getBoundingClientRect().left,
+    ])
+    assert.ok(mark <= nav, 'wordmark at ' + width)
+    await shot('chief-header-' + width)
+    await page.keyboard.press('i')
+    assert.ok(await page.locator('.inboxPanel').evaluate((e) => e.scrollWidth <= e.clientWidth), 'inbox at ' + width)
+    await shot('chief-inbox-' + width)
+    await page.keyboard.press('Escape')
+    await page.locator('.inboxPanel').waitFor({ state: 'detached' })
+    await open()
+  }
+  assert.deepEqual(errors, [])
+  console.log('Astra conversation passed: empty, retry, connecting, running, steering, summary, waiting, offline, Inbox, reload and phone.')
+} finally {
+  await browser?.close()
+  await dev.close()
+}
