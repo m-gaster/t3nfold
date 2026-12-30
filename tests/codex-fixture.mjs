@@ -31,7 +31,8 @@ export async function startCodex(home) {
       for (const track of mic.getTracks()) peer.addTrack(track, mic)
       await peer.setLocalDescription()
       while (peer.iceGatheringState !== 'complete') await new Promise((done) => setTimeout(done, 20))
-      return peer.localDescription.sdp
+      // Chrome may offer only a VPN address, which a machine often cannot reach from itself.
+      return peer.localDescription.sdp.replace(/(?<=^a=candidate:(\S+ ){4})\S+/gm, '127.0.0.1')
     }, params.transport.sdp)
     return [
       { id, result: {} },
