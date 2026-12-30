@@ -71,7 +71,10 @@ export class Beads {
 
   private async locate() {
     const root = await canonical(this.repo)
-    const name = basename(root).replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'project'
+    const name =
+      basename(root)
+        .replace(/[^a-z0-9]+/gi, '-')
+        .replace(/^-|-$/g, '') || 'project'
     const key = createHash('sha256').update(root).digest('hex').slice(0, 16)
     const fallback = join(this.home, 'beads', `${name}-${key}`)
     // A private tracker stays in use once it holds commitments, even if the project later adds its own.
@@ -129,6 +132,21 @@ export class Beads {
     // bd resolves partial IDs, which could reach an unrelated issue.
     if (issue.id !== id) throw Error(`No issue with exact ID ${id}`)
     return issue
+  }
+
+  /** Read all enrolled work in a single snapshot, including closed and blocked issues. */
+  async snapshot(ids: string[]): Promise<Map<string, Issue>> {
+    if (!ids.length) return new Map()
+    const rows = await bd<Issue[]>(await this.tracker(), [
+      'list',
+      '--all',
+      '--flat',
+      '--json',
+      '--readonly',
+      '--limit=0',
+    ])
+    const scope = new Set(ids)
+    return new Map(rows.filter((i) => scope.has(i.id)).map((i) => [i.id, i]))
   }
 
   async ready(): Promise<Issue[]> {

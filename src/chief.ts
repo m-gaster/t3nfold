@@ -125,9 +125,29 @@ export class Chief {
     const rule = p.rules.always.find((r) => r.trim() && text.toLowerCase().includes(r.trim().toLowerCase()))
     if (rule) throw Error('Always ask the owner about ' + rule)
   }
+  private reject(d: Delivery, reason: string) {
+    d.rejected = reason
+    this.transaction(() => {
+      this.save(d)
+      if (d.origin === 'event')
+        this.store.db.prepare('update events set delivery=null where delivery=?').run(d.id)
+      this.memory.record({
+        project: d.target.projectId,
+        thread: d.target.id,
+        issue: d.issue,
+        kind: 'delivery refused',
+        text: reason,
+        ref: d.id,
+      })
+    })
+  }
   private async deliver(d: Delivery) {
     if (d.sent || d.rejected) return
     const { target: t, action: a, id } = d
+    if (d.origin !== 'worker' && t.id !== this.session) {
+      this.reject(d, 'Conversation replaced')
+      return
+    }
     const found = this.fleet.threads.find((x) => x.id === t.id)
     if (found) {
       this.fleet.assertTarget(found, t)
@@ -139,7 +159,14 @@ export class Chief {
         return
       }
     }
-    if (d.origin === 'worker') {
+    if (d.origin === 'event') {
+      if (d.generation !== this.generation) {
+        this.reject(d, 'New owner instructions superseded this update')
+        return
+      }
+      this.permitted(t, '')
+    }
+    if (d.origin === 'worker' && a.type !== 'stop') {
       const link = this.links.find((l) => l.project === t.projectId && l.issue === d.issue)!
       const bd = this.tracker(link.project)
       const i = await bd.show(link.issue)
@@ -164,8 +191,7 @@ export class Chief {
       this.save(d)
     } catch (e) {
       if (e instanceof Rejected) {
-        d.rejected = error(e)
-        this.save(d)
+        this.reject(d, error(e))
       }
       throw e
     }
@@ -181,7 +207,13 @@ export class Chief {
       return
     }
     const launch = this.deliveries.find((d) => d.id === this.session.split('/')[1])!
-    this.fleet.assertTarget(row, launch.target)
+    try {
+      this.fleet.assertTarget(row, launch.target)
+    } catch (e) {
+      this.live = undefined
+      this.lastError = error(e)
+      return
+    }
     if (this.live?.revision !== row.revision) this.live = await this.fleet.read(row.id)
     this.observe(this.live)
   }
@@ -262,7 +294,9 @@ export class Chief {
       if (
         this.session &&
         !this.live &&
-        this.deliveries.some((d) => d.target.id === this.session && !d.sent && !d.rejected)
+        this.deliveries.some(
+          (d) => d.target.id === this.session && d.action.type === 'delegate' && !d.sent && !d.rejected,
+        )
       )
         throw Error('First delivery is still pending')
       t.id = launch ? identity(t, id) : this.session
@@ -293,38 +327,47 @@ export class Chief {
   }
   private async context(project: string) {
     const allowed = this.fleet.projects.map((p) => p.id)
-    const issues = await Promise.all(
-      this.links
-        .filter((l) => allowed.includes(l.project))
-        .map(async (l) => {
-          const i = await this.tracker(l.project).show(l.issue)
-          const attempts = this.deliveries
-            .filter(
-              (d) => d.issue === l.issue && d.target.projectId === l.project && d.action.type === 'delegate',
-            )
-            .map((d) => {
-              const t = this.fleet.threads.find((x) => x.id === d.target.id)
-              return {
-                thread: d.target.id,
-                model: t?.model,
-                cwd: t?.cwd,
-                url: t?.url,
-                run: t?.runId,
-                status: t?.status,
-                error: d.rejected,
-              }
-            })
+    const links = this.links.filter((l) => allowed.includes(l.project))
+    const snapshots = new Map<string, Map<string, Issue>>()
+    for (const id of new Set(links.map((l) => l.project))) {
+      try {
+        snapshots.set(
+          id,
+          await this.tracker(id).snapshot(links.filter((l) => l.project === id).map((l) => l.issue)),
+        )
+      } catch (e) {
+        this.lastError = error(e)
+      }
+    }
+    const issues = links.map((l) => {
+      const i = snapshots.get(l.project)?.get(l.issue)
+      if (!i) return { ...l, status: 'unavailable', error: 'Check tracker before acting' }
+      const attempts = this.deliveries
+        .filter(
+          (d) => d.issue === l.issue && d.target.projectId === l.project && d.action.type === 'delegate',
+        )
+        .map((d) => {
+          const t = this.fleet.threads.find((x) => x.id === d.target.id)
           return {
-            ...l,
-            title: i.title,
-            criteria: i.acceptance_criteria,
-            status: i.status,
-            assignee: i.assignee,
-            notes: i.notes,
-            attempts,
+            thread: d.target.id,
+            model: t?.model,
+            cwd: t?.cwd,
+            url: t?.url,
+            run: t?.runId,
+            status: t?.status,
+            error: d.rejected,
           }
-        }),
-    )
+        })
+      return {
+        ...l,
+        title: i.title,
+        criteria: i.acceptance_criteria,
+        status: i.status,
+        assignee: i.assignee,
+        notes: i.notes,
+        attempts,
+      }
+    })
     const prefs = this.store.prefs()
     return {
       generation: this.generation,
@@ -387,6 +430,38 @@ export class Chief {
           }),
         }
       const source = this.fleet.projects.find((p) => p.id === project)!.start!
+      if (op === 'stop') {
+        const launch = this.deliveries.find(
+          (d) =>
+            d.origin === 'worker' &&
+            d.action.type === 'delegate' &&
+            d.sent &&
+            d.target.id === required(r.thread) &&
+            d.target.projectId === project,
+        )
+        if (!launch) throw Error('Choose an assigned worker')
+        const id = randomUUID()
+        const d: Delivery = {
+          ...launch,
+          id,
+          action: { type: 'stop' },
+          sent: false,
+          generation: this.generation,
+        }
+        this.transaction(() => {
+          this.save(d)
+          this.memory.record({
+            project,
+            thread: r.thread,
+            issue: d.issue,
+            ref: id,
+            kind: op,
+            text: r.text || op,
+          })
+        })
+        await this.deliver(d)
+        return { result: { thread: r.thread, id } }
+      }
       this.permitted({ ...source, id: this.session }, [r.title, r.text, r.argv?.join(' ')].join(' '))
       if (op === 'create' || op === 'enroll') {
         const i =
@@ -429,10 +504,25 @@ export class Chief {
       if (r.generation !== this.generation)
         throw Error('Read status and honor the latest owner instruction before continuing.')
       if (op === 'assign') {
-        if (latest && (!latest.sent || (row && row.status !== 'error' && row.status !== 'stopped')))
+        if (latest && (!latest.sent || !row || (row.status !== 'error' && row.status !== 'stopped')))
           throw Error('Already assigned. Use follow or redirect on ' + latest.target.id)
         if (!['opus', 'sol', 'fable'].includes(required(r.model))) throw Error('Choose opus, sol or fable')
+        if (!r.cwd && !r.readOnly) throw Error('Select an explicit worktree for implementation.')
         const target = this.fleet.target(project, r.cwd || source.repo, r.model!)
+        if (r.cwd && target.cwd === this.cwd && !r.readOnly)
+          throw Error('Use a separate checkout for edits or specify readOnly for investigation.')
+        if (r.cwd && !r.readOnly) {
+          const other = previous.filter((d) => d.issue !== issue && d.target.cwd === target.cwd)
+          if (other.length) {
+            const tracked = await bd.snapshot(other.map((d) => d.issue!))
+            const active = other.find(
+              (d) =>
+                tracked.get(d.issue!)?.status !== 'closed' ||
+                this.fleet.threads.some((t) => t.id === d.target.id && t.status === 'running'),
+            )
+            if (active) throw Error('Workspace in use by ' + active.issue)
+          }
+        }
         const id = randomUUID()
         target.id = identity(target, id)
         const text =
@@ -441,6 +531,7 @@ export class Chief {
           '. Work only in ' +
           target.cwd +
           '. Do not delegate, merge or update Beads. Report evidence and remaining gaps.\n' +
+          (r.readOnly ? 'Read-only investigation. Do not change any files.\n' : '') +
           required(r.text)
         const d: Delivery = {
           id,
@@ -465,13 +556,14 @@ export class Chief {
       if (!latest || !row || !latest.sent || i.status !== 'in_progress' || link.actor !== i.assignee)
         throw Error('No current assignment owned by this supervisor')
       this.permitted(row, r.text || op)
-      if (['follow', 'redirect', 'stop'].includes(op)) {
+      if (['follow', 'redirect'].includes(op)) {
         if (row.id !== r.thread) throw Error('Use the current assignment thread')
         const id = randomUUID()
-        const action: Action =
-          op === 'stop'
-            ? { type: 'stop' }
-            : { type: 'reply', text: required(r.text), when: op === 'redirect' ? 'now' : 'next' }
+        const action: Action = {
+          type: 'reply',
+          text: required(r.text),
+          when: op === 'redirect' ? 'now' : 'next',
+        }
         const d: Delivery = {
           id,
           target: latest.target,
@@ -551,10 +643,9 @@ export class Chief {
       .prepare('update events set delivery=? where delivery is null and instr(key,?)=1')
       .run(delivery, prefix)
   }
-  private async reconcile(link: Link, ready: Set<string>, claimed: Set<string>) {
+  private async reconcile(link: Link, ready: Set<string>, i: Issue) {
     const { project, issue, actor } = link
     const bd = this.tracker(project)
-    const i = await bd.show(issue)
     const last = this.deliveries
       .filter((d) => d.target.projectId === project && d.issue === issue && !d.rejected)
       .at(-1)
@@ -571,7 +662,7 @@ export class Chief {
       notice('ready/' + i.updated_at, 'is ready: ' + i.title)
       return
     }
-    if (!claimed.has(issue)) return
+    if (i.status !== 'in_progress') return
     if (i.assignee !== actor) {
       notice('foreign/' + i.assignee, 'is assigned to another actor. Do not duplicate.')
       return
@@ -589,6 +680,11 @@ export class Chief {
     const full = await this.fleet.read(t.id)
     this.observe(full, issue)
     if (last.criteria !== criteria(i)) notice('criteria/' + i.updated_at, 'criteria changed: ' + criteria(i))
+    const heartbeat = 'heartbeat/' + actor
+    if (Date.now() - this.store.get(heartbeat, 0) > 60000) {
+      await bd.heartbeat(issue, actor)
+      this.store.set(heartbeat, Date.now())
+    }
     if (t.pending.length) {
       const id = t.pending[0].id
       const message = 'Blocked on T3 request ' + id + ' at ' + t.url
@@ -596,15 +692,11 @@ export class Chief {
       notice(id, message, id)
       return
     }
-    if (t.status === 'running') {
-      const heartbeat = 'heartbeat/' + actor
-      if (Date.now() - this.store.get(heartbeat, 0) > 60000) {
-        await bd.heartbeat(issue, actor)
-        this.store.set(heartbeat, Date.now())
-      }
+    if (t.status === 'running') return
+    if (!t.runId || t.status === 'unknown') {
+      notice('unknown/' + last.id, 'has no confirmed run. Inspect ' + t.url)
       return
     }
-    if (!t.runId || t.status === 'unknown') return
     if (full.runId !== t.runId || full.status !== t.status) return
     const answer = full.messages.filter((m) => m.role === 'assistant').at(-1)
     notice(
@@ -669,9 +761,13 @@ export class Chief {
             await attempt(async () => {
               const bd = this.tracker(project)
               const ready = new Set((await bd.ready()).map((i) => i.id))
-              const claimed = new Set((await bd.claimed()).map((i) => i.id))
-              for (const l of this.links.filter((l) => l.project === project))
-                await attempt(() => this.reconcile(l, ready, claimed))
+              const links = this.links.filter((l) => l.project === project)
+              const snapshot = await bd.snapshot(links.map((l) => l.issue))
+              for (const l of links) {
+                const i = snapshot.get(l.issue)
+                if (i) await attempt(() => this.reconcile(l, ready, i))
+                else failures.push('Tracker unavailable for ' + l.issue)
+              }
             })
           await attempt(() => this.dispatchEvents())
         } else if (this.session)

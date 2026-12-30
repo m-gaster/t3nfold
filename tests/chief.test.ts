@@ -16,7 +16,10 @@ const environment = 'fixture-environment'
 type Command = { target: Target; action: Action; id: string }
 
 // The remote state outlives Chief. Only refresh updates the Fleet listing, as in production.
-class SimulatedFleet implements Pick<Fleet, 'projects' | 'threads' | 'canAct' | 'refresh' | 'read' | 'target' | 'assertTarget' | 'send'> {
+class SimulatedFleet implements Pick<
+  Fleet,
+  'projects' | 'threads' | 'canAct' | 'refresh' | 'read' | 'target' | 'assertTarget' | 'send'
+> {
   readonly projects: Project[]
   readonly remote = new Map<string, Thread>()
   readonly calls: Command[] = []
@@ -26,9 +29,20 @@ class SimulatedFleet implements Pick<Fleet, 'projects' | 'threads' | 'canAct' | 
   loseNext?: 'before dispatch' | 'after dispatch'
 
   constructor(repo: string) {
-    this.projects = [{ id: project, name: 'Fixture', start: {
-      id: '', environmentId: environment, projectId: project, repo, cwd: repo, branch: 'main',
-    } }]
+    this.projects = [
+      {
+        id: project,
+        name: 'Fixture',
+        start: {
+          id: '',
+          environmentId: environment,
+          projectId: project,
+          repo,
+          cwd: repo,
+          branch: 'main',
+        },
+      },
+    ]
   }
 
   async refresh() {
@@ -45,8 +59,10 @@ class SimulatedFleet implements Pick<Fleet, 'projects' | 'threads' | 'canAct' | 
   }
 
   assertTarget(thread: Thread, target: Target) {
-    assert.deepEqual([thread.id, thread.environmentId, thread.projectId, thread.cwd, thread.model],
-      [target.id, target.environmentId, target.projectId, target.cwd, target.launch?.modelSelection.model])
+    assert.deepEqual(
+      [thread.id, thread.environmentId, thread.projectId, thread.cwd, thread.model],
+      [target.id, target.environmentId, target.projectId, target.cwd, target.launch?.modelSelection.model],
+    )
   }
 
   async send(target: Target, action: Action, id: string) {
@@ -58,10 +74,20 @@ class SimulatedFleet implements Pick<Fleet, 'projects' | 'threads' | 'canAct' | 
     if (this.applied.has(id)) return
     if (action.type === 'delegate') {
       assert.equal(this.remote.has(target.id), false, 'duplicate launch for the same thread')
-      this.remote.set(target.id, { ...target, project: 'Fixture', title: target.id,
-        url: 'https://example.invalid/threads/' + target.id, agent: 'fixture', model: target.launch!.modelSelection.model,
-        updated: new Date().toISOString(), revision: randomUUID(), status: 'running', runId: randomUUID(),
-        settled: false, pending: [], messages: [],
+      this.remote.set(target.id, {
+        ...target,
+        project: 'Fixture',
+        title: target.id,
+        url: 'https://example.invalid/threads/' + target.id,
+        agent: 'fixture',
+        model: target.launch!.modelSelection.model,
+        updated: new Date().toISOString(),
+        revision: randomUUID(),
+        status: 'running',
+        runId: randomUUID(),
+        settled: false,
+        pending: [],
+        messages: [],
       })
     }
     const thread = this.thread(target.id)
@@ -107,12 +133,16 @@ function simulateTracker(t: TestContext) {
     assert.ok(issue, 'expected tracker issue ' + id)
     return { ...issue }
   }
-  const ready = async () => [...issues.values()]
-    .filter((issue) => issue.status === 'open' && dependencies.get(issue.id)!
-      .every((id) => issues.get(id)?.status === 'closed'))
-    .map((issue) => ({ ...issue }))
-  const claimed = async () => [...issues.values()]
-    .filter((issue) => issue.status === 'in_progress').map((issue) => ({ ...issue }))
+  const ready = async () =>
+    [...issues.values()]
+      .filter(
+        (issue) =>
+          issue.status === 'open' &&
+          dependencies.get(issue.id)!.every((id) => issues.get(id)?.status === 'closed'),
+      )
+      .map((issue) => ({ ...issue }))
+  const claimed = async () =>
+    [...issues.values()].filter((issue) => issue.status === 'in_progress').map((issue) => ({ ...issue }))
   const owned = async (id: string, actor: string) => {
     const issue = await show(id)
     assert.equal(issue.status, 'in_progress')
@@ -120,26 +150,43 @@ function simulateTracker(t: TestContext) {
     return issue
   }
 
-  t.mock.method(Beads.prototype, 'create', async ({ title, description, acceptance, next, blockedBy = [] }: NewIssue) => {
-    const id = 'fixture-' + (issues.size + 1)
-    const issue = { id, title, description, acceptance_criteria: acceptance, status: 'open',
-      notes: 'Next: ' + next, updated_at: new Date().toISOString() }
-    issues.set(id, issue)
-    dependencies.set(id, blockedBy)
-    return { ...issue }
-  })
+  t.mock.method(
+    Beads.prototype,
+    'create',
+    async ({ title, description, acceptance, next, blockedBy = [] }: NewIssue) => {
+      const id = 'fixture-' + (issues.size + 1)
+      const issue = {
+        id,
+        title,
+        description,
+        acceptance_criteria: acceptance,
+        status: 'open',
+        notes: 'Next: ' + next,
+        updated_at: new Date().toISOString(),
+      }
+      issues.set(id, issue)
+      dependencies.set(id, blockedBy)
+      return { ...issue }
+    },
+  )
   t.mock.method(Beads.prototype, 'show', show)
+  t.mock.method(Beads.prototype, 'snapshot', async () => new Map(issues))
   t.mock.method(Beads.prototype, 'ready', ready)
   t.mock.method(Beads.prototype, 'claimed', claimed)
   t.mock.method(Beads.prototype, 'claim', async (id: string, actor: string) => {
     const issue = await show(id)
     if (issue.status === 'in_progress') return owned(id, actor)
-    assert.ok((await ready()).some((item) => item.id === id), 'claim must be ready')
+    assert.ok(
+      (await ready()).some((item) => item.id === id),
+      'claim must be ready',
+    )
     const claim = { ...issue, status: 'in_progress', assignee: actor, updated_at: new Date().toISOString() }
     issues.set(id, claim)
     return { ...claim }
   })
-  t.mock.method(Beads.prototype, 'heartbeat', async (id: string, actor: string) => { await owned(id, actor) })
+  t.mock.method(Beads.prototype, 'heartbeat', async (id: string, actor: string) => {
+    await owned(id, actor)
+  })
   t.mock.method(Beads.prototype, 'close', async (id: string, actor: string, evidence: string) => {
     const issue = await owned(id, actor)
     issues.set(id, { ...issue, status: 'closed', notes: issue.notes + '\nEvidence: ' + evidence })
@@ -163,7 +210,9 @@ function fixture(t: TestContext) {
   const tracker = simulateTracker(t)
   const start = () => new Chief(store, fleet as unknown as Fleet, home, repo)
   return {
-    chief: start(), fleet, tracker,
+    chief: start(),
+    fleet,
+    tracker,
     restart() {
       store.db.close()
       store = new Store(join(home, 'chief.sqlite'))
@@ -173,17 +222,29 @@ function fixture(t: TestContext) {
 }
 
 async function create(chief: Chief, title: string, blockedBy?: string[]) {
-  return await chief.tool({ op: 'create', title, text: 'Investigate ' + title,
-    acceptance: 'The independent check succeeds', next: 'Inspect the evidence', blockedBy }) as Issue
+  return (await chief.tool({
+    op: 'create',
+    title,
+    text: 'Investigate ' + title,
+    acceptance: 'The independent check succeeds',
+    next: 'Inspect the evidence',
+    blockedBy,
+  })) as Issue
 }
 
 async function generation(chief: Chief) {
-  return (await chief.tool({ op: 'status' }) as { generation: number }).generation
+  return ((await chief.tool({ op: 'status' })) as { generation: number }).generation
 }
 
-const assign = (chief: Chief, issue: Issue, generation: number) => chief.tool({
-  op: 'assign', issue: issue.id, model: 'opus', text: 'Investigate and report evidence', generation,
-}) as Promise<{ thread: string }>
+const assign = (chief: Chief, issue: Issue, generation: number) =>
+  chief.tool({
+    op: 'assign',
+    readOnly: true,
+    issue: issue.id,
+    model: 'opus',
+    text: 'Investigate and report evidence',
+    generation,
+  }) as Promise<{ thread: string }>
 
 async function supervisor(chief: Chief) {
   const id = randomUUID()
@@ -191,8 +252,10 @@ async function supervisor(chief: Chief) {
   return environment + '/' + id
 }
 
-const workerLaunches = (fleet: SimulatedFleet, supervisorId: string) => [...fleet.applied.values()]
-  .filter(({ target, action }) => target.id !== supervisorId && action.type === 'delegate')
+const workerLaunches = (fleet: SimulatedFleet, supervisorId: string) =>
+  [...fleet.applied.values()].filter(
+    ({ target, action }) => target.id !== supervisorId && action.type === 'delegate',
+  )
 
 test('restart retries an undispatched supervisor launch with the original command identity', async (t) => {
   const f = fixture(t)
@@ -205,7 +268,13 @@ test('restart retries an undispatched supervisor launch with the original comman
 
   const chief = f.restart()
   await chief.tick()
-  assert.deepEqual(f.fleet.calls.map((call) => [call.id, call.target.id]), [[id, thread], [id, thread]])
+  assert.deepEqual(
+    f.fleet.calls.map((call) => [call.id, call.target.id]),
+    [
+      [id, thread],
+      [id, thread],
+    ],
+  )
   assert.equal(chief.view().error, '')
   assert.equal(chief.view().url, f.fleet.thread(thread).url)
   await chief.owner(text, id)
@@ -274,16 +343,34 @@ test('recovery wakes the supervisor once for a completed run and a newly ready d
   await chief.tick()
   assert.equal(chief.view().error, '')
   const evidence = chief.memory.search('worker finished', [project])
-  assert.deepEqual(evidence.map(({ issue, thread, ref }) => [issue, thread, ref]), [[first.id, thread, reportId]])
-  assert.deepEqual(f.fleet.calls.filter(({ action }) => action.type === 'reply'), [wake])
+  assert.deepEqual(
+    evidence.map(({ issue, thread, ref }) => [issue, thread, ref]),
+    [[first.id, thread, reportId]],
+  )
+  assert.deepEqual(
+    f.fleet.calls.filter(({ action }) => action.type === 'reply'),
+    [wake],
+  )
 
-  const receipt = await chief.tool({ op: 'verify', issue: first.id, generation: current,
+  const receipt = (await chief.tool({
+    op: 'verify',
+    issue: first.id,
+    generation: current,
     argv: [process.execPath, '-e', 'console.log("Independent check succeeded")'],
-  }) as { id: string; passed: boolean; output: string }
+  })) as { id: string; passed: boolean; output: string }
   assert.equal(receipt.passed, true)
   assert.match(receipt.output, /Independent check succeeded/)
-  await chief.tool({ op: 'close', issue: first.id, generation: current, receipt: receipt.id, text: 'Verified independently.' })
-  assert.deepEqual((await f.tracker.ready()).map(({ id }) => id), [dependent.id])
+  await chief.tool({
+    op: 'close',
+    issue: first.id,
+    generation: current,
+    receipt: receipt.id,
+    text: 'Verified independently.',
+  })
+  assert.deepEqual(
+    (await f.tracker.ready()).map(({ id }) => id),
+    [dependent.id],
+  )
 
   chief = f.restart()
   await chief.tick()
@@ -293,7 +380,10 @@ test('recovery wakes the supervisor once for a completed run and a newly ready d
   assert.ok(ready.action.text.includes(dependent.id + ' is ready'))
   f.fleet.finish(chiefId)
   await chief.tick()
-  assert.deepEqual(f.fleet.calls.filter(({ action }) => action.type === 'reply'), [wake, ready])
+  assert.deepEqual(
+    f.fleet.calls.filter(({ action }) => action.type === 'reply'),
+    [wake, ready],
+  )
   assert.equal(workerLaunches(f.fleet, chiefId).length, 1)
   await assign(chief, dependent, current)
   assert.equal(workerLaunches(f.fleet, chiefId).length, 2)
@@ -320,7 +410,10 @@ test('recovery surfaces missing and stopped workers without launching replacemen
   assert.ok(wake.action.text.includes(stopped.id + ' worker stopped'))
   f.fleet.finish(chiefId)
   await f.restart().tick()
-  assert.deepEqual(f.fleet.calls.filter(({ action }) => action.type === 'reply'), [wake])
+  assert.deepEqual(
+    f.fleet.calls.filter(({ action }) => action.type === 'reply'),
+    [wake],
+  )
   assert.equal(workerLaunches(f.fleet, chiefId).length, 2)
   assert.deepEqual((await f.tracker.claimed()).map(({ id }) => id).sort(), [missing.id, stopped.id].sort())
 })
@@ -340,14 +433,71 @@ test('owner intervention in a worker thread supersedes an undispatched redirect 
 
   const chief = f.restart()
   await chief.tick()
-  assert.equal(f.fleet.applied.has(interrupted.id), false, 'stale work reached the worker after the owner intervened')
+  assert.equal(
+    f.fleet.applied.has(interrupted.id),
+    false,
+    'stale work reached the worker after the owner intervened',
+  )
   const current = await generation(chief)
   assert.equal(current, previous + 1)
   const interventions = chief.memory.search('owner intervened', [project])
-  assert.deepEqual(interventions.map(({ issue, thread, ref }) => [issue, thread, ref]), [[issue.id, thread, ownerId]])
+  assert.deepEqual(
+    interventions.map(({ issue, thread, ref }) => [issue, thread, ref]),
+    [[issue.id, thread, ownerId]],
+  )
   await assert.rejects(chief.tool(redirect), /latest owner instruction/)
 
   await chief.tool({ ...redirect, text: 'Pause and report what has changed.', generation: current })
   assert.equal(f.fleet.calls.at(-1)!.target.id, thread)
   assert.equal(workerLaunches(f.fleet, chiefId).length, 1)
+})
+
+test('a refused wake returns its events for delivery without duplicating the worker', async (t) => {
+  const f = fixture(t)
+  const leader = await supervisor(f.chief)
+  const issue = await create(f.chief, 'Recover notification')
+  const { thread } = await assign(f.chief, issue, await generation(f.chief))
+  f.fleet.finish(leader)
+  f.fleet.finish(thread)
+  const send = f.fleet.send.bind(f.fleet)
+  const { Rejected } = await import('../src/t3.js')
+  f.fleet.send = async () => {
+    throw new Rejected('Refused')
+  }
+  await f.chief.tick()
+  assert.match(f.chief.view().error, /Refused/)
+  f.fleet.send = send
+  const chief = f.restart()
+  await chief.tick()
+  assert.equal(f.fleet.calls.at(-1)?.target.id, leader)
+  assert.equal(f.fleet.calls.at(-1)?.action.type, 'reply')
+  f.fleet.finish(leader)
+  await chief.tick()
+  assert.equal(f.fleet.calls.filter((c) => c.action.type === 'reply').length, 1)
+})
+
+test('stop remains available after switching to manual, limited to managed workers', async (t) => {
+  const f = fixture(t)
+  const leader = await supervisor(f.chief)
+  const issue = await create(f.chief, 'Cancel worker')
+  const { thread } = await assign(f.chief, issue, await generation(f.chief))
+  const prefs = f.chief.store.prefs()
+  prefs.supervision.mode = 'manual'
+  f.chief.store.set('prefs', prefs)
+  await assert.rejects(f.chief.tool({ op: 'stop', thread: leader }), /assigned worker/)
+  await f.chief.tool({ op: 'stop', thread })
+  assert.equal(f.fleet.thread(thread).status, 'stopped')
+})
+
+test('an owner can replace a mismatched supervisor and recover the editable summary', async (t) => {
+  const f = fixture(t)
+  const leader = await supervisor(f.chief)
+  await f.chief.editSummary('Check the export')
+  f.fleet.thread(leader).model = 'another-model'
+  await f.chief.tick()
+  assert.match(f.chief.view().error, /missing/)
+  const view = await f.chief.owner('Resume the export.', randomUUID())
+  assert.equal(view.summary, 'Check the export')
+  assert.notEqual(view.url, f.fleet.thread(leader).url)
+  assert.match(f.fleet.thread(f.fleet.calls.at(-1)!.target.id).messages[0].text, /Check the export/)
 })

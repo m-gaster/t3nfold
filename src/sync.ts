@@ -76,8 +76,8 @@ export class Observer {
     )
     const history = this.store.history()
     const visible = tasks.map((t) => {
-      if (this.store.get('managed/' + t.id, false) && !t.pending.length)
-        return {...t,state: 'completed' as const, judgment: undefined, analysis: undefined}
+      if (this.store.get('managed/' + t.id, false) && !t.pending.length && t.status === 'idle')
+        return { ...t, state: 'update' as const, judgment: undefined, analysis: undefined }
       if (
         this.analyst &&
         (t.analysis || (!t.judgment && !t.settled && t.status !== 'running')) &&
