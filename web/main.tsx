@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Action, Chat, Decision, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
+import { MemorySearch } from './MemorySearch.js'
 import { converse, type Turn } from './voice.js'
 
 const stateNames: Record<State, string> = {
@@ -1578,6 +1579,7 @@ const shortcuts = [
   ['Open in T3', 'T'],
   ['Focus on current task', 'F'],
   ['Search', '⌘ / Ctrl K'],
+  ['Search memory', 'M'],
   ['Next or previous open task', 'J / K'],
   ['Discuss', 'C'],
   ['Task details', 'D'],
@@ -1857,7 +1859,7 @@ function Voice({
 type Panel =
   | { kind: 'inbox'; tab: Tab }
   | { kind: 'context' | 'chat' | 'answer' | 'reply' | 'delegate' | 'proposal'; task: Task }
-  | { kind: 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new' }
+  | { kind: 'memory' | 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new' }
 
 function Briefing({ task }: { task: Task }) {
   const [expanded, setExpanded] = useState(false)
@@ -1966,6 +1968,7 @@ function App() {
     }
     const now = paused ? undefined : task
     const run: Record<string, (() => void) | undefined> = {
+      m: () => setPanel({ kind: 'memory' }),
       '?': () => setPanel({ kind: 'keys' }),
       n: snap.canAct ? () => setPanel({ kind: 'new' }) : undefined,
       v: () => setPanel({ kind: 'voice' }),
@@ -2287,10 +2290,16 @@ function App() {
           onClose={close}
         />
       )}
+      {snap && panel?.kind === 'memory' && (
+        <Dialog title="Search memory" onClose={close}>
+          <MemorySearch />
+        </Dialog>
+      )}
       {snap && panel?.kind === 'settings' && (
         <Dialog title="Workspace" onClose={close}>
           <div className="rows">
             {row('Projects, threads and priority', { kind: 'scope' })}
+            {row('Search memory', { kind: 'memory' })}
             {row('Autonomy', { kind: 'autonomy' })}
             {row('Running tasks', { kind: 'inbox', tab: 'Running' })}
             {row('Keyboard shortcuts', { kind: 'keys' })}
