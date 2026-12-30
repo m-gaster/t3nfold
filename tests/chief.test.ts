@@ -382,7 +382,14 @@ test('recovery wakes the supervisor once for a completed run and a newly ready d
   )
 
   chief = f.restart()
+  const start = Date.now()
+  const clock = t.mock.method(Date, 'now', () => start)
+  const beforeReady = f.fleet.calls.length
   await chief.tick()
+  assert.equal(f.fleet.calls.length, beforeReady)
+  clock.mock.mockImplementation(() => start + 60000)
+  await chief.tick()
+  clock.mock.restore()
   const ready = f.fleet.calls.at(-1)!
   assert.equal(ready.target.id, chiefId)
   assert.equal(ready.action.type, 'reply')
@@ -623,10 +630,158 @@ test('a queued parent reminder waits through review and releases only its curren
   await chief.tick()
   assert.equal(updates().length, 1)
   f.tracker.issues.get(review.id)!.status = 'closed'
+  const now = Date.now()
+  const clock = t.mock.method(Date, 'now', () => now)
   await chief.tick()
+  clock.mock.mockImplementation(() => now + 60000)
   f.fleet.finish(astra)
   await chief.tick()
   assert.equal(updates().length, 2)
   assert.match(updates()[1], /is ready: Revised proposal/)
   assert.doesNotMatch(updates()[1], /Original proposal/)
+})
+
+test('ordinary results from concurrent workers share one wake when the last worker finishes', async (t) => {
+  const f = fixture(t)
+  const leader = await supervisor(f.chief)
+  const current = await generation(f.chief)
+  const first = await assign(f.chief, await create(f.chief, 'First job'), current)
+  const second = await assign(f.chief, await create(f.chief, 'Second job'), current)
+  f.fleet.finish(leader)
+  const before = f.fleet.calls.length
+  f.fleet.message(first.thread, 'assistant', 'First report.')
+  f.fleet.finish(first.thread)
+  await f.chief.tick()
+  assert.equal(f.fleet.calls.length, before)
+  f.fleet.message(second.thread, 'assistant', 'Second report.')
+  f.fleet.finish(second.thread)
+  await f.chief.tick()
+  assert.equal(f.fleet.calls.length, before + 1)
+  const { action } = f.fleet.calls.at(-1)!
+  assert.ok(action.type === 'reply' && action.text.includes('First report.') && action.text.includes('Second report.'))
+})
+
+const sentText = (f: ReturnType<typeof fixture>) => {
+  const { action } = f.fleet.calls.at(-1)!
+  assert.ok('text' in action)
+  return action.text
+}
+/** The JSON on the last line of an update that starts with this heading. */
+const facts = (text: string) => JSON.parse(text.slice(text.lastIndexOf('\n') + 1))
+
+test('updates carry the report and outstanding work without repeating the full status', async (t) => {
+  const f = fixture(t)
+  let { chief } = f
+  const leader = await supervisor(chief)
+  const first = await create(chief, 'First job')
+  const second = await create(chief, 'Second job')
+  const worker = await assign(chief, first, await generation(chief))
+  const wake = async (text: string, status: 'idle' | 'stopped' = 'idle') => {
+    const { thread } = worker
+    f.fleet.finish(leader)
+    f.fleet.thread(thread).runId = randomUUID()
+    f.fleet.message(thread, 'assistant', text)
+    f.fleet.finish(thread, status)
+    await chief.tick()
+    return sentText(f)
+  }
+
+  // A read of the full status counts as delivered facts.
+  await chief.tool({ op: 'status' })
+  const partial = await wake('First report.')
+  assert.match(partial, /First report\./)
+  assert.doesNotMatch(partial, /Recovery context:/)
+  const changes = facts(partial)
+  assert.equal(changes.instructions, undefined)
+  assert.deepEqual(
+    changes.outstanding.issues.map((i: { issue: string; status: string; worker?: string }) => [i.issue, i.status]),
+    [[first.id, 'in_progress'], [second.id, 'open']],
+  )
+  assert.equal(changes.generation, await generation(chief))
+
+  // One issue comes back with all its notes. The full status leaves out earlier ones and says so.
+  const notes = 'Oldest note. ' + 'x'.repeat(2000)
+  await chief.tool({ op: 'note', issue: first.id, text: notes })
+  const one = await chief.tool({ op: 'status', issue: first.id }) as { issues: { issue: string; notes: string }[] }
+  assert.deepEqual(one.issues.map((i) => i.issue), [first.id])
+  assert.ok(one.issues[0].notes.includes(notes))
+  const all = await chief.tool({ op: 'status' }) as typeof one
+  assert.match(all.issues[0].notes, /^\[Earlier notes left out\./)
+  assert.ok(!all.issues[0].notes.includes('Oldest note.'))
+  await assert.rejects(chief.tool({ op: 'status', issue: 'unknown' }), /Enroll/)
+
+  const { update } = chief.deliveries.at(-1)!
+  assert.equal(update!.chars, partial.length)
+})
+
+test('a verified closure shortens a long history in the same conversation, and the next message restores the guide', async (t) => {
+  const f = fixture(t)
+  const { chief, fleet } = f
+  const leader = await supervisor(chief)
+  const [guide] = sentText(f).split('\n')
+  const issue = await create(chief, 'Finished job')
+  const open = await create(chief, 'Remaining job')
+  const { thread } = await assign(chief, issue, await generation(chief))
+  const now = Date.now()
+  const clock = t.mock.method(Date, 'now', () => now)
+  const quiet = (minutes: number) => clock.mock.mockImplementation(() => now + minutes * 60000)
+  const compacted = () => fleet.calls.filter(({ action }) => 'text' in action && action.text === '/compact')
+  const settle = async () => {
+    fleet.finish(leader)
+    await chief.tick()
+  }
+  for (let i = 0; i < 9; i++) await chief.owner('Message ' + i, randomUUID())
+  fleet.message(thread, 'assistant', 'Done.')
+  fleet.finish(thread)
+  await settle()
+  const receipt = await chief.tool({
+    op: 'verify', issue: issue.id, argv: [process.execPath, '-e', '0'], generation: await generation(chief),
+  }) as { id: string }
+  // Ten messages without a verified closure are not a milestone.
+  quiet(2)
+  await settle()
+  quiet(10)
+  await settle()
+  assert.equal(compacted().length, 0)
+  await chief.tool({ op: 'close', issue: issue.id, receipt: receipt.id, text: 'Checked.', generation: await generation(chief) })
+  quiet(3)
+  await settle()
+  assert.equal(compacted().length, 0, 'the owner wrote less than five minutes ago')
+  quiet(10)
+  Object.assign(fleet.thread(leader), { status: 'running', revision: randomUUID() })
+  await chief.tick()
+  assert.equal(compacted().length, 0, 'Astra is still working')
+  const before = await generation(chief)
+  await settle()
+  assert.deepEqual(compacted().map(({ target }) => target.id), [leader])
+  assert.equal(await generation(chief), before) // refresh the conversation after dispatch
+  assert.equal(chief.view().messages.at(-1)!.text, 'Requested a shorter conversation history')
+  await settle()
+  assert.equal(compacted().length, 1)
+
+  // An unconfirmed message does not count as having restored anything.
+  fleet.loseNext = 'before dispatch'
+  const id = randomUUID()
+  await assert.rejects(chief.owner('What is left?', id))
+  await chief.tick()
+  const restored = sentText(f)
+  assert.ok(restored.startsWith(guide) && restored.endsWith('What is left?'))
+  const context = JSON.parse(restored.split('Recovery context:\n')[1].split('\n')[0])
+  assert.deepEqual(context.issues.map((i: { issue: string }) => i.issue), [open.id])
+  assert.equal(context.generation, before + 1)
+  await chief.owner('Thanks.', randomUUID())
+  assert.ok(!sentText(f).includes(guide))
+})
+
+test('a failed attempt to shorten the history does not hold back a blocker', async (t) => {
+  const f = fixture(t)
+  const leader = await supervisor(f.chief)
+  const { thread } = await assign(f.chief, await create(f.chief, 'Blocked job'), await generation(f.chief))
+  f.fleet.message(leader, 'user', '/compact')
+  f.chief.store.set('chief/mission', '')
+  f.fleet.thread(leader).status = 'error'
+  f.fleet.thread(thread).pending = [{ id: 'request', kind: 'approval', text: 'Allow this?' }]
+  await f.chief.tick()
+  assert.match(sentText(f), /^You are Astra[^]*Recovery context:[^]*Blocked on T3 request request/)
+  assert.deepEqual(f.chief.deliveries.at(-1)!.update!.kinds, { request: 1 })
 })
