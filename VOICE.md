@@ -4,18 +4,31 @@
 
 ## Design
 
-Speech is another way into and out of the one persistent conversation. There is no second model and no second history. The microphone goes to a local recognizer, the recognized words go to Astra through the service's normal owner delivery, and Astra's finished replies are read aloud by macOS.
+Speech is another way into and out of the one persistent conversation. OpenAI's realtime voice model hears the owner and reads Astra's replies, through the owner's Codex sign-in and without an API key. It is the ears and the mouth only. Its transcript of the owner goes to Astra through the service's normal owner delivery, and Astra's finished replies are given to it to read. There is no second history.
 
 ```
-browser microphone ─ 16 kHz audio ─▶ service ─▶ recognizer process ─ words ─▶ Chief ─▶ Astra in T3
-browser playback   ◀─ one sentence at a time ─ macOS `say -o` ◀─ finished replies ◀─ Chief
+browser microphone ─ WebRTC ─▶ OpenAI ─ transcript ─▶ Codex app server ─▶ service ─▶ Chief ─▶ Astra in T3
+browser playback   ◀─ WebRTC ─ OpenAI ◀─ appendSpeech, one sentence at a time ◀─ service ◀─ finished replies
 ```
 
-**Talk with Codex** stays as it is: a separate, private discussion of one task through OpenAI. It is not used here because its voice model would stand between the owner and Astra, and its audio leaves the machine.
+One realtime session stays open for the whole conversation. The page posts a WebRTC offer to `/api/chief/voice` and the answer comes back on that response, which lasts as long as the conversation. The page posts once more when it is connected. Ending the conversation or closing the page stops Codex. `src/chief-realtime.ts` holds the Codex side, `src/chief-voice.ts` the rules below and `web/chief-voice.ts` the browser side.
+
+**Talk with Codex** is a separate, private discussion of one task, in which the voice model itself answers.
+
+### The voice model does not answer
+
+Codex offers no setting that turns the model's own answers off, so four things stand in the way.
+
+1. Its instructions are to stay silent when the owner speaks and to read only text marked for reading.
+2. The page plays its sound only from the start of a reading until 1.8 s after the last word. Anything it says at another time is not heard.
+3. During a reading, what it says is compared with the sentence. If most of its words are not in the sentence, the sound stops and the sentence is tried once more. After a second failure the conversation ends with the alarm, and the reply is on screen.
+4. It hands most of what it hears to a full Codex agent. That turn is interrupted as it starts, in a read-only thread without connected apps, MCP servers or a working directory. Its output is never spoken.
+
+Nothing the voice model says is sent to Astra or stored.
 
 ### Spoken words carry no authority
 
-A voice in the room, a replayed reply or a recognition error can all look like the owner speaking. In our own test, "Stop." was recognized as "Job." and "Stock." So speech tells Astra what the owner wants, and typed messages or buttons decide what is allowed.
+A voice in the room, a replayed reply or a recognition error can all look like the owner speaking. In a test of the earlier local recognizer, "Stop." became "Job." and "Stock." So speech tells Astra what the owner wants, and typed messages or buttons decide what is allowed.
 
 | | Typed | Spoken |
 | --- | --- | --- |
@@ -48,19 +61,19 @@ A voice in the room, a replayed reply or a recognition error can all look like t
 
 ### Identity and delivery
 
-- The service gives each voice session a random ID. An utterance's ID is a UUID derived from the session ID and the position of its first audio sample. The same stretch of audio always has the same ID, however often it is reported.
-- Audio chunks are numbered. A repeated chunk is ignored and a gap ends the session, so positions stay true.
+- The service gives each voice session a random ID. An utterance's ID is a UUID derived from the session ID and the utterance's number in it.
+- An utterance ends when no new words have arrived for 1.2 s. The service does not use OpenAI's own turn ends, because they come only when the other side speaks.
 - The ID is Astra's command ID. A repeated final or a retry after a lost acknowledgement resolves to one message. If a repeated final has different words, the first is kept.
 - A failed delivery is tried three times with the same ID while the conversation lasts. After that, or when the session or the process ends, it is withdrawn for good. The service checks T3 once more, then says whether the message did not arrive or could not be confirmed. The next session begins with anything still unreported, and the page shows it.
 
 ### Interruption, echo and late replies
 
-- Speech pauses playback at once, before recognition. If it was noise or an echo, playback resumes from the interrupted sentence. If it was real, the rest of that reply is dropped and Astra is told which sentence was interrupted.
+- The first recognized word of the owner pauses playback. If it was an echo, playback resumes from the interrupted sentence. If it was real, the rest of that reply is dropped and Astra is told which sentence was interrupted. The voice model cannot be stopped in the middle of a sentence, so the page mutes it and the next reading waits until it has finished.
 - The browser's echo cancellation is on. As a second check, words are ignored when at least 70% of their word pairs were just read aloud, including "stop" and "do not". Once an echo has been noticed, short fragments are ignored too, and playback stops only when real words are recognized. Until then a short fragment gets one spoken question. A short question that opens like the sentence being read counts as a possible echo.
 - Nothing is read aloud while the owner speaks or a message is being delivered.
 - "Give me a briefing", "brief me" and close variants run the existing **Get briefing** capture, also when said over a reading, where other phrases of up to three words are asked about. Hearing it does not mark anything reviewed.
 - "Go on" resumes a reading that was interrupted. With nothing interrupted it is an ordinary message to Astra. "Continue" alone is then asked about.
-- **An echo comes first.** Four or more words that match the reading are ignored whatever they say. After the first echo, so are up to three words said over a reading or within a second of it, including "brief me" and "go on". Only a short question or stop that does not match the reading still gets through. Wait for silence, or say it in four words or more, such as "Give me a briefing".
+- **An echo comes first.** Four or more words that match the reading are ignored whatever they say. After the first echo, so are up to three words said over a reading or within 2.5 seconds of it, including "brief me" and "go on". Only a short question or stop that does not match the reading still gets through. Wait for silence, or say it in four words or more, such as "Give me a briefing".
 
 ### What is read aloud
 
@@ -77,16 +90,10 @@ T3 records which turn each message belongs to and whether Astra sent it as a pro
 - Each machine update asks Astra to start with "Routine:" only when the reply holds no answer, verified result, failure, blocker, refusal or question, and then to send only that exact line. With any other wording or more text, or if the owner joined the turn or the turn is unknown, the whole reply is read.
 - "About your earlier message" and its words introduce an answer only if its turn holds exactly one message, from the owner, and the owner has started another turn since. Otherwise the answer is read without a topic.
 
-### Dependencies
+### Dependencies and privacy
 
-| Part | Choice | Notes |
-| --- | --- | --- |
-| Recognition | `sherpa-onnx-node` 2.0.4, pinned (Apache-2.0) | prebuilt, 35 MB on this Mac. Runs in its own process, so a native crash cannot stop the service |
-| Speech model | NVIDIA Parakeet TDT 0.6B v2, int8 (CC-BY-4.0), 482 MB download | English only. `npm run speech:models` fetches it and checks its SHA-256. `T3NFOLD_ASR_MODEL` names another folder with the same file names |
-| Speech detection | Silero VAD, 0.6 MB | `T3NFOLD_VAD_MODEL` names another file |
-| Reading aloud | macOS `say`, written to a file | `T3NFOLD_VOICE` names an installed voice |
-
-Nothing is read from inside T3 Code or any other app. Audio is not kept. The recognized words are stored with the conversation and go to Astra's model provider through T3.
+- The `codex` command (tested with 0.180.0), signed in with a ChatGPT account. The realtime methods are experimental and may change on upgrade.
+- While a conversation is open, the microphone audio and the sentences being read go to OpenAI. The time counts against the account's Codex allowance, also in silence. t3nfold keeps no audio. The recognized words are stored with the conversation and go to Astra's model provider through T3.
 
 ## Held for review
 
@@ -106,31 +113,31 @@ These would let speech do more, so they are not built.
 - If T3 is restarted during a turn, the last note may be read just before T3 records that it carried the turn on.
 - Something said only in a progress note is not read aloud if the same turn later gives an answer.
 - Without echo cancellation, a real "stop" that matches the sentence being read is ignored, and speech mixed with an echo may be misheard. Use headphones there.
-- If the service, the recognizer or the microphone fails, the page turns the microphone off, plays three falling tones and shows why. The tones need the page to stay open and do not say what failed. A recognizer that hangs without stopping is not noticed.
+- If the service, Codex, the connection or the microphone fails, the page turns the microphone off, plays three falling tones and shows why. The tones need the page to stay open and do not say what failed. A session that stops hearing without closing is not noticed.
 - After a crash, words recognized in the moment before they were saved are known to the open page alone.
-- A pause of 0.7 s ends an utterance, so a hesitant instruction can arrive as two messages.
+- A pause of about 1.2 s ends an utterance, so a hesitant instruction can arrive as two messages.
+- Playback goes on for about 1.7 s after the owner starts to speak, because it stops only when the first word has been recognized. A hidden rest of the interrupted sentence then delays the next reading.
+- The check in step 3 compares words, not meaning. A dropped "not" or a changed number passes. The screen has the exact text. An answer of the model's own can be heard for up to five words, or until 1.8 s after a reading.
+- The model speaks only while it receives audio. A microphone that sends nothing at all ends the conversation with the message that the reply was not read.
+- OpenAI ends a session after about two hours. The page then plays the alarm, and **Talk** starts another.
+- `T3NFOLD_VOICE` no longer has an effect.
 - Astra's own shell in T3 is outside these controls, as before.
 
-## Evidence before building
-
-- Commit 5dbc765 studied audio files only. Its interruption was done by the stand-in, it had no echo path, it never reached `/api/chief`, each final got a fresh ID, and it used private files inside T3 Code. None of that is reused as evidence here.
-- On this Mac (arm64, 2026-12-30) with six invented phrases from `say`: model load 4.2 s, about 860 MB of memory, 40–430 ms to recognize each phrase. The sentences were transcribed correctly.
-- The detector starts late and clips the first sound. A 0.25 s minimum lost "Stop." altogether. With a 0.1 s minimum and 0.2 s of earlier audio added, Samantha's "Stop." is right and Daniel's becomes "Stock." Pausing playback therefore does not depend on the words.
-
-## Evidence after building
-
-Build and test from this directory:
+## Evidence
 
 ```sh
-npm ci && npx playwright install chromium && npm run speech:models   # once, 482 MB
 npm test
-npm run build && node --experimental-sqlite tests/chief-voice-browser.mjs   # about 5 minutes
+npm run build && node --experimental-sqlite tests/chief-voice-browser.mjs   # about 6 minutes, port 4195 or RELAY_TEST_PORT
 ```
 
-`RELAY_TEST_PORT` changes the test's port (4195) independently of the live service, `ECHO=0.15` sets the loop volume (0.5 by default) and `RELAY_SHOTS=<folder>` keeps screenshots.
+The browser test runs the real page, service, command socket and Beads, and a WebRTC call to a second page. Codex, its voice model, T3, Astra and the worker are stand-ins, so it uses no account and shows nothing about how the real models behave. It passed on 2026-12-30. It covers the briefing, interruption, unclear stop, cancellation, an answer of the voice's own, an echo of every line, and the loss of Codex and of the service.
 
-The browser test runs the real page, service, recognizer, `say`, command socket and Beads. T3 and what Astra and the worker say are scripted, so it does not show how the real Astra follows the guide. The microphone is synthetic, and the page's audio output is replaced by a node that can feed it, so nothing is recorded or played.
+With codex-cli 0.180.0 on the same day, the page and service held conversations with the real voice model. The microphone was synthetic and T3 a stand-in.
 
-- With the current rules, full runs passed on 2026-12-30 at loop volumes 0.15, 0.5 and 1. Each kills the recognizer once, and the service once during a delivery. They include a progress note and the exact routine line, which stay silent, and that line with a failure after it, which is read. Interleaved, late and ambiguous turns are covered by `tests/chief-voice.test.ts` with invented messages.
-- In an early run the feedback loop made the reading interrupt itself without end: the pause cut each echo down to an unrecognizable fragment. The rules above come from that run.
-- The synthetic loop bypasses the browser's own echo cancellation. Real speakers, a real microphone, room noise and other voices are untested.
+- "What needs me today?", "What's the evidence?", "Stop.", "Go on." and "Hello Astra, are you there?" were recognized. The model gave no answer to any of them.
+- Playback was silenced 1.4 to 1.7 s after "What's the evidence?" and "Stop." began. "Go on." read the interrupted sentence again.
+- Recognized words reached the service's delivery 2.9 to 4 s after the owner began to speak.
+- With shorter instructions and unmarked text, the model paraphrased a sentence and once answered for itself. With the present ones, eleven of eleven sentences were read as written in the one run that compared them.
+- Codex accepted only realtime version v3 with this sign-in.
+
+A real microphone, real speakers, echo between them, room noise and other voices are untested.

@@ -77,8 +77,8 @@ export class Conversation {
   constructor(
     private chief: Pick<Chief, 'view' | 'voiceView' | 'spoken' | 'requestBriefing' | 'expireSpeech' | 'deliveries'>,
     private emit: (event: ChiefVoiceEvent) => void,
-    /** Resolves once the sentence was read aloud. */
-    private speak: (text: string) => Promise<void>,
+    /** Calls `start` when the sentence is about to be heard, and resolves once it was read aloud. */
+    private speak: (text: string, start: () => void) => Promise<void>,
     private retryAfter = 1000,
     private tail = 2500, // the transcript of an echo arrives this long after the reading at most
   ) {
@@ -247,9 +247,8 @@ export class Conversation {
     if (line.first) line.text = this.about(line.message) + line.text
     line.first = false
     this.playing = line
-    this.emit({ say: { id: line.id, text: line.text } })
     try {
-      await this.speak(line.text)
+      await this.speak(line.text, () => this.emit({ say: { id: line.id, text: line.text } }))
     } catch (e) {
       if (this.playing === line && !this.over) this.emit({ error: (e as Error).message })
       return
@@ -283,7 +282,7 @@ export function talkToAstra(chief: Chief, sdp: string, emit: (event: ChiefVoiceE
     if (over) return
     if ('hush' in event) transcript.drop()
     emit(event)
-  }, (text) => transcript.read(text))
+  }, (text, start) => transcript.read(text, start))
   emit({ session: talk.id })
   const codex = connect(sdp, chief.home, {
     sdp: (sdp) => emit({ sdp }),

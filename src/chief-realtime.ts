@@ -73,8 +73,8 @@ export class Transcript {
     this.line = undefined
     line?.done(read)
   }
-  /** Resolves once the line was read, or was dropped. Tries twice. */
-  async read(text: string) {
+  /** Resolves once the line was read, or was dropped. Tries twice, and calls `start` each time it should be heard. */
+  async read(text: string, start: () => void) {
     clearTimeout(this.idle)
     const line = (this.next = {})
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -85,6 +85,7 @@ export class Transcript {
         this.line = { text, said: '', done }
         this.busy = Date.now() + this.pause * 2
         this.timer = setTimeout(() => this.settle(false), this.begin)
+        start()
         this.append(`<read>${text.replace(/[<>]/g, ' ')}</read>`)
       })
       if (this.next !== line) return

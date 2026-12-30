@@ -304,8 +304,8 @@ try {
   const silenced = (await events()).length
   improvise = 'The update I have says that nothing is decided, so I would wait.'
   await reply('The export is ready for your review.')
-  await until('the reading', () => page.evaluate(() => !window.voice.muted))
   await until('the second attempt', () => codex.calls.filter((c) => /ready for your review/.test(c.params?.text)).length === 2)
+  await until('hearing it', () => page.evaluate(() => !window.voice.muted), 1500)
   assert.ok((await events()).slice(silenced).some((e) => e.hush))
   await silent()
   assert.equal(await page.evaluate(() => window.voice.muted), true)

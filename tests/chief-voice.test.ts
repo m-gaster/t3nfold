@@ -20,7 +20,7 @@ async function start() {
     },
   }
   let finish = () => {}
-  const talk = new Conversation(chief as unknown as Chief, (e) => events.push(e), () => new Promise((done) => (finish = done)), 1)
+  const talk = new Conversation(chief as unknown as Chief, (e) => events.push(e), (_, start) => (start(), new Promise((done) => (finish = done))), 1)
   let at = 0
   const said = () => events.flatMap((e) => ('say' in e ? [e.say] : []))
   const f = {
@@ -75,10 +75,11 @@ test('noise and echo resume the interrupted sentence, and an echo cannot keep in
 /** The transcript with short waits. `say` is what the voice says, `hear` what the owner says. */
 function transcript() {
   const asked: string[] = [], events: Heard[] = []
-  let mutes = 0
+  let mutes = 0, starts = 0
   const t = new Transcript((text) => asked.push(text), (e) => events.push(e), () => mutes++, 20, 60)
   return {
-    asked, events, t, mutes: () => mutes,
+    asked, events, mutes: () => mutes, starts: () => starts,
+    read: (text: string) => t.read(text, () => starts++), drop: () => t.drop(),
     say: (text: string) => text.split(/(?= )/).forEach((w) => t.delta('assistant', w)),
     hear: (...parts: string[]) => parts.forEach((p) => t.delta('user', p)),
     wait: (ms = 40) => new Promise((done) => setTimeout(done, ms)),
@@ -99,7 +100,7 @@ test('the words between two silences are one utterance, and late punctuation is 
 
 test('a line is read once its last word was said, and what follows is muted', async () => {
   const f = transcript()
-  const read = f.t.read('My check <b> passed at 4 PM.')
+  const read = f.read('My check <b> passed at 4 PM.')
   assert.deepEqual(f.asked, ['<read>My check  b  passed at 4 PM.</read>'])
   f.say(' My check b passed at four')
   assert.equal(await Promise.race([read.then(() => 'done'), f.wait(5)]), undefined)
@@ -112,27 +113,27 @@ test('a line is read once its last word was said, and what follows is muted', as
 
 test('an answer of the voice’s own is muted, asked again once and then reported', async () => {
   const f = transcript()
-  const read = f.t.read('Opus is still working on the filter.')
+  const read = f.read('Opus is still working on the filter.')
   f.say(' The update I have says that I dont')
   assert.equal(f.mutes(), 1)
   await f.wait()
-  assert.equal(f.asked.length, 2)
+  assert.deepEqual([f.asked.length, f.starts()], [2, 2]) // it can be heard again
   f.say(' Opus is still working on the filter.')
   await read
   // A voice that says nothing fails as well.
-  await assert.rejects(f.t.read('It is recorded.'), /did not read Astra/)
+  await assert.rejects(f.read('It is recorded.'), /did not read Astra/)
   assert.equal(f.asked.length, 4)
 })
 
 test('a dropped line ends without a failure, and the next waits for its muted rest', async () => {
   const f = transcript()
-  const first = f.t.read('The import guide was requested this morning.')
+  const first = f.read('The import guide was requested this morning.')
   f.say(' The import guide')
-  f.t.drop()
+  f.drop()
   await first
-  const second = f.t.read('The evidence is the tracker record.')
+  const second = f.read('The evidence is the tracker record.')
   f.say(' was requested this morning.')
-  assert.equal(f.asked.length, 1)
+  assert.deepEqual([f.asked.length, f.starts()], [1, 1]) // still muted
   await f.wait()
   assert.equal(f.asked.length, 2)
   f.say(' The evidence is the tracker record.')
