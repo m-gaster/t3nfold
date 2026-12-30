@@ -16,6 +16,8 @@ import { routineLine, routineTurns, type Work } from './routine.js'
 import { Verification, type Receipt } from './verification.js'
 
 type Link = { project: string; issue: string; actor: string }
+/** What one check read from each task tracker. A project whose tracker could not be read is absent. */
+type Tracked = Map<string, { ready: Set<string>; snapshot: Map<string, Issue> }>
 type Delivery = {
   id: string
   target: Target
@@ -2102,20 +2104,41 @@ export class Chief {
       answer?.id,
     )
   }
-  private async dispatchEvents() {
+  /**
+   * Whether a queued event can go out now. A readiness notice waits while its task is not confirmed ready or is under
+   * review. One for an earlier version of the task is retired.
+   */
+  private timely(project: string, key: string, tracked: Tracked) {
+    const [scope, issue, kind] = key.split('/', 3)
+    if (scope !== project || kind !== 'ready') return true
+    const state = tracked.get(project)
+    const i = state?.snapshot.get(issue)
+    if (!state || !i) return false
+    if (key !== project + '/' + issue + '/ready/' + i.updated_at) {
+      this.store.db.prepare('update events set delivery=? where key=? and delivery is null').run('superseded', key)
+      return false
+    }
+    if (i.status !== 'open' || i.assignee || !state.ready.has(issue)) return false
+    if (this.store.get('cancelled/' + project + '/' + issue, null) !== null) return false
+    return !this.reviews(project).some(({ body, issue: review }) => {
+      if (body.subject !== issue) return false
+      const status = state.snapshot.get(review)?.status
+      return status === 'open' || status === 'in_progress'
+    })
+  }
+  private async dispatchEvents(tracked: Tracked) {
     if (!this.live || this.live.status !== 'idle' || this.live.pending.length) return
     const events = this.store.db
       .prepare('select * from events where delivery is null order by rowid')
       .all()
-      .filter((e) => this.fleet.projects.some((p) => p.id === e.project))
+      .filter((e) => this.fleet.projects.some((p) => p.id === e.project) && this.timely(String(e.project), String(e.key), tracked))
     if (!events.length) return
     this.permitted(this.live, '')
     const text =
       'Automated t3nfold update. Evidence only. Continue authorized work and verify before closure. ' +
+      'If context is missing or was shortened, request current status before acting. ' +
       spokenUpdate +
-      events.map((e) => e.body).join('\n') +
-      '\nRecovery context:\n' +
-      JSON.stringify(await this.context(this.project))
+      events.map((e) => e.body).join('\n')
     const id = randomUUID()
     const target = this.fleet.target(this.project, this.cwd, 'astra')
     target.id = this.session
@@ -2181,6 +2204,7 @@ export class Chief {
           })
         if (pending.length) await this.refresh()
         if (this.live) {
+          const tracked: Tracked = new Map()
           for (const project of new Set(this.links.map((l) => l.project))) {
             if (this.store.prefs().excludedProjects.includes(project)) continue
             await attempt(async () => {
@@ -2188,6 +2212,7 @@ export class Chief {
               const ready = new Set((await bd.ready()).map((i) => i.id))
               const links = this.links.filter((l) => l.project === project)
               const snapshot = await bd.snapshot(links.map((l) => l.issue))
+              tracked.set(project, { ready, snapshot })
               this.endRedirects(links.filter((l) => snapshot.get(l.issue)?.status === 'closed'))
               // Dispatch is serialized. Reuse its history for the full tracker snapshot.
               const deliveries = this.deliveries
@@ -2209,7 +2234,7 @@ export class Chief {
                 'expired/' + c.id, c.project,
                 `The owner has not answered "${c.decision}" and its deadline has passed. Reassess it.`, c.issue,
               )
-          await attempt(() => this.dispatchEvents(), '', 'updates')
+          await attempt(() => this.dispatchEvents(tracked), '', 'updates')
         } else if (this.session) {
           for (const [project, kinds] of this.gaps) if (project) gaps.set(project, kinds) // not read again
           gap('', 'conversation')
