@@ -1,7 +1,10 @@
 import { decide, modeFor, requestKey, supervisor } from './supervisor.js'
 import type { Provider } from './model.js'
 import { randomUUID } from 'node:crypto'
-import { analyze, enrich, modelName } from './intelligence.js'
+import { analyze } from './intelligence.js'
+import { provider } from './model.js'
+import { brief } from './briefing.js'
+import { createHash } from 'node:crypto'
 import { Store, observes, preferences, rank, type Index } from './store.js'
 import type { Action, Preferences, Thread, Task, Snapshot } from './types.js'
 
@@ -41,12 +44,13 @@ export class Observer {
   tasks = new Map<string, Task>()
   busy = false
   private again = false
-  private queue = new Set<string>()
-  private inferring = false
+  private analysis?: Promise<void>
+  private dirty = new Set<string>()
   constructor(
     public store: Store,
     public source: Source,
     private lead: Provider | undefined = supervisor,
+    private analyst: Provider | undefined = provider,
   ) {
     this.index = store.get('index', { projects: [], threads: [], lastSync: '' })
     for (const task of store.tasks()) if (observes(store.prefs(), task)) this.tasks.set(task.id, task)
@@ -62,8 +66,27 @@ export class Observer {
     )
     const history = this.store.history()
     const visible = tasks.map((t) => {
+      if (
+        this.analyst &&
+        (t.analysis || (!t.judgment && !t.settled && t.status !== 'running')) &&
+        !t.pending.length
+      )
+        return {
+          ...t,
+          state: 'uncertain' as const,
+          headline: t.title,
+          brief:
+            t.analysis === 'failed'
+              ? 'Analysis unavailable. Relay will retry.'
+              : 'Reading the project history…',
+          action: '',
+          judgment: undefined,
+        }
       const entry = this.store.decision(requestKey(t))
       if (entry?.action === 'Reviewed') return { ...t, state: 'completed' as const, brief: entry.reason }
+      const last = history.find((d) => d.id === t.id && d.at >= t.updated)
+      if (t.judgment?.agent && last && ['Needs you', 'Check T3'].includes(last.action))
+        return { ...t, reason: last.reason, judgment: { ...t.judgment, agent: false } }
       return t
     })
     return {
@@ -71,7 +94,7 @@ export class Observer {
       prefs,
       online: this.online,
       tasks: visible,
-      model: modelName,
+      model: this.analyst?.name ?? '',
       supervisor: this.lead?.name ?? '',
       history,
     }
@@ -85,7 +108,7 @@ export class Observer {
       if (!observes(p, t)) {
         this.tasks.delete(t.id)
         this.store.forget(t.id)
-      } else if (change.rules) {
+      } else if (change.rules && !this.analyst) {
         const source = this.store.get<Thread>('source/' + t.id, null!)
         const { route, reason } = analyze(source, p.rules, t.memory)
         const task = { ...t, route, reason }
@@ -93,6 +116,11 @@ export class Observer {
         this.tasks.set(t.id, task)
       }
     }
+    if (
+      this.analyst &&
+      (change.supervision || change.rules || change.excludedThreads || change.excludedProjects)
+    )
+      void this.infer()
     if (change.supervision || change.rules || change.later) void this.supervise()
   }
   private pending = new Set<string>()
@@ -122,6 +150,8 @@ export class Observer {
       const task = this.tasks.get(id)
       if (
         !task ||
+        (this.analyst &&
+          (!task.judgment || task.analysis || (!task.judgment.agent && !task.pending.length))) ||
         task.settled ||
         task.status === 'stopped' ||
         (!task.pending.length && task.status === 'running') ||
@@ -142,6 +172,7 @@ export class Observer {
         prefs.supervision.instructions,
         prefs.rules.always,
         lead.name,
+        this.analyst ? this.key(task.projectId) : null,
       ])
       if (this.store.decision(key) || this.store.decision(policy)) continue
       const generation = this.generation
@@ -149,7 +180,7 @@ export class Observer {
         this.online &&
         this.index.canAct &&
         this.generation === generation &&
-        this.tasks.get(id)?.revision === task.revision &&
+        this.tasks.get(id) === task &&
         !this.active.has(id)
       const record = (action: string, reason: string, final = true) => {
         this.store.record(final ? key : policy, {
@@ -174,7 +205,8 @@ export class Observer {
       if (
         !current() ||
         !fresh.canAct ||
-        !fresh.threads.some((t) => t.id === id && t.revision === task.revision)
+        !fresh.threads.some((t) => t.id === id && t.revision === task.revision) ||
+        (this.analyst && this.key(task.projectId, fresh.threads) !== this.key(task.projectId))
       )
         continue
       if (result.complete) {
@@ -218,25 +250,87 @@ export class Observer {
       this.active.delete(task.id)
     }
   }
-  private async infer() {
-    if (this.inferring || !modelName) return
-    this.inferring = true
-    try {
-      for (const id of this.queue) {
-        this.queue.delete(id)
-        const before = this.tasks.get(id)
-        if (!before) continue
-        const result = await enrich(before)
-        if (this.tasks.get(id) === before) {
-          this.store.save(result, this.store.get<Thread>('source/' + id, null!))
-          this.version = randomUUID()
-          this.tasks.set(id, result)
-        }
+  private key(project: string, all: Omit<Thread, 'messages'>[] = [...this.tasks.values()]) {
+    const prefs = this.store.prefs()
+    const inputs = all
+      .filter((t) => t.projectId === project && observes(prefs, t))
+      .map((t) => [t.id, t.status === 'running' && !t.pending.length ? 'active/' + t.runId : t.revision])
+      .sort()
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          2,
+          !!this.index.canAct,
+          this.lead?.name,
+          this.analyst?.name,
+          prefs.supervision.instructions,
+          prefs.rules.always,
+          inputs,
+        ]),
+      )
+      .digest('hex')
+  }
+  infer() {
+    if (!this.analyst || !this.online) return
+    const model = this.analyst
+    for (const t of this.tasks.values()) {
+      if ((t.settled || t.status === 'running') && !t.pending.length) continue
+      const key = this.key(t.projectId)
+      if (this.store.get('analysis/' + t.projectId, '') === key && t.judgment && !t.analysis) continue
+      this.dirty.add(t.projectId)
+      if (!t.analysis) {
+        this.tasks.set(t.id, { ...t, analysis: 'pending' })
+        this.version = randomUUID()
       }
-    } catch {
-      /* Keep the grounded local summary when a model is unavailable. */
-    } finally {
-      this.inferring = false
+    }
+    if (!this.analysis && this.dirty.size) {
+      this.analysis = Promise.all([this.reviewProjects(model), this.reviewProjects(model)])
+        .then(() => {})
+        .finally(() => {
+          this.analysis = undefined
+          if (this.dirty.size) void this.infer()
+        })
+    }
+    return this.analysis
+  }
+  private reviewing = new Set<string>()
+  private async reviewProjects(model: Provider) {
+    for (const project of this.dirty) {
+      if (this.reviewing.has(project)) continue
+      this.reviewing.add(project)
+      const key = this.key(project)
+      const rows = [...this.tasks.values()]
+        .filter((t) => t.projectId === project && t.analysis)
+        .map((task) => ({ task, source: this.store.get<Thread>('source/' + task.id, null!) }))
+      try {
+        if (!rows.length) continue
+        const context = [...this.tasks.values()].filter(
+          (t) =>
+            t.projectId === project &&
+            !t.pending.length &&
+            (t.status === 'running' || (t.settled && t.memory.evidence.length)),
+        )
+        const results = await brief(model, rows, this.store.prefs(), context, {
+          canOperate: !!this.index.canAct,
+          supervisor: this.lead?.name ?? '',
+        })
+        if (key !== this.key(project)) continue
+        for (const [n, t] of results.entries()) {
+          delete t.analysis
+          this.store.save(t, rows[n].source)
+          this.tasks.set(t.id, t)
+        }
+        this.store.set('analysis/' + project, key)
+        void this.supervise()
+      } catch {
+        if (key === this.key(project))
+          for (const { task } of rows) this.tasks.set(task.id, { ...task, analysis: 'failed' })
+      } finally {
+        this.reviewing.delete(project)
+        this.dirty.delete(project)
+        this.version = randomUUID()
+        if (key !== this.key(project)) this.dirty.add(project)
+      }
     }
   }
   private apply(thread: Thread) {
@@ -244,12 +338,28 @@ export class Observer {
     if (!observes(prefs, thread)) return
     const previous = this.tasks.get(thread.id)
     const insight = analyze(thread, prefs.rules, previous?.memory)
+    if (this.analyst && !thread.pending.length && !thread.settled && thread.status !== 'running') {
+      Object.assign(insight, {
+        state: 'uncertain',
+        headline: thread.title,
+        brief: 'Reading project history…',
+        action: '',
+        tradeoff: '',
+        reason: '',
+      })
+    }
+    if (this.analyst && previous?.judgment) insight.memory.current = previous.memory.current
     const { messages, ...metadata } = thread
-    const same =
-      previous?.state === insight.state &&
-      previous.pending[0]?.id === thread.pending[0]?.id &&
-      (insight.state !== 'decision' || previous.headline === insight.headline)
-    const task = { ...metadata, ...insight, since: same ? previous.since : thread.updated }
+    const same = this.analyst
+      ? previous?.pending[0]?.id === thread.pending[0]?.id
+      : previous?.state === insight.state &&
+        previous.pending[0]?.id === thread.pending[0]?.id &&
+        (insight.state !== 'decision' || previous.headline === insight.headline)
+    const task = {
+      ...metadata,
+      ...insight,
+      since: same ? (previous?.since ?? thread.updated) : thread.updated,
+    }
     if (previous && !same && prefs.later[thread.id]) {
       delete prefs.later[thread.id]
       this.store.set('prefs', prefs)
@@ -257,13 +367,6 @@ export class Observer {
     this.version = randomUUID()
     this.store.save(task, thread)
     this.tasks.set(thread.id, task)
-    if (
-      modelName &&
-      !thread.settled &&
-      !['working', 'completed', 'update'].includes(task.state) &&
-      messages.length
-    )
-      this.queue.add(thread.id)
   }
   async sync() {
     if (this.busy) {
@@ -291,7 +394,11 @@ export class Observer {
       const prefs = this.store.prefs()
       for (const t of threads) {
         if (!observes(prefs, t) || this.tasks.get(t.id)?.revision === t.revision) continue
-        if (t.settled && !t.pending.length) {
+        if (
+          t.settled &&
+          !t.pending.length &&
+          (!this.analyst || !this.tasks.get(t.id)?.memory.evidence.length)
+        ) {
           this.apply(t)
           continue
         }

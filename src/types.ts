@@ -38,6 +38,7 @@ export type Thread = {
   updated: string
   revision: string
   status: 'running' | 'idle' | 'error' | 'stopped' | 'unknown'
+  runId?: string
   planReady?: boolean
   launch?: { modelSelection: { model: string }; runtimeMode: string }
   settled: boolean
@@ -70,7 +71,12 @@ export type Insight = {
     | 'Requires explicit approval'
   reason: string
 }
-export type Task = Omit<Thread, 'messages'> & Insight & { since: string }
+export type Task = Omit<Thread, 'messages'> &
+  Insight & {
+    since: string
+    judgment?: { priority: number; related: string[]; agent: boolean }
+    analysis?: 'pending' | 'failed'
+  }
 export type Mode = 'manual' | 'supervised' | 'autonomous'
 export type Supervision = {
   mode: Mode
@@ -81,6 +87,7 @@ export type Supervision = {
 export type Decision = { at: string; id: string; title: string; mode: Mode; action: string; reason: string }
 export type Preferences = {
   supervision: Supervision
+  reviewed?: Record<string, string>
   selected: string
   excludedProjects: string[]
   excludedThreads: string[]

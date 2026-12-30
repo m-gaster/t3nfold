@@ -48,7 +48,7 @@ export function ollama(name: string): Provider {
           stream: false,
           format,
           think: false,
-          options: { temperature: 0, num_predict: 300, num_ctx: 8192 },
+          options: { temperature: 0, num_predict: 4096, num_ctx: 32768 },
           messages: [
             { role: 'system', content: system },
             { role: 'user', content: user },
@@ -65,9 +65,6 @@ export function ollama(name: string): Provider {
   }
 }
 
-const configured = process.env.RELAY_MODEL?.trim()
-export const provider: Provider | undefined = configured ? ollama(configured) : undefined
-
 /** Returns '' on any failure, so callers fall back to deterministic text. */
 export async function generate(source: Provider, prompt: Prompt): Promise<string> {
   const start = performance.now()
@@ -82,3 +79,74 @@ export async function generate(source: Provider, prompt: Prompt): Promise<string
     metrics.totalMs += metrics.lastMs
   }
 }
+
+import { spawn } from 'node:child_process'
+import { tmpdir } from 'node:os'
+
+export const codex: Provider = {
+  name: 'Codex · GPT-6.3 Astra',
+  generate({ system, user, format }) {
+    return new Promise((resolve, reject) => {
+      const claude = this.name === 'Claude Opus 5.6'
+      const child = spawn(
+        claude ? 'claude' : 'codex',
+        claude
+          ? [
+              '-p',
+              '--model',
+              'claude-opus-5-6',
+              '--no-session-persistence',
+              '--strict-mcp-config',
+              '--tools',
+              '',
+              '--output-format',
+              'text',
+            ]
+          : [
+              'exec',
+              '--ignore-user-config',
+              '--ephemeral',
+              '--no-subagents',
+              '--no-read-memories',
+              '--web-search',
+              'disabled',
+              '--skip-git-repo-check',
+              '-s',
+              'read-only',
+              '-m',
+              'gpt-6.3-astra',
+              '-c',
+              'model_reasoning_effort="high"',
+              '-',
+            ],
+        { cwd: tmpdir(), stdio: ['pipe', 'pipe', 'ignore'], timeout: 240000 },
+      )
+      let output = ''
+      child.stdout.setEncoding('utf8').on('data', (s) => (output += s))
+      child.on('error', reject)
+      child.stdin.on('error', reject)
+      child.on('close', (code) =>
+        code === 0 ? resolve(output.trim()) : reject(Error(this.name + ' unavailable')),
+      )
+      child.stdin.end(
+        [
+          'Do not use tools, run commands or access files. Analyze only the supplied data.',
+          system,
+          format === 'json' ? 'Output only valid JSON without fences.' : '',
+          user,
+        ].join('\n'),
+      )
+    })
+  },
+}
+export function selectModel(name: string) {
+  return name === 'codex'
+    ? codex
+    : name === 'claude'
+      ? { ...codex, name: 'Claude Opus 5.6' }
+      : name
+        ? ollama(name)
+        : undefined
+}
+
+export const provider = selectModel(process.env.RELAY_MODEL?.trim() ?? '')

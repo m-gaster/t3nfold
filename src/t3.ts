@@ -110,7 +110,7 @@ export function normalize(r: Row, p: Project, environmentId: string): Thread {
             : 'unknown'
   const request = r.pendingRuntimeRequest
   const revision = hash([
-    5,
+    6,
     process.env.RELAY_MODEL,
     p.title,
     p.workspaceRoot,
@@ -146,6 +146,7 @@ export function normalize(r: Row, p: Project, environmentId: string): Thread {
     revision,
     status,
     settled: r.settledOverride === 'settled',
+    runId:r.latestRunId,
     planReady: !!r.hasActionableProposedPlan,
     launch: r.runtimeMode ? { modelSelection: r.modelSelection, runtimeMode: r.runtimeMode } : undefined,
     pending: request ? pending(request) : [],
@@ -179,7 +180,7 @@ export function hydrate(t: Thread, p: Projection): Thread {
   return {
     ...t,
     pending: requests.length ? requests.map((q) => ({ ...q, text: redact(q.text), detail: q.detail && redact(q.detail), reason: q.reason && redact(q.reason) })) : t.pending,
-    messages: messages.length > 12 ? [messages[0], ...messages.slice(-11)] : messages,
+    messages,
   }
 }
 /** The same commands T3's own client sends, at protocol 2. `id` makes a retry safe: T3 runs it once. */

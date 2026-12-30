@@ -4,6 +4,7 @@ import type { Decision, Chat, Preferences, Task, Snapshot, Thread } from './type
 const defaults: Preferences = {
   supervision: { mode: 'supervised', projects: {}, sessions: {}, instructions: '' },
   selected: '',
+  reviewed: {},
   excludedProjects: [],
   excludedThreads: [],
   priority: [],
@@ -23,6 +24,10 @@ export function preferences(old: Preferences, change: Partial<Preferences>): Pre
     !overrides(p.supervision.sessions) ||
     typeof p.supervision.instructions !== 'string' ||
     Object.keys(change).some((k) => !Object.hasOwn(defaults, k)) ||
+    !p.reviewed ||
+    typeof p.reviewed !== 'object' ||
+    Array.isArray(p.reviewed) ||
+    Object.values(p.reviewed).some((v) => typeof v !== 'string') ||
     typeof p.selected !== 'string' ||
     ![p.excludedProjects, p.excludedThreads, p.priority, p.rules?.always].every(strings) ||
     typeof p.rules.delegate !== 'boolean' ||
@@ -107,6 +112,7 @@ export class Store {
 export type Index = Pick<Snapshot, 'projects' | 'threads' | 'lastSync' | 'canAct'>
 export function rank(p: Preferences, t: Task) {
   const priority = p.priority.includes(t.projectId) || p.priority.includes(t.id)
+  if (t.judgment) return -t.judgment.priority - (priority ? 100 : 0)
   return (
     {
       approval: 0,

@@ -112,7 +112,7 @@ createServer(async (req, res) => {
     end(400, null)
   }
 }).listen(port, '127.0.0.1', () => {
-  console.log('Relay · http://' + host)
+  console.log('t3nfold · http://' + host)
   source.changed = () => void observer.sync()
   void observer.sync()
   setInterval(() => void observer.sync(), 30000)

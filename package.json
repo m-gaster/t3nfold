@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "scripts": {
     "build": "tsc && esbuild web/main.tsx --bundle --minify --outfile=build/app.js",
-    "start": "npm run build && node --experimental-sqlite build/src/server.js",
+    "start": "npm run build && RELAY_MODEL=${RELAY_MODEL:-codex} node --experimental-sqlite build/src/server.js",
     "test": "tsc && node --experimental-sqlite --test build/tests/*.test.js",
     "test:browser": "npm run build && node --experimental-sqlite tests/browser.mjs"
   },

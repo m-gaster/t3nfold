@@ -184,3 +184,64 @@ test('text decisions can receive instructions or delegate, and a reviewed result
     else assert.equal(sent[0]?.type, action)
   }
 })
+
+test('AI reconciles threads before sending, caches results, and never acts on failed analysis', async () => {
+  const { thread, source, store, model, sent } = setup()
+  thread.pending = []
+  thread.messages = [
+    {
+      role: 'assistant',
+      text: 'Production releases require explicit approval.',
+      id: 'm',
+      at: thread.updated,
+    },
+  ]
+  const other = {
+    ...thread,
+    id: 'env/b',
+    title: 'Run tests',
+    messages: [{ ...thread.messages[0], text: 'Should I run the tests?' }],
+  }
+  source.list = async () => ({ projects: [], threads: [thread, other], canAct: true })
+  let calls = 0
+  const analyst = {
+    name: 'test',
+    async generate({ user }: { user: string }) {
+      calls++
+      const { threads } = JSON.parse(user)
+      assert.equal(threads.length, 2)
+      return JSON.stringify({
+        items: threads.map((t: Thread) => ({
+          id: t.id,
+          state: t.id === other.id ? 'agent' : 'completed',
+          objective: 'Check parser',
+          headline: 'Parser checks',
+          brief: 'The tests remain.',
+          next: 'Run tests',
+          why: 'In scope',
+          priority: 20,
+          related: [other.id],
+        })),
+      })
+    },
+  }
+  model.generate = async () =>
+    JSON.stringify({ scope: 'routine', action: 'reply', text: 'Run tests', reason: 'In scope' })
+  const o = new Observer(store, source, model, analyst)
+  await o.sync()
+  await o.infer()
+  await o.supervise()
+  assert.deepEqual(sent, [{ type: 'reply', text: 'Run tests', when: 'next' }])
+  assert.equal(o.tasks.get(thread.id)?.state, 'completed')
+  assert.deepEqual(o.tasks.get(thread.id)?.judgment?.related, [other.id])
+  await o.sync()
+  await o.infer()
+  assert.equal(calls, 1)
+  analyst.generate = async () => '{bad'
+  other.revision = 'changed'
+  await o.sync()
+  await o.infer()
+  await o.supervise()
+  assert.equal(o.snapshot().tasks.filter((t) => t.analysis === 'failed').length, 2)
+  assert.equal(sent.length, 1)
+})
