@@ -75,10 +75,14 @@ function Context({ hit }: { hit: MemoryHit }) {
     <section className="memoryContext" aria-label="Original context" aria-busy={loading}>
       {loading && <p role="status">Loading context…</p>}
       {error && <Failed error={error} retry={retry} />}
-      {data?.notice && <p className="memoryNotice" role="status">{data.notice}</p>}
+      {data?.notice && (
+        <p className="memoryNotice" role="status">
+          {data.notice}
+        </p>
+      )}
       {data && !data.items.length && <p role="status">No original context was found.</p>}
       {data?.items.map((x, i) => {
-        const matched = !!hit.ref && x.ref === hit.ref
+        const matched = !!hit.ref && x.thread === hit.thread && x.ref === hit.ref
         return (
           <div key={i} className={'memoryPassage' + (matched ? ' matched' : '')}>
             <Byline hit={{ ...x, project: undefined }} matched={matched} />
@@ -114,6 +118,18 @@ function Hit({ hit }: { hit: MemoryHit }) {
         )}
         {hit.url && <Source url={hit.url} />}
       </div>
+      {hit.destination && (
+        <a
+          className="link"
+          target="_blank"
+          rel="noopener noreferrer"
+          href={
+            'https://app.t3.codes/threads/' + hit.destination.split('/').map(encodeURIComponent).join('/')
+          }
+        >
+          Open delegated chat ↗
+        </a>
+      )}
       {context && <Context hit={hit} />}
     </li>
   )
@@ -131,21 +147,31 @@ export function MemorySearch() {
         data-autofocus
         type="search"
         aria-label="Search memory"
-        placeholder="Search findings, decisions and messages"
+        placeholder="Search instructions, decisions and actions"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
       <p className="memoryStatus" role="status">
         {loading
-          ? q ? 'Searching…' : 'Loading recent records…'
+          ? q
+            ? 'Searching…'
+            : 'Loading recent records…'
           : error
             ? ''
             : !count
-              ? q ? `Nothing found for “${q}”.` : 'No records yet.'
-              : q ? `${count} ${count === 1 ? 'result' : 'results'}` : 'Recent'}
+              ? q
+                ? `Nothing found for “${q}”.`
+                : 'No records yet.'
+              : q
+                ? `${count} ${count === 1 ? 'result' : 'results'}`
+                : 'Recent'}
       </p>
       {error && <Failed error={error} retry={retry} />}
-      {data?.notice && <p className="memoryNotice" role="status">{data.notice}</p>}
+      {data?.notice && (
+        <p className="memoryNotice" role="status">
+          {data.notice}
+        </p>
+      )}
       <ul className="memoryResults" aria-label="Memory results" aria-busy={loading}>
         {data?.items.map((hit, i) => (
           <Hit key={[hit.kind, hit.thread, hit.ref, hit.at, hit.title, i].join('|')} hit={hit} />

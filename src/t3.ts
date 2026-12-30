@@ -2,10 +2,9 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import type { Action, Thread, Message, Pending, Question, Target } from './types.js'
+import type { Action, Thread, Message, Pending, Question, Target, Task } from './types.js'
 import { summarize } from './intelligence.js'
 import type { History, MemoryHit } from './memory-types.js'
-import type { Task } from './types.js'
 import type { Source } from './sync.js'
 
 type Project = {

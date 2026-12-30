@@ -96,11 +96,19 @@ test('never returns other threads, private chats or credentials', () => {
   const t = task('env:a', [user('m1', 'password: hunter2', 1)])
   const other = task('env:b', [user('m2', 'outside', 1)], { decisions: ['outside decision'] })
   store.record(JSON.stringify([other.id, 'r']), {
-    id: other.id, title: 'outside', at: '2026-01-01', mode: 'supervised', action: 'Approved', reason: 'outside',
+    id: other.id,
+    title: 'outside',
+    at: '2026-01-01',
+    mode: 'supervised',
+    action: 'Approved',
+    reason: 'outside',
   })
   action({ kind: 'Your action', title: 'outside', text: 'outside', thread: other.id })
   action({ kind: 'Your action', title: 'outside', text: 'outside, no thread', project: 'Example' })
-  store.set('chat/' + t.id, { draft: 'outside draft', entries: [{ question: 'outside', answer: 'outside', at: '' }] })
+  store.set('chat/' + t.id, {
+    draft: 'outside draft',
+    entries: [{ question: 'outside', answer: 'outside', at: '' }],
+  })
   assert.deepEqual(localMemory(store, 'outside', [t]), [])
   assert.deepEqual(localMemory(store, 'hunter2', [t]), [])
   assert.deepEqual(texts(localMemory(store, '', [t])), ['password: [hidden]'])
@@ -114,6 +122,32 @@ test('ranks content over ids, then newest first, and keeps repeated instructions
     user('m2', 'continue', 2),
     user('m4', 'run lint', 1),
   ])
-  assert.deepEqual(localMemory(store, 'continue', [t]).map((h) => h.ref), ['m2', 'm1'])
-  assert.deepEqual(localMemory(store, 'lint', [t]).map((h) => h.ref), ['m4', 'lint-3'])
+  assert.deepEqual(
+    localMemory(store, 'continue', [t]).map((h) => h.ref),
+    ['m2', 'm1'],
+  )
+  assert.deepEqual(
+    localMemory(store, 'lint', [t]).map((h) => h.ref),
+    ['m4', 'lint-3'],
+  )
+})
+
+test('instructions outside the current snapshot remain searchable through saved evidence and objectives', () => {
+  const { store, task } = setup()
+  const t = task('env:a', [], {
+    original: 'Use the standard palette',
+    evidence: [user('early', 'Use lavender', 2)],
+  })
+  assert.equal(localMemory(store, 'lavender', [t])[0].ref, 'early')
+  assert.equal(localMemory(store, 'standard palette', [t])[0].kind, 'Saved objective')
+})
+
+test('a saved question and answer can be followed to its exact answer message', () => {
+  const { store, task } = setup()
+  const t = task(
+    'env:a',
+    [{ ...user('question', 'Which color?', 1), role: 'assistant' }, user('answer', 'Teal', 2)],
+    { decisions: ['Which color? → Teal'] },
+  )
+  assert.equal(localMemory(store, 'color teal', [t])[0].ref, 'answer')
 })

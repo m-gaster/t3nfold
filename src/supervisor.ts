@@ -30,7 +30,7 @@ export async function decide(
   t: Task,
   source: Thread,
   automated: ReadonlySet<string> = new Set(),
-  memory?: Pick<MemorySearch, 'search' | 'context'>,
+  memory?: Pick<MemorySearch, 'lookup'>,
 ): Promise<Outcome> {
   const mode = modeFor(prefs.supervision, t)
   const first = t.pending.find((p) => p.kind === 'approval') ?? t.pending[0]
@@ -107,13 +107,10 @@ If prior instructions, decisions, supervisor actions or completed subagent findi
       format: 'json', system: system + lookup, user: JSON.stringify(input),
     }))
     if (memory && d?.action === 'search' && typeof d.query === 'string') {
-      const query = d.query.trim()
-      const matches = query ? await memory.search(query) : {items: []}
-      const anchor = matches.items.find((hit) => hit.thread)
-      const context = await memory.context(anchor ?? {thread: t.id})
+      const history = await memory.lookup(d.query.trim())
       d = JSON.parse(await generate(model, {
         format: 'json', system,
-        user: JSON.stringify({ ...input, history: {query, matches, context} }),
+        user: JSON.stringify({ ...input, history }),
       }))
     }
   } catch {

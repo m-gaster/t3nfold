@@ -13,55 +13,80 @@ writeFileSync(join(home, 'session'), 'fixture')
 const t3 = await startT3(home)
 const store = new Store(join(home, 'relay.sqlite'))
 store.record(JSON.stringify(['fixture/ask', 'early']), {
-  id: 'fixture/ask', title: 'Add date filters', action: 'Answered', mode: 'supervised',
-  at: new Date().toISOString(), reason: 'Chose the last 30 days to match the monthly report.',
+  id: 'fixture/ask',
+  title: 'Add date filters',
+  action: 'Answered',
+  mode: 'supervised',
+  at: new Date().toISOString(),
+  reason: 'Chose the last 30 days to match the monthly report.',
 })
 store.db.close()
 const server = spawn(process.execPath, ['--experimental-sqlite', 'build/src/server.js'], {
-  env: {...process.env, HOME: home, RELAY_HOME:home, RELAY_PORT:'4198', RELAY_MODEL:'', RELAY_SUPERVISOR:''},
-  stdio: ['ignore','pipe','inherit'],
+  env: {
+    ...process.env,
+    HOME: home,
+    RELAY_HOME: home,
+    RELAY_PORT: '4198',
+    RELAY_MODEL: '',
+    RELAY_SUPERVISOR: '',
+  },
+  stdio: ['ignore', 'pipe', 'inherit'],
 })
 let browser
 try {
   await once(server.stdout, 'data')
   browser = await chromium.launch()
-  const page = await browser.newPage({viewport:{width:1280,height:840}})
+  const page = await browser.newPage({ viewport: { width: 1280, height: 840 } })
   page.setDefaultTimeout(5000)
   const base = 'http://127.0.0.1:4198'
   assert.equal((await fetch(base + '/api/memory?q=monthly')).status, 401)
   await page.goto(base)
-  await page.locator('main h1', {hasText:'push csv-export'}).waitFor()
-  await page.getByRole('button',{name:'Settings and activity'}).click()
-  await page.getByRole('button',{name:'Search memory'}).click()
-  const input = page.getByRole('searchbox',{name:'Search memory'})
+  await page.locator('main h1', { hasText: 'push csv-export' }).waitFor()
+  await page.getByRole('button', { name: 'Settings and activity' }).click()
+  await page.getByRole('button', { name: 'Search memory' }).click()
+  const input = page.getByRole('searchbox', { name: 'Search memory' })
   await input.fill('monthly report')
-  const decision = page.locator('.memoryHit').filter({hasText:'Supervisor decision'}).first()
+  const decision = page.locator('.memoryHit').filter({ hasText: 'Supervisor decision' }).first()
   await decision.getByText('Show context').click()
   await decision.getByText('Subagent finding').waitFor()
   await decision.getByText('Search match').waitFor()
   await decision.getByText('Use the monthly report as the default.').waitFor()
   assert.match(await decision.locator('a').last().getAttribute('href'), /fixture\/review$/)
   const shot = async (name) => {
-    if (process.env.RELAY_SHOTS) await page.screenshot({path:join(process.env.RELAY_SHOTS,name+'.png')})
+    if (process.env.RELAY_SHOTS) await page.screenshot({ path: join(process.env.RELAY_SHOTS, name + '.png') })
   }
   await shot('memory')
-  await page.setViewportSize({width:390,height:844})
+  await page.setViewportSize({ width: 390, height: 844 })
   await shot('memory-mobile')
-  assert.ok(await page.locator('.memoryResults').evaluate((e)=>e.scrollWidth<=e.clientWidth))
+  assert.ok(await page.locator('.memoryResults').evaluate((e) => e.scrollWidth <= e.clientWidth))
   await page.context().clearCookies()
   await input.fill('use the monthly')
-  await page.locator('.memoryHit').filter({hasText:'T3 message'}).getByText('Use the monthly report as the default.').waitFor()
+  await page
+    .locator('.memoryHit')
+    .filter({ hasText: 'T3 message' })
+    .getByText('Use the monthly report as the default.')
+    .waitFor()
   await page.keyboard.press('Escape')
   if (await input.isVisible()) await page.keyboard.press('Escape')
-  await page.locator('dialog').waitFor({state:'detached'})
+  await page.locator('dialog').waitFor({ state: 'detached' })
   await page.keyboard.press('m')
   await input.waitFor()
+  await page.getByRole('button', {name:'Close', exact:true}).click()
+  await page.keyboard.press('i')
+  await page.locator('.inboxPanel').waitFor()
+  await page.keyboard.press('m')
+  await input.waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.memorySearch').waitFor({state:'detached'})
+  assert.ok(await page.locator('.inboxPanel').isVisible())
   assert.deepEqual(t3.calls, [])
-  console.log('Search memory passed on desktop and mobile, including a stored decision, T3 history, completed finding, session renewal and zero action calls.')
+  console.log(
+    'Search memory passed on desktop and mobile, including a stored decision, T3 history, completed finding, session renewal and zero action calls.',
+  )
 } finally {
   await browser?.close()
   server.kill()
   await once(server, 'exit')
   await t3.stop()
-  rmSync(home, {recursive:true,force:true})
+  rmSync(home, { recursive: true, force: true })
 }
