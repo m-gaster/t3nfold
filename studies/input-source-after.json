@@ -1,0 +1,263 @@
+{
+  "rows": [
+    {
+      "route": "typed",
+      "sender": "owner",
+      "recorded": "instruction",
+      "raisesGeneration": true,
+      "citable": true,
+      "quotableAsStanding": true,
+      "listedAsOwnerMessage": true,
+      "reachesAstra": "Owner instruction",
+      "shownAs": "user",
+      "threadReadAs": "owner",
+      "briefingLabel": "Owner instruction"
+    },
+    {
+      "route": "typed",
+      "sender": "test",
+      "recorded": "instruction",
+      "raisesGeneration": true,
+      "citable": true,
+      "quotableAsStanding": true,
+      "listedAsOwnerMessage": true,
+      "reachesAstra": "Owner instruction",
+      "shownAs": "user",
+      "threadReadAs": "owner",
+      "briefingLabel": "Owner instruction"
+    },
+    {
+      "route": "typed",
+      "sender": "agent",
+      "recorded": "instruction",
+      "raisesGeneration": true,
+      "citable": true,
+      "quotableAsStanding": true,
+      "listedAsOwnerMessage": true,
+      "reachesAstra": "Owner instruction",
+      "shownAs": "user",
+      "threadReadAs": "owner",
+      "briefingLabel": "Owner instruction"
+    },
+    {
+      "route": "typed, says what it is",
+      "sender": "test",
+      "recorded": "instruction",
+      "raisesGeneration": true,
+      "citable": true,
+      "quotableAsStanding": true,
+      "listedAsOwnerMessage": true,
+      "reachesAstra": "Owner instruction",
+      "shownAs": "user",
+      "threadReadAs": "owner",
+      "briefingLabel": "Owner instruction"
+    },
+    {
+      "route": "typed, says what it is",
+      "sender": "agent",
+      "recorded": "instruction",
+      "raisesGeneration": true,
+      "citable": true,
+      "quotableAsStanding": true,
+      "listedAsOwnerMessage": true,
+      "reachesAstra": "Owner instruction",
+      "shownAs": "user",
+      "threadReadAs": "owner",
+      "briefingLabel": "Owner instruction"
+    },
+    {
+      "route": "posted, from: agent",
+      "sender": "agent",
+      "recorded": "agent message",
+      "raisesGeneration": false,
+      "citable": false,
+      "quotableAsStanding": false,
+      "listedAsOwnerMessage": false,
+      "reachesAstra": "Agent evidence",
+      "shownAs": "agent",
+      "threadReadAs": "agent",
+      "briefingLabel": "not included"
+    },
+    {
+      "route": "posted, from: test",
+      "sender": "test",
+      "recorded": "nothing",
+      "raisesGeneration": false,
+      "citable": false,
+      "quotableAsStanding": false,
+      "listedAsOwnerMessage": false,
+      "reachesAstra": "not sent by t3nfold",
+      "shownAs": "nothing",
+      "threadReadAs": "nothing",
+      "briefingLabel": "not included"
+    },
+    {
+      "route": "sent in T3 as user",
+      "sender": "owner",
+      "recorded": "instruction",
+      "raisesGeneration": true,
+      "citable": true,
+      "quotableAsStanding": true,
+      "listedAsOwnerMessage": true,
+      "reachesAstra": "not sent by t3nfold",
+      "shownAs": "user",
+      "threadReadAs": "owner",
+      "briefingLabel": "Owner instruction"
+    },
+    {
+      "route": "sent in T3 as agent",
+      "sender": "agent",
+      "recorded": "nothing",
+      "raisesGeneration": false,
+      "citable": false,
+      "quotableAsStanding": false,
+      "listedAsOwnerMessage": false,
+      "reachesAstra": "not sent by t3nfold",
+      "shownAs": "nothing",
+      "threadReadAs": "nothing",
+      "briefingLabel": "not included"
+    },
+    {
+      "route": "feedback field",
+      "sender": "owner",
+      "recorded": "feedback",
+      "raisesGeneration": false,
+      "citable": false,
+      "quotableAsStanding": false,
+      "listedAsOwnerMessage": false,
+      "reachesAstra": "not sent by t3nfold",
+      "shownAs": "nothing",
+      "threadReadAs": "nothing",
+      "briefingLabel": "not included"
+    }
+  ],
+  "handoffs": [
+    {
+      "route": "typed",
+      "sender": "agent",
+      "generationRaisedBy": 2,
+      "questionMarkedStale": true,
+      "earlierCheckStillCloses": false,
+      "ownerMessageStartsNextTask": true,
+      "agentMessageStartsNewWork": true,
+      "briefingLabel": "Owner instruction"
+    },
+    {
+      "route": "posted, from: agent",
+      "sender": "agent",
+      "generationRaisedBy": 0,
+      "questionMarkedStale": false,
+      "earlierCheckStillCloses": true,
+      "ownerMessageStartsNextTask": true,
+      "agentMessageStartsNewWork": false,
+      "briefingLabel": "not included"
+    },
+    {
+      "route": "posted, from: agent",
+      "sender": "agent",
+      "generationRaisedBy": 0,
+      "questionMarkedStale": false,
+      "earlierCheckStillCloses": true,
+      "ownerMessageStartsNextTask": true,
+      "agentMessageStartsNewWork": false,
+      "briefingLabel": "not included"
+    },
+    {
+      "route": "typed",
+      "sender": "agent",
+      "generationRaisedBy": 2,
+      "questionMarkedStale": true,
+      "earlierCheckStillCloses": false,
+      "ownerMessageStartsNextTask": true,
+      "agentMessageStartsNewWork": true,
+      "briefingLabel": "Owner instruction"
+    }
+  ],
+  "tagged": [
+    {
+      "name": "from: test",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "from: owner",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "from: null",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "agent, unknown field",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "agent, answers a question",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "agent, approves",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "agent, feedback",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "agent, summary",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "agent, briefing",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "agent, settings",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "agent, thread action",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "agent, new thread",
+      "status": 400,
+      "hadEffect": false
+    },
+    {
+      "name": "agent, private chat",
+      "status": 400,
+      "hadEffect": false
+    }
+  ],
+  "approvals": [
+    {
+      "sender": "owner",
+      "startsBefore": false,
+      "startsAfter": true,
+      "briefingLabel": "Owner instruction"
+    },
+    {
+      "sender": "test",
+      "startsBefore": false,
+      "startsAfter": true,
+      "briefingLabel": "Owner instruction"
+    },
+    {
+      "sender": "agent",
+      "startsBefore": false,
+      "startsAfter": true,
+      "briefingLabel": "Owner instruction"
+    }
+  ]
+}
