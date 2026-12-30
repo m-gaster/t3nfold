@@ -38,7 +38,7 @@ export function localMemory(store: Store, query: string, tasks: Task[]): MemoryH
       if (m.role === 'user')
         add({
           ...from(t),
-          kind: store.get('automatic/' + m.id, false) ? 'Supervisor instruction' : 'Your instruction',
+          kind: store.sender(m.id) || 'Your instruction',
           text: m.text,
           at: m.at,
           ref: m.id,

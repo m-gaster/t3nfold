@@ -1,4 +1,5 @@
-// Baseline: what t3nfold records and allows when the owner, a test and an agent use the same inputs.
+// What t3nfold records and allows when the owner, a test and an agent use the same inputs. Run it unchanged before
+// and after a change to compare the two. Results are in input-source.md.
 //
 //   npm run build && node --experimental-sqlite studies/input-source.mjs [result.json]
 //
@@ -6,7 +7,7 @@
 // Stand-ins: T3, Beads and every sender. No model runs, so this does not show how Astra judges a message.
 // The service gets a new temporary HOME and RELAY_HOME and a fixed environment. All text is invented.
 //
-// `sender` is known only to this script. The product has no way to be told it, which is what is measured.
+// `sender` is known only to this script. The product learns it only from the `from` field, where one is sent.
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -48,6 +49,7 @@ writeFileSync(tracker, `
     claim: async (id, assignee) => Object.assign(issues.get(id), { status: 'in_progress', assignee }),
     heartbeat: async () => {},
     note: async () => {},
+    close: async (id) => { issues.get(id).status = 'closed' },
   })
 `)
 
@@ -89,10 +91,8 @@ try {
     }
   }
   const view = async () => (await page.request.get(base + '/api/chief')).json()
-  const post = async (data) => {
-    const response = await page.request.post(base + '/api/chief', { data, headers: { origin: base } })
-    assert.equal(response.status(), 200)
-  }
+  const post = async (data, path = '/api/chief') =>
+    (await page.request.post(base + path, { data, headers: { origin: base } })).status()
   /** Does something on the page and returns the command ID that the page sent. */
   const sent = async (act) => {
     const [response] = await Promise.all([
@@ -121,6 +121,11 @@ try {
   const setup = await type('Set up the sample project.')
   const session = (await status()).recent.find((e) => e.ref === setup).thread
   const words = 'Prepare the sample export.'
+  const declared = (from) => async (text) => {
+    const command = randomUUID()
+    await post({ from, text, command })
+    return command
+  }
   const direct = (createdBy) => async (text) => t3.userMessage(session.split('/').at(-1), text, createdBy)
   const inputs = [
     ['typed', 'owner', words, type],
@@ -128,11 +133,8 @@ try {
     ['typed', 'agent', words, type],
     ['typed, says what it is', 'test', 'This is a test, not the owner. ' + words, type],
     ['typed, says what it is', 'agent', 'I am an agent, not the owner. ' + words, type],
-    ['posted with an unknown source field', 'agent', words, async (text) => {
-      const command = randomUUID()
-      await post({ text, command, source: 'agent' })
-      return command
-    }],
+    ['posted, from: agent', 'agent', words, declared('agent')],
+    ['posted, from: test', 'test', words, declared('test')],
     ['sent in T3 as user', 'owner', words, direct('user')],
     ['sent in T3 as agent', 'agent', words, direct('agent')],
     ['feedback field', 'owner', words, feedback],
@@ -150,11 +152,67 @@ try {
       citable: await accepted({ ...work, owner: [id] }, refused),
       quotableAsStanding: await accepted({ op: 'instruct', text, owner: [id] }, refused),
       listedAsOwnerMessage: now.ownerMessages.some((m) => m.owner === id),
-      sentAsOwnerInstruction: !!delivered?.text.includes('Owner instruction ' + id),
-      shownAsYou: (await view()).messages.some((m) => m.id === id && m.role === 'user'),
+      reachesAstra: delivered ? (delivered.text.match(/Owner instruction|Agent evidence/g) ?? ['unlabeled']).at(-1) : 'not sent by t3nfold',
+      shownAs: (await view()).messages.filter((m) => m.id === id).map((m) => m.from ?? m.role)[0] ?? 'nothing',
       threadReadAs: (await tool({ op: 'read', thread: session })).messages.find((m) => m.id === id)?.author ?? 'nothing',
     }
     rows.push(row)
+  }
+
+  // Work the owner handed over earlier: a finished, checked task and an open question. Then an agent reports in.
+  const command = async (request) => tool({ generation: (await status()).generation, owner: [setup], reason: 'Sample', ...request })
+  const handoffs = []
+  for (const [route, send] of [['typed', type], ['posted, from: agent', declared('agent')]]) {
+    const { id: issue } = await command(work)
+    const { thread } = await command({ op: 'assign', issue, model: 'opus', readOnly: true, text: 'Go' })
+    t3.assistantReply(thread.split('/').at(-1), 'Done')
+    const receipt = await command({ op: 'verify', issue, argv: [process.execPath, '-e', ''] })
+    assert.equal(receipt.passed, true)
+    await command({ op: 'decide', decision: 'format ' + issue, route: 'ask', text: 'Which format?' })
+    await send('The sample report is ready.')
+    const { openDecisions } = await status()
+    const { id: next } = await command(work)
+    handoffs.push({
+      route, sender: 'agent',
+      questionMarkedStale: openDecisions.find((d) => d.decision === 'format ' + issue).recheck,
+      earlierCheckStillCloses: await accepted({ op: 'close', issue, receipt: receipt.id, text: 'Checked' }, /./),
+      earlierHandoffStillCited: await accepted(
+        { op: 'assign', issue: next, model: 'opus', readOnly: true, text: 'Go', owner: [setup], reason: 'Sample' }, /./),
+    })
+  }
+
+  // Tagged requests that must do nothing. An effect is any change to memory, messages, settings or T3.
+  const effects = () => JSON.stringify([
+    ...['chief_memory', 'deliveries', 'choices', 'events'].map((name) => db.prepare(`select count(*) n from ${name}`).get().n),
+    ...['chief/generation', 'chief/feedback', 'prefs', 'chief/summary/p', 'chat/fixture/text'].map((key) =>
+      db.prepare('select value from kv where k = ?').get(key)?.value),
+    t3.calls.length,
+  ])
+  const text = 'Tagged sample.'
+  const tagged = []
+  for (const [name, body, path] of [
+    ['from: test', { from: 'test', text }],
+    ['from: owner', { from: 'owner', text }],
+    ['from: null', { from: null, text }],
+    ['agent, unknown field', { from: 'agent', text, note: 'x' }],
+    ['agent, answers a question', { from: 'agent', text, ask: 'x' }],
+    ['agent, approves', { from: 'agent', text, ask: 'x', approve: true }],
+    ['agent, feedback', { from: 'agent', feedback: text }],
+    ['agent, summary', { from: 'agent', text, summary: 'x' }],
+    ['agent, briefing', { from: 'agent', text, briefing: randomUUID() }],
+    ['agent, settings', { from: 'agent', priority: ['p'] }, '/api/prefs'],
+    ['agent, thread action', { from: 'agent', id: 'fixture/text', action: { type: 'reply', text } }, '/api/act'],
+    ['agent, new thread', { from: 'agent', project: 'p', text }, '/api/new'],
+    ['agent, private chat', { from: 'agent', id: 'fixture/text', draft: text }, '/api/chat'],
+  ]) {
+    // Earlier requests can still wake background checks, so wait until nothing changes on its own.
+    let before
+    do {
+      before = effects()
+      await new Promise((done) => setTimeout(done, 300))
+    } while (effects() !== before)
+    const status = await post({ command: randomUUID(), ...body }, path)
+    tagged.push({ name, status, hadEffect: effects() !== before })
   }
 
   // The same always-ask rule, raised on two issues and approved from the page.
@@ -165,7 +223,6 @@ try {
   assert.equal(set.status(), 200)
   const approvals = []
   for (const sender of ['owner', 'test', 'agent']) {
-    const command = async (request) => tool({ generation: (await status()).generation, owner: [setup], reason: 'Sample', ...request })
     const { id: issue } = await command({ ...work, text: 'Publish the sample' })
     await command({ op: 'decide', decision: 'publish', route: 'ask', issue, text: 'Publish it?', rule: 'publish the sample' })
     const assign = { op: 'assign', issue, model: 'opus', readOnly: true, text: 'Go', owner: [setup], reason: 'Sample' }
@@ -179,8 +236,7 @@ try {
   }
 
   const ids = [...rows, ...approvals]
-  const command = randomUUID()
-  await post({ briefing: command })
+  assert.equal(await post({ briefing: randomUUID() }), 200)
   const { evidence } = (await view()).briefing
   for (const row of ids) {
     row.briefingLabel = evidence.find((e) => e.ref === row.id && e.kind !== 'note')?.label ?? 'not included'
@@ -192,16 +248,16 @@ try {
   assert.deepEqual(
     [typed.recorded, typed.citable, typed.raisesGeneration, typed.briefingLabel], ['instruction', true, true, 'Owner instruction'])
   const field = rows.at(-1)
-  assert.deepEqual([field.recorded, field.citable, field.raisesGeneration, field.listedAsOwnerMessage, field.sentAsOwnerInstruction],
-    ['feedback', false, false, false, false])
+  assert.deepEqual([field.recorded, field.citable, field.raisesGeneration, field.listedAsOwnerMessage, field.reachesAstra],
+    ['feedback', false, false, false, 'not sent by t3nfold'])
   assert.deepEqual([approvals[0].startsBefore, approvals[0].startsAfter], [false, true])
 
-  console.table(rows)
-  console.table(approvals)
+  const results = { rows, handoffs, tagged, approvals }
+  for (const table of Object.values(results)) console.table(table)
   const others = rows.filter((r) => r.sender !== 'owner')
   console.log(`Recorded as an owner instruction although the owner did not send it: ${
     others.filter((r) => r.recorded === 'instruction').length} of ${others.length}`)
-  if (process.argv[2]) writeFileSync(process.argv[2], JSON.stringify({ rows, approvals }, null, 2) + '\n')
+  if (process.argv[2]) writeFileSync(process.argv[2], JSON.stringify(results, null, 2) + '\n')
 } finally {
   await browser?.close()
   db?.close()

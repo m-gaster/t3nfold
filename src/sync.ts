@@ -386,7 +386,9 @@ export class Observer {
     const prefs = this.store.prefs()
     if (!observes(prefs, thread)) return
     const previous = this.tasks.get(thread.id)
-    const insight = analyze(thread, prefs.rules, previous?.memory)
+    // An agent's words must not become the owner's goal, decision or constraint.
+    const messages = thread.messages.filter((m) => this.store.sender(m.id) !== 'Agent evidence')
+    const insight = analyze({ ...thread, messages }, prefs.rules, previous?.memory)
     if (this.analyst && !thread.pending.length && !thread.settled && thread.status !== 'running') {
       Object.assign(insight, {
         state: 'uncertain',
@@ -398,7 +400,7 @@ export class Observer {
       })
     }
     if (this.analyst && previous?.judgment) insight.memory.current = previous.memory.current
-    const { messages, ...metadata } = thread
+    const { messages: _, ...metadata } = thread
     const same = this.analyst
       ? previous?.pending[0]?.id === thread.pending[0]?.id
       : previous?.state === insight.state &&

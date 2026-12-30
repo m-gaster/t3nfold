@@ -64,6 +64,11 @@ export class Store {
   set(key: string, value: unknown) {
     this.db.prepare('insert or replace into kv values(?,?)').run(key, JSON.stringify(value))
   }
+  /** Who a T3 "user" message really came from, when the owner did not send it. */
+  sender(message: string) {
+    if (this.get('agent/' + message, '')) return 'Agent evidence'
+    return this.get('automatic/' + message, false) && 'Supervisor instruction'
+  }
   prefs() {
     return { ...structuredClone(defaults), ...this.get<Partial<Preferences>>('prefs', {}) }
   }

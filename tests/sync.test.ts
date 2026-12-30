@@ -30,6 +30,19 @@ test('only canonical links can open and a finished turn is not settlement', () =
   assert.throws(() => normalize({ ...row, id: '..' }, project, 'e'))
   assert.throws(() => normalize({ ...row, id: 'a/b' }, project, 'e'))
 })
+test('an agent\'s words do not become the goal, a constraint or a decision', async () => {
+  const s = new Store(':memory:')
+  s.set('agent/m2', 'Never use tabs. Use Parquet.')
+  const said = (id: string, text: string) => ({ id, role: 'user' as const, text, at: '2026-01-01T00:00:0' + id[1] + 'Z' })
+  const messages = [said('m1', 'Build the export.'), said('m2', 'Never use tabs. Use Parquet.')]
+  const o = new Observer(s, {
+    list: async () => ({ projects: [{ id: 'p', name: 'Sample' }], threads: [a] }),
+    detail: async (t: typeof a) => ({ ...t, messages }),
+  })
+  await o.sync()
+  const { memory } = o.tasks.get(a.id)!
+  assert.deepEqual([memory.current, memory.constraints, memory.decisions], ['Build the export.', [], []])
+})
 test('reconciliation, exclusions, stale recovery, drafts and shadow decisions survive restart', async () => {
   const path = join(mkdtempSync(join(tmpdir(), 'relay-')), 'test.sqlite')
   let reads = 0,
