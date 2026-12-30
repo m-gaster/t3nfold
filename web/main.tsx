@@ -1016,6 +1016,9 @@ function SettleChat({ task, act, onDone }: { task: Task; act: Act; onDone?: () =
   )
 }
 
+// Says "already agreed" so that it cannot pass for permission the agent asked for in its last message.
+const COOK = 'Continue the work already agreed in this chat. Stay within its current scope and ask before anything beyond it.'
+
 function Primary({
   task,
   canAct,
@@ -1057,11 +1060,24 @@ function Primary({
       </>
     )
   }
+  const idle = !ask && !['running', 'unknown'].includes(task.status)
   return (
     <>
       {alert}
+      {idle && (
+        <button
+          className="primary"
+          disabled={busy}
+          title={`Sends: “${COOK}”`}
+          onClick={(event) =>
+            event.detail <= 1 && send(task, { type: 'reply', text: COOK, when: 'now' }, 'Sent to the agent.')
+          }
+        >
+          Let agent cook
+        </button>
+      )}
       <button
-        className="primary"
+        className={idle ? 'outline' : 'primary'}
         aria-expanded={ask ? undefined : replying}
         onClick={() => (ask ? open('answer') : reply(!replying))}
       >
