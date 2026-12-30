@@ -6,7 +6,7 @@ Status, 2026-12-30: the design is accepted and is being built in stages on `chie
 | --- | --- |
 | 1. State | Built. See [What each stage showed](#what-each-stage-showed) |
 | 2. Pages and layout | Built |
-| 3. Evidence | Not started |
+| 3. Evidence | Built |
 | 4. Redirect | Not started |
 | 5. Grouping | Not started |
 
@@ -47,7 +47,7 @@ Other faults, each with how it was found:
 5. **Exclusion shows through.** If a project with linked work is excluded, every check fails with "Project unavailable or excluded", and the page shows it. (Reproduced in a temporary test)
 6. **Counts mix new and reviewed records.** "10 sources" includes background. (Code)
 
-**Correction to the first proposal.** It said that every note sent to Astra is cut to 380 characters. Only the notes chosen for an objective's timeline are sent, and only those over 380 characters lose their middle. The first 247 and last 133 remain, and Astra can open the full record by its number. The page always has the full text. A setup's limits can still fall in the missing middle, so setups will be sent whole.
+**Correction to the first proposal.** It said that every note sent to Astra is cut to 380 characters. Only the notes chosen for an objective's timeline are sent, and only those over 380 characters lose their middle. The first 247 and last 133 remain, and Astra can open the full record by its number. The page always has the full text. A setup's limits can still fall in the missing middle, so setups are sent whole since stage 3.
 
 ## What the page may say about requests
 
@@ -90,7 +90,7 @@ If something needs the owner and coverage is also incomplete, the item shows wit
 
 The header has **Astra**, **Focus** and **Inbox**, in that order.
 
-- **Astra** opens first. From the top: status with Talk, the return card, the conversation and the composer. The card shows the state above, the visible projects and when they were checked, "150 new records since your last review", **Get briefing**, and a link to the owner's last message. A worker's request uses the same buttons as in Focus and names its issue ID.
+- **Astra** opens first. From the top: status with Talk, the return card, the conversation and the composer. The card shows the state above, the visible projects and when they were checked, **Get briefing**, and a link to the owner's last message. A worker's request uses the same buttons as in Focus and names its issue ID. Neither the card nor the **Evidence** link carries a record total: a count of routine records reads like work waiting. Decisions waiting for the owner and gaps in coverage still show.
 - **Focus** keeps its one-decision layout, controls and saved selection. It no longer opens first. Its empty page uses the shared state instead of "Your inbox is clear." **Give Astra an objective** goes to the composer.
 - **Inbox** keeps its tabs, order, preview and keys. When Astra has a question, a hold or an unconfirmed message, one Astra row sits at the top of the first tab, which is labelled **Open** (named `Inbox` in the code), and leads to it. Rows for Astra's workers show the issue ID. The empty text uses the shared state.
 - **Keys.** **A** goes to Astra and its composer, **F** to Focus, **I** to Inbox. On load the composer does not take focus, so keys work and a phone keyboard stays closed.
@@ -103,7 +103,7 @@ Opening any page sends nothing and marks nothing reviewed.
 
 - The card always has **Your last message, 9:02**. One click puts that message at the top of the conversation with Astra's next words below it.
 - On return, the page opens there by itself if automated turns have pushed it off screen. If the owner left a reading position in that tab, the position wins and the link remains.
-- **Latest** goes to the end. Every message stays in its place, so replies that cannot be matched with certainty are still read in order.
+- **Latest** goes to the end. It sits in the composer beside Send, in its own space, so it never covers a message. Every message stays in its place, so replies that cannot be matched with certainty are still read in order.
 - The owner's last message is the last one typed or spoken in the app, or typed in T3. If the loaded history has none, there is no link.
 
 **Grouping new routine turns.** This is a separate improvement, built last. It does nothing for existing history, because no earlier turn has the fixed line or the stored record number. Turns are grouped as "12 routine updates, 9:02 to 9:40: 5 assignments, 4 checks passed, 3 closures". Opening the group shows every original message in order, the records behind it and their threads. Nothing is deleted or rewritten.
@@ -122,6 +122,10 @@ Rule 5 needs one sentence in Astra's guide: use that line when an automated turn
 
 ## Evidence
 
+The top line states what was frozen: "Captured 4:43 PM · Sample app · 150 new records, 12 reviewed before." These totals belong to that capture and appear nowhere else.
+
+Activity after the capture has its own line: "Newer activity: 3 records since this capture, the last 4:50 PM. Not included below." A record counts there only if its own time is later than the capture's. Nothing is worked out by subtracting one total from another, because reviews and exclusions change totals without any new activity.
+
 Each objective is a row with its title, project and **issue ID**, so equal titles stay distinct. A closed row shows:
 
 - **At capture, 4:43 PM:** the text of `verificationLabel(verification)`.
@@ -135,7 +139,7 @@ Opening a row starts with a comparison. Every cell links to its record.
 | --- | --- | --- |
 | Worker's claim | Export passes · 51 | Fixed the range · 64 |
 | Independent check | Failed · 52 | Passed at `3d767b7` · 66 |
-| Astra's correction | – | Restore the monthly range · 60 |
+| Astra's direction | – | Restore the monthly range · 60 |
 | Closure | – | None recorded |
 | Test setup | First report was staged · 49 | – |
 
@@ -204,7 +208,7 @@ Each stage is its own reviewed commit series, with its cases passing before the 
 | --- | --- | --- | --- |
 | 1. State | State rules, card, banner, worker waits, wording, exclusions. The card starts in the present side panel. Focus and Inbox get the corrected empty text | `src/chief.ts`, `src/chief-briefing.ts`, `src/chief-memory.ts`, `src/server.ts`, `web/attention.ts` (new, with a table test), `web/main.tsx` | 2 to 7 |
 | 2. Pages and layout | Astra first, card moved to the page, last exchange, panels, phone layout, Talk, drafts | `web/main.tsx`, `web/style.css`, `web/index.html` | 1, 19 to 25 |
-| 3. Evidence | Comparison, review scope, addresses. Whole setups on the page. Sending them whole belongs to t3nfold-xhh, which owns `src/chief-briefing-synthesis.ts` | `src/server.ts`, `web/main.tsx` | 10 to 16 |
+| 3. Evidence | Comparison, review scope, addresses. Whole setups on the page and in what Astra receives | `src/server.ts`, `src/chief-briefing-synthesis.ts`, `web/evidence.ts` (new), `web/main.tsx` | 10 to 16 |
 | 4. Redirect | Label, own draft, recorded result | `web/main.tsx`, `src/chief.ts` | 17, 18 |
 | 5. Grouping | Fixed line, stored record number, groups | `src/chief-protocol.ts`, `src/chief.ts`, `src/chief-memory.ts`, `web/main.tsx` | 8, 9 |
 
@@ -214,7 +218,7 @@ Grouping is measured by itself: rows and screens of conversation before and afte
 
 No new dependency or table. Links, authority, review and dispatch rules do not change.
 
-**t3nfold-xhh** owns the backend causes, the cleaning of tracker error text, the briefing synthesis and `web/verification-label.ts`. This work imports the helper, and adds no wording. Present labels stay until xhh is integrated.
+**t3nfold-xhh** owns the backend causes, the cleaning of tracker error text, the briefing synthesis and `web/verification-label.ts`. It was merged in `2b6e17b`. This work imports the helper and adds no wording.
 
 ## What each stage showed
 
@@ -249,7 +253,15 @@ All figures here come from mocked or isolated runs on 2026-12-30.
 - Resizing 390 × 844 to 390 × 500 to 844 × 390 and back keeps the text, cursor, panel, message being read and the same Talk session.
 - At 430 wide or less, **Voice** and **Autonomy** move to the **…** menu to make room for the three pages.
 - The raw text of a failed check is closed under **What the last check reported**. The card already states the cause.
-- Which panel is open does not yet survive a reload. Stage 3 adds its address.
+- Which panel is open did not survive a reload in this stage. Evidence has an address since stage 3.
+
+### Stage 3: evidence
+
+- `tests/evidence.test.ts` covers the comparison, the counts, the order of rows and that a setup is sent whole while a long note is cut. `tests/chief.test.ts` covers newer activity: it is told apart by its own time, and an exclusion removes it at once.
+- `tests/experience-browser.mjs` covers the page at that size: totals and capture time only in Evidence, newer activity after the capture, two objectives with the same title, the comparison, notes, a setup reopened at the same place after a reload, an earlier briefing, and an address that cannot be opened.
+- **Latest** is measured at all seven sizes with the conversation scrolled away from its end. It touches neither a message nor Send.
+- `tests/briefing-browser.mjs` runs the real service with an invented tracker that fails with a marker word in its error. The marker is absent from `/api/chief` and from the page during the failure, after a restart and in an earlier briefing. An unreadable tracker and a missing closure keep their different explanations through the restart. Excluding the thread, or a check still running, gives the generic one at once. A tracked issue that is gone reads "A tracked issue is missing from its task tracker.", without its ID.
+- The number on **Mark new records reviewed** equals the number of records that change in the database.
 
 ## Acceptance criteria
 
@@ -270,7 +282,7 @@ All use mocked responses, or the isolated service with the stand-in T3. None use
 | 11 | Comparison with new and reviewed records | Each cell opens the right record. Background never counts as new |
 | 12 | Review with closed rows, one objective, late and excluded records | The button's number equals the records changed in the database. All others are unchanged |
 | 13 | Stale status, `t3nfold-egh` | A closed row shows open work unverified beside 2 earlier passes, before and after restart. The test fails if the status line is removed |
-| 14 | Causes, `t3nfold-xhh`, once integrated | A missing closure, an unreadable tracker and a hidden thread show the helper's exact text in the closed row. The hidden one is generic |
+| 14 | Causes, `t3nfold-xhh` | A missing closure, an unreadable tracker and a hidden thread show the helper's exact text in the closed row. The hidden one is generic |
 | 15 | Setup over 380 characters | Whole on the page and in the packet. Back from T3 and after reload it is at the same place. It returns with new work after review |
 | 16 | An address in an older briefing, and one that is excluded or invalid | The first opens with its own capture time. The others look the same as each other |
 | 17 | Redirect, equal titles, unrelated draft | One owner message to Astra. After the scripted call, one message to the intended worker and none to the other. The unrelated draft is unchanged |

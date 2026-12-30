@@ -6,8 +6,9 @@ export const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOStrin
 const kinds = [
   ['objective', 'Recorded objective'], ['direction', 'Recorded work direction'], ['report', 'Worker outcome report'],
   ['failed', 'Independent check failed'], ['direction', 'Recorded work direction'], ['report', 'Worker outcome report'],
-  ['passed', 'Independent check passed'], ['note', 'Experiment setup'], ['note', 'Recorded note'], ['note', 'Recorded note'],
+  ['passed', 'Independent check passed'], ['note', 'Recorded note'], ['note', 'Recorded note'], ['note', 'Recorded note'],
 ]
+export const setup = 'The first success claim was scripted by the test harness. ' + 'The harness replaced only the worker’s reply. '.repeat(12) + 'It does not cover the failed check or the correction.'
 const states = ['closed', 'unverified', 'unavailable', 'passed', 'failed']
 /** 15 objectives with 10 new records each, and 2 reviewed records in the first. */
 export function briefing(change = {}) {
@@ -21,12 +22,13 @@ export function briefing(change = {}) {
       })
       return id
     })
-    if (!g) for (const id of [901, 902]) {
-      evidence.push({ id, at: ago(90000), project, issue: 'app-0', thread: 'fixture/w0', url: url + 'w0', text: 'Earlier background.', label: 'Worker outcome report', kind: 'report', reviewed: true, context: false })
+    // Background from before the last review: a claim, and the setup that says it was staged.
+    if (!g) for (const [id, label, kind, text] of [[901, 'Experiment setup', 'note', setup], [902, 'Worker outcome report', 'report', 'Worker finished\nExport passes.']]) {
+      evidence.push({ id, at: ago(90000), project, issue: 'app-0', thread: 'fixture/w0', url: url + 'w0', text, label, kind, reviewed: true, context: true })
       sources.unshift(id)
     }
     // Two objectives share a title, so only the issue ID tells them apart.
-    return { id: `p/app-${g}`, project, objective: 'app-' + g, isObjective: true, title: g < 2 ? 'Export range' : 'Fixture objective ' + g, sources, asks: [], verification: { state: states[g % 5] } }
+    return { id: JSON.stringify(['p', ['issue', 'app-' + g]]), project, objective: 'app-' + g, isObjective: true, title: g < 2 ? 'Export range' : 'Fixture objective ' + g, sources, asks: [], verification: { state: states[g % 5] } }
   })
   return { id: '11111111-1111-4111-8111-111111111111', at: ago(1200), projects: [project], evidence, groups, partial: false, scopeChanged: false, ...change }
 }
@@ -62,7 +64,7 @@ export const calm = () => ({
   messages: history(), asks: [], information: [], instructions: [], decisions: [], held: [], sends: [], unconfirmed: [], workers: {},
   projects: [project], feedback: 'Did Astra miss a moment to ask you? How confident or tired did you feel?', briefing: briefing(),
 })
-export const check = (change = {}) => ({ at: ago(4), gaps: [], incomplete: false, fresh: 150, ...change })
+export const check = (change = {}) => ({ at: ago(4), gaps: [], incomplete: false, ...change })
 export const snapshot = (tasks = []) => ({
   history: [], supervisor: 'fixture', tasks, projects: [{ id: 'p', name: project }], threads: [], online: true, canAct: true, lastSync: ago(2), model: '',
   prefs: {

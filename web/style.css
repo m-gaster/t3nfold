@@ -318,7 +318,7 @@ main:has(.focus){padding-bottom:20svh}
 .reply .note{margin:0}
 .replyFoot{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .replyFoot small{color:var(--sub);font-size:.84rem}
-.replyFoot .primary{width:40px;min-height:40px;padding:0}
+.replyFoot .primary{flex:none;width:40px;min-height:40px;padding:0}
 .actions .primary[aria-expanded=true]{color:var(--green);background:transparent;box-shadow:inset 0 0 0 1px var(--green)}
 
 /* Astra. Your messages, its replies and machine updates each look different. */
@@ -343,13 +343,7 @@ main:has(.focus){padding-bottom:20svh}
 .chiefBriefing .act{margin:10px 0;gap:8px;font-size:.9rem}.chiefBriefing .act p{margin:0;color:var(--sub)}
 .briefingSources{font-size:.9rem;color:var(--sub);overflow-wrap:anywhere}
 .briefingSources p{margin:6px 0}
-.briefingSources details{padding:6px 0}
-.briefingSources summary{cursor:pointer;color:var(--ink)}
 .briefingSources .sourceText{white-space:pre-wrap;color:var(--ink)}
-.briefingGroup>summary{font-weight:600}
-.briefingGroupStatus,.briefingGroupHistory{display:block;margin-left:14px}
-.briefingGroupHistory{font-weight:400;color:var(--sub)}
-.briefingGroup>details{margin-left:14px}
 .chiefDecisions{white-space:pre-wrap;overflow-wrap:anywhere}
 .chiefDecisions h3{margin:16px 0 4px;font-size:1rem}
 .chief-ask .act{margin:8px 0;gap:10px}
@@ -404,7 +398,7 @@ main.astra{flex:1;min-height:0;width:min(780px,100%);margin:0 auto;padding:0 22p
 .sideBody{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:10px 4px 10px 0}
 .cardLinks{display:flex;flex-wrap:wrap;gap:0 20px}.cardLinks>*{min-height:34px}
 .cause{border:0;padding:4px 0;color:var(--sub)}.cause p{white-space:pre-wrap;overflow-wrap:anywhere}
-.latest{position:absolute;right:0;bottom:calc(100% + 6px);min-height:34px;padding:0 16px;border-radius:20px;background:var(--paper);border:1px solid var(--line);box-shadow:0 3px 14px #253d3115}
+.latest{min-height:40px;margin-left:auto;padding:0 8px;color:var(--green)}
 .views{display:none;grid-area:views}
 @media(min-width:900px){
  main.astra[data-side]{width:min(1360px,100%);grid:'bar bar' auto 'card side' minmax(0,auto) 'log side' minmax(160px,1fr) 'writer side' auto / minmax(0,1fr) minmax(0,1fr)}
@@ -437,4 +431,20 @@ main.astra{flex:1;min-height:0;width:min(780px,100%);margin:0 auto;padding:0 22p
  #root:has(>.astra)>header{height:44px}#root:has(>.astra) .wordmark{visibility:hidden}
  .astraBar{min-height:0;padding:0}.astraBar .chiefStatus{position:absolute;top:0;left:18px;height:44px;max-width:calc(100vw - 260px);overflow:hidden;white-space:nowrap}
  .chiefTalk{padding:2px 0}.chiefTalk span{max-height:2.8em}
+}
+
+/* Evidence: a row for each objective, with what was reviewed before beside what is new. */
+.objective{padding:12px 0;border-top:1px solid var(--line);scroll-margin:8px}.objective:focus,.record:focus{outline:none}
+.objectiveHead{justify-content:flex-start;align-items:baseline;gap:8px;min-height:32px;text-align:left;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.objectiveHead[aria-expanded=true] svg{transform:rotate(90deg)}
+.briefingSources .objective>p{margin:2px 0}.objective strong{color:var(--ink)}
+.rowLinks{display:flex;flex-wrap:wrap;gap:0 18px}.rowLinks>*{min-height:32px}
+.objectiveBody{margin-top:8px;padding-left:14px;border-left:2px solid var(--line)}
+.objectiveBody table{width:100%;border-collapse:collapse;table-layout:fixed}.objectiveBody :is(th,td){padding:6px 8px 6px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-weight:500;overflow-wrap:anywhere}
+.objectiveBody td .link{display:inline;min-height:28px;font-size:inherit;text-align:left}.objectiveBody td .link span{display:-webkit-inline-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;vertical-align:bottom}
+.astra .record{margin:0;padding:12px 0;border-bottom:1px solid var(--line)}.record small{display:block;margin-top:2px}.record.current{padding-left:10px;border-left:3px solid var(--green)}.record details{border:0;padding:4px 0}
+.objectiveBody>.link{display:block;min-height:36px}
+@media(max-width:620px){
+ .objectiveBody thead{display:none}.objectiveBody :is(tr,th,td){display:block;border:0;padding:1px 0}.objectiveBody tr{padding:7px 0;border-bottom:1px solid var(--line)}
+ .objectiveBody td:before{content:attr(data-column) ': ';color:var(--sub)}
 }
