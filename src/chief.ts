@@ -441,14 +441,17 @@ export class Chief {
     })
   }
   private async briefingIssues() {
-    const issues = new Map<string, Map<string, Issue>>()
+    /** Null records that the tracker could not be read. */
+    const issues = new Map<string, Map<string, Issue> | null>()
     if (!this.online) return issues
-    for (const { id } of this.fleet.projects) {
+    for (const { id, start } of this.fleet.projects) {
       const linked = this.links.filter((link) => link.project === id).map((link) => link.issue)
-      if (linked.length) {
+      if (start && linked.length) {
         try {
           issues.set(id, await this.tracker(id).snapshot(linked))
-        } catch {}
+        } catch {
+          issues.set(id, null)
+        }
       }
     }
     return issues
@@ -502,7 +505,12 @@ export class Chief {
         this.transaction(() => {
           const packet = this.briefings.capture(
             id, this.session,
-            (project, issue, evidence) => this.briefingVerification(project, issues.get(project)?.get(issue), evidence),
+            (project, issue, evidence) => {
+              const tracked = issues.get(project)
+              if (tracked === null && this.links.some((link) => link.project === project && link.issue === issue))
+                return { state: 'unavailable', reason: 'tracker' }
+              return this.briefingVerification(project, tracked?.get(issue), evidence)
+            },
             [...this.authority.asks, ...this.authority.open.filter((choice) => choice.route !== 'ask')],
           )
           if (!this.online || !this.live) return
