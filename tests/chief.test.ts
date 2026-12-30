@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { Beads, type Issue, type NewIssue } from '../src/beads.js'
 import { Chief } from '../src/chief.js'
-import type { Fleet } from '../src/fleet.js'
+import { Fleet } from '../src/fleet.js'
 import { preferences, Store } from '../src/store.js'
 import { Rejected } from '../src/t3.js'
 import type { Action, Message, Preferences, Project, Target, Thread } from '../src/types.js'
@@ -59,12 +59,7 @@ class SimulatedFleet implements Pick<
     return { ...this.projects[0].start!, cwd, launch: { modelSelection: { model }, runtimeMode: 'auto' } }
   }
 
-  assertTarget(thread: Thread, target: Target) {
-    assert.deepEqual(
-      [thread.id, thread.environmentId, thread.projectId, thread.cwd, thread.model],
-      [target.id, target.environmentId, target.projectId, target.cwd, target.launch?.modelSelection.model],
-    )
-  }
+  assertTarget = Fleet.prototype.assertTarget
 
   async send(target: Target, action: Action, id: string) {
     const command = structuredClone({ target, action, id })
@@ -286,6 +281,21 @@ async function supervisor(chief: Chief) {
   await chief.owner('Investigate the fixture and verify any fix.', id)
   return environment + '/' + id
 }
+
+test('switching provider and model keeps replies in the original conversation', async (t) => {
+  const { chief, fleet } = fixture(t)
+  const id = await supervisor(chief)
+  const thread = fleet.remote.get(id)!
+  const target = fleet.calls[0].target
+  Object.assign(thread, { agent: 'claudeAgent', model: 'claude-fable-5-2', revision: randomUUID() })
+  await chief.tick()
+  assert.equal(chief.view().error, '')
+  await chief.owner('Continue here.', randomUUID())
+  assert.equal(fleet.calls.at(-1)!.action.type, 'reply')
+  assert.equal(fleet.calls.at(-1)!.target.id, id)
+  for (const key of ['environmentId', 'projectId', 'id', 'cwd'] as const)
+    assert.throws(() => fleet.assertTarget({ ...thread, [key]: '/different' }, target), /T3 used/)
+})
 
 const workerLaunches = (fleet: SimulatedFleet, supervisorId: string) =>
   [...fleet.applied.values()].filter(

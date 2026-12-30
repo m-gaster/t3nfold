@@ -109,14 +109,12 @@ export class Fleet {
     if (!modelSelection) throw Error('Choose one of these models: ' + [...models.keys()].join(', '))
     return { ...start, ...checkout(start.repo, cwd), launch: { modelSelection, runtimeMode: 'auto' } }
   }
-  /** Checks that T3 ran the thread where, and with what, it was asked to. */
+  /** T3 can change the provider and model without changing the conversation. */
   assertTarget(t: Thread, target: Target) {
-    const selection = target.launch?.modelSelection as Selection | undefined
-    const observed = [t.environmentId, t.projectId, canonical(t.cwd), t.agent, t.model].join(' · ')
-    const expected = [
-      target.environmentId, target.projectId, canonical(target.cwd), selection?.instanceId, selection?.model,
-    ].join(' · ')
-    if (observed !== expected) throw Error(`T3 used ${observed}. Expected ${expected}.`)
+    const observed = [t.environmentId, t.projectId, t.id, canonical(t.cwd)]
+    const expected = [target.environmentId, target.projectId, target.id, canonical(target.cwd)]
+    if (observed.some((value, i) => value !== expected[i]))
+      throw Error(`T3 used ${observed.join(' · ')}. Expected ${expected.join(' · ')}.`)
   }
   async send(target: Target, action: Action, id: string) {
     const { projects, threads, canAct } = await this.list()
