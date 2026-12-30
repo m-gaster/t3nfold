@@ -279,6 +279,65 @@ test('an abandoned review is not reported as missing its closure record', async 
   assert.deepEqual(f.status(review.id), closure)
 })
 
+test('the app never shows raw tracker errors, and still shows other failures', async (t) => {
+  const f = await fixture(t)
+  const outage = 'The task tracker could not be read or updated. Check that it is available.'
+  const view = () => {
+    const seen = f.chief.view()
+    assert.doesNotMatch(JSON.stringify(seen), /SECRET_QA|fixture-secret|private\/tracker/)
+    return seen
+  }
+  const snapshot = t.mock.method(Beads.prototype, 'snapshot', async () => { throw Error('SECRET_QA') })
+  await f.chief.tick()
+  assert.equal(view().error, outage)
+  assert.deepEqual((await f.capture()).status, tracker)
+  f.restart()
+  await f.chief.tick()
+  assert.equal(view().error, outage)
+  assert.deepEqual(view().briefing!.groups.find((group) => group.objective === f.issue.id)?.verification, tracker)
+  f.restart()
+  assert.equal(view().error, '')
+  await f.chief.tool({ op: 'status' })
+  assert.equal(view().error, outage, 'reading status records the same failure')
+
+  // Another failure in the same check keeps its own message.
+  f.chief.policy()
+  const { send } = f.fleet
+  f.fleet.send = async () => { throw Error('T3 refused the update') }
+  await f.chief.tick()
+  assert.deepEqual(view().error.split('\n'), [outage, 'T3 refused the update'])
+  f.fleet.send = send
+
+  const { projects } = f.fleet
+  f.fleet.projects = []
+  f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedProjects: [project] })
+  await f.chief.tick()
+  assert.match(view().error, /Project unavailable or excluded/)
+  assert.ok(!view().error.includes(outage))
+  assert.ok(!JSON.stringify(view()).includes(f.issue.id))
+  f.fleet.projects = projects
+  f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedProjects: [] })
+  snapshot.mock.restore()
+
+  // The installed bd fails while the owner answers a question about tracked work.
+  await f.chief.tool({
+    ...await f.authority(), op: 'decide', route: 'ask', issue: f.issue.id, decision: 'locale', text: 'Which locale?',
+  })
+  f.breakTracker()
+  await f.chief.tick()
+  assert.equal(view().error, outage)
+  await assert.rejects(f.chief.owner('Use French.', randomUUID(), { ask: view().asks[0].id }), { message: outage })
+  await assert.rejects(f.chief.tool({ op: 'close', issue: f.issue.id, generation: f.generation, receipt: 'x', text: 'Done' }),
+    /fixture-secret/, 'Astra still gets the original error')
+
+  f.repairTracker()
+  await f.chief.tick()
+  assert.equal(view().error, '')
+  f.fleet.refresh = async () => { throw Error('T3 is unreachable') }
+  await f.chief.tick()
+  assert.equal(view().error, 'T3 is unreachable')
+})
+
 test('an issue missing from a readable tracker and packets without proof stay generic', async (t) => {
   const f = await fixture(t)
   f.breakTracker('echo "[]"')

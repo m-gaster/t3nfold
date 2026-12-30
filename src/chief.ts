@@ -56,6 +56,10 @@ const stamp = (r: {
     .join(' ')
 const paused = (i: Issue) => `${i.id} is paused. Only an explicit owner instruction to resume it can restart this work.`
 const error = (e: unknown) => redact((e as Error).message)
+const trackerErrors = new WeakSet<object>()
+/** For the app. Tracker output can hold private paths and text, so only Astra's tool gets the original error. */
+const shown = (e: unknown) =>
+  trackerErrors.has(e as object) ? 'The task tracker could not be read or updated. Check that it is available.' : error(e)
 
 export class Chief {
   memory: ChiefMemory
@@ -107,7 +111,16 @@ export class Chief {
   private tracker(project: string) {
     const start = this.fleet.projects.find((p) => p.id === project)?.start
     if (!start) throw Error('Project unavailable or excluded')
-    if (!this.trackers.has(project)) this.trackers.set(project, new Beads(start.repo, this.home))
+    if (!this.trackers.has(project)) this.trackers.set(project, new Proxy(new Beads(start.repo, this.home), {
+      get: (bd, method) => async (...args: unknown[]) => {
+        try {
+          return await Reflect.get(bd, method).apply(bd, args)
+        } catch (e) {
+          trackerErrors.add(e as object)
+          throw e
+        }
+      },
+    }))
     return this.trackers.get(project)!
   }
   private get links() {
@@ -556,7 +569,8 @@ export class Chief {
       if (answer && !ask) throw new Rejected('This question has changed or was already settled.')
       if (answer?.approve && !ask!.rule) throw new Rejected('This question does not take an approval.')
       if (answer?.approve && declines(text)) throw new Rejected('Your answer declines this. Send it without approving.')
-      if (ask?.issue && criteria(await this.tracker(ask.project).show(ask.issue)) !== ask.criteria) {
+      const asked = ask?.issue && await this.tracker(ask.project).show(ask.issue).catch((e) => { throw Error(shown(e)) })
+      if (ask && asked && criteria(asked) !== ask.criteria) {
         const body = `The criteria changed after "${ask.decision}" was asked. Ask again for the current version.`
         this.event('outdated/' + ask.id, ask.project, body, ask.issue)
         throw new Rejected('The task changed after this question was asked. Astra will ask again.')
@@ -628,7 +642,7 @@ export class Chief {
           await this.tracker(id).snapshot(links.filter((l) => l.project === id).map((l) => l.issue)),
         )
       } catch (e) {
-        this.lastError = error(e)
+        this.lastError = shown(e)
       }
     }
     const reviews = new Map<Link, unknown[]>()
@@ -1536,7 +1550,7 @@ export class Chief {
           try {
             await fn()
           } catch (e) {
-            failures.push(error(e))
+            failures.push(shown(e))
           }
         }
         const pending = this.deliveries.filter((d) => !d.sent && !d.rejected)
@@ -1572,7 +1586,7 @@ export class Chief {
           await attempt(() => this.dispatchEvents())
         } else if (this.session)
           failures.push('Supervisor conversation missing. Send a message to resume from memory.')
-        this.lastError = failures.join('\n')
+        this.lastError = [...new Set(failures)].join('\n')
       })
     } catch (e) {
       this.online = false
