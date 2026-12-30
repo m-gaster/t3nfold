@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Action, Chat, Decision, Mode, Pending, Preferences, Snapshot, State, Supervision, Task } from '../src/types.js'
+import type { Action, Chat, Decision, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
 import { converse, type Turn } from './voice.js'
 
 const stateNames: Record<State, string> = {
@@ -136,12 +136,12 @@ function useSnapshot() {
       },
     )
   }
-  const act: Act = async (task, action, message) => {
-    const key = JSON.stringify([task.id, action])
+  const post = async (path: string, body: object, message: string) => {
+    const key = JSON.stringify([path, body])
     const command = attempts.get(key) ?? crypto.randomUUID()
     attempts.set(key, command)
     try {
-      const s = await serial('state', () => api<Snapshot>('/api/act', { id: task.id, action, command }))
+      const s = await serial('state', () => api<Snapshot>(path, { ...body, command }))
       writes.current++
       put(s)
     } catch (e) {
@@ -152,7 +152,14 @@ function useSnapshot() {
     clearTimeout(doneTimer.current)
     setDone(message)
     doneTimer.current = window.setTimeout(setDone, 6000, '')
+    return command
   }
+  const act: Act = async (task, action, message) => {
+    await post('/api/act', { id: task.id, action }, message)
+  }
+  // Returns the id of the thread it started.
+  const launch = async ({ id, start }: Project, text: string) =>
+    start!.environmentId + '/' + (await post('/api/new', { project: id, text }, 'Your chat has started.'))
   const notice = down
     ? 't3nfold is not responding.' + (snap ? ' Showing the last update.' : '')
     : unsaved
@@ -160,7 +167,7 @@ function useSnapshot() {
       : snap && !snap.online
         ? 'T3 is offline.' + (snap.lastSync ? ' Last synced ' + clock(snap.lastSync) + '.' : '')
         : done
-  return { snap, notice, savePrefs, act }
+  return { snap, notice, savePrefs, act, launch }
 }
 
 // Small helpers and shared parts
@@ -186,6 +193,7 @@ const icons = {
   chat: 'M20 14a4 4 0 0 1-4 4H9l-5 3v-6a4 4 0 0 1-1-3V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v5Z',
   close: 'M6 6l12 12M6 18 18 6',
   right: 'M9 6l6 6-6 6',
+  plus: 'M12 5v14M5 12h14',
   send: 'M21 3 9 15M21 3l-6 18-5-7-7-5z',
   lock: 'M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2M8 10V7a4 4 0 0 1 8 0v3',
   inbox: 'M3 13 6 5h12l3 8v6H3z M3 13h5l2 3h4l2-3h5',
@@ -905,14 +913,14 @@ const Exact = ({ pending }: { pending?: Pending }) =>
     </>
   ) : null
 
-function useSend(act: Act, onDone?: () => void) {
+function useRequest(onDone?: () => void) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const send = async (task: Task, action: Action, done: string) => {
+  const run = async (request: () => Promise<unknown>) => {
     setBusy(true)
     setError('')
     try {
-      await act(task, action, done)
+      await request()
       onDone?.()
     } catch (e) {
       setError((e as Error).message)
@@ -924,6 +932,11 @@ function useSend(act: Act, onDone?: () => void) {
       {error}
     </p>
   )
+  return { busy, run, alert }
+}
+function useSend(act: Act, onDone?: () => void) {
+  const { busy, run, alert } = useRequest(onDone)
+  const send = (task: Task, action: Action, done: string) => run(() => act(task, action, done))
   return { busy, send, alert }
 }
 
@@ -1108,6 +1121,79 @@ function Compose({
           {busy ? 'Sending…' : delegate ? 'Start new agent' : 'Send'}
         </button>
       </form>
+    </Dialog>
+  )
+}
+
+const permissions: Record<string, string> = {
+  'approval-required': 'asks before it acts',
+  'auto-accept-edits': 'edits files without asking',
+  auto: 'decides which actions need your approval',
+  'full-access': 'has full access and does not ask',
+}
+function NewChat({
+  projects,
+  first,
+  start,
+  onClose,
+}: {
+  projects: Project[]
+  first?: string
+  start: (project: Project, text: string) => Promise<void>
+  onClose: () => void
+}) {
+  const [id, setId] = useState(first)
+  const [text, setText] = useState(drafts.get('new') ?? '')
+  const { busy, run, alert } = useRequest()
+  const project = projects.find((p) => p.id === id) ?? projects[0]
+  const launch = project?.start?.launch
+  return (
+    <Dialog title="New chat" onClose={onClose}>
+      {!project ? (
+        <p className="note">
+          No project is available. Add one in T3, or turn one back on under Projects, threads and priority.
+        </p>
+      ) : (
+        <form
+          className="act"
+          onSubmit={(e) => {
+            e.preventDefault()
+            run(() => start(project, text))
+          }}
+        >
+          <label className="field">
+            Project
+            <select aria-label="Project" value={project.id} onChange={(e) => setId(e.target.value)}>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <textarea
+            data-autofocus
+            rows={5}
+            aria-label="First message"
+            placeholder="What would you like to work on?"
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value)
+              drafts.set('new', e.target.value)
+            }}
+          />
+          {launch && (
+            <p className="muted">
+              Works in the project’s main folder with {launch.modelSelection.model}. The agent{' '}
+              {permissions[launch.runtimeMode] ?? 'uses “' + launch.runtimeMode + '” permissions'}.
+            </p>
+          )}
+          {alert}
+          <button className="primary" disabled={busy || !text.trim()}>
+            {busy ? 'Starting…' : 'Start chat'}
+          </button>
+        </form>
+      )}
     </Dialog>
   )
 }
@@ -1387,6 +1473,7 @@ function Autonomy({
 }
 
 const shortcuts = [
+  ['New chat', 'N'],
   ['Inbox', 'I'],
   ['Voice mode', 'V'],
   ['Reply or answer', 'R'],
@@ -1672,7 +1759,7 @@ function Voice({
 type Panel =
   | { kind: 'inbox'; tab: Tab }
   | { kind: 'context' | 'chat' | 'answer' | 'reply' | 'delegate'; task: Task }
-  | { kind: 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' }
+  | { kind: 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new' }
 
 function Briefing({ task }: { task: Task }) {
   const [expanded, setExpanded] = useState(false)
@@ -1695,11 +1782,11 @@ function Briefing({ task }: { task: Task }) {
 }
 
 function App() {
-  const { snap, notice, savePrefs, act } = useSnapshot()
+  const { snap, notice, savePrefs, act, launch } = useSnapshot()
   const [panel, setPanel] = useState<Panel>()
   const [paused, setPaused] = useState<Task>()
   // `open` marks a pick from the queue. It gives way to the next one once T3 resolves it.
-  const [picked, setPicked] = useState<{ id: string; open: boolean }>()
+  const [picked, setPicked] = useState<{ id: string; open: boolean; started?: boolean }>()
   const prefs = snap?.prefs
   const tasks = prefs
     ? snap.tasks.filter(
@@ -1719,11 +1806,14 @@ function App() {
   const queue = tasks.filter(isOpen)
   const want = picked ?? { id: prefs?.selected ?? '', open: true }
   const found = tasks.find((t) => t.id === want.id)
-  const task = found && (isOpen(found) || !want.open) ? found : queue[0]
+  // A chat that just started can take a moment to reach t3nfold. Nothing else takes its place meanwhile.
+  const starting = !!picked?.started && !found
+  const task = starting ? undefined : found && (isOpen(found) || !want.open) ? found : queue[0]
   // Hold the visible task in place when a poll reorders the queue.
   useEffect(() => {
     if (task && task.id !== picked?.id) setPicked({ id: task.id, open: true })
-  }, [task?.id, picked?.id])
+    else if (task && picked?.started) setPicked({ id: task.id, open: false })
+  }, [task?.id, picked])
 
   const mode = snap && task ? modeOf(snap.prefs.supervision, task) : 'manual'
   const last = snap?.history.find((h) => h.id === task?.id)
@@ -1777,6 +1867,7 @@ function App() {
     const now = paused ? undefined : task
     const run: Record<string, (() => void) | undefined> = {
       '?': () => setPanel({ kind: 'keys' }),
+      n: snap.canAct ? () => setPanel({ kind: 'new' }) : undefined,
       v: () => setPanel({ kind: 'voice' }),
       i: () => setPanel({ kind: 'inbox', tab: 'Inbox' }),
       j: () => move(1),
@@ -1824,6 +1915,18 @@ function App() {
           t3nfold
         </div>
         <nav aria-label="Workspace">
+          {(!snap || snap.canAct) && (
+            <button
+              className="primary newChat"
+              aria-label="New chat"
+              title="New chat (N)"
+              disabled={!snap}
+              onClick={() => setPanel({ kind: 'new' })}
+            >
+              <Icon name="plus" />
+              <span>New chat</span>
+            </button>
+          )}
           <button
             className="voiceNav"
             aria-label="Voice mode"
@@ -1886,6 +1989,10 @@ function App() {
                 Undo
               </button>
             </div>
+          </Message>
+        ) : starting ? (
+          <Message head="Starting your chat…">
+            <p>It opens here as soon as T3 lists it.</p>
           </Message>
         ) : !task ? (
           <Message
@@ -2047,6 +2154,21 @@ function App() {
       {panel?.kind === 'answer' && <Answer task={panel.task} act={act} onClose={close} />}
       {(panel?.kind === 'reply' || panel?.kind === 'delegate') && (
         <Compose task={live(panel.task)} delegate={panel.kind === 'delegate'} act={act} onClose={close} />
+      )}
+      {snap && panel?.kind === 'new' && (
+        <NewChat
+          projects={snap.projects.filter((p) => p.start && !snap.prefs.excludedProjects.includes(p.id))}
+          first={task?.projectId ?? snap.threads[0]?.projectId}
+          start={async (project, text) => {
+            const id = await launch(project, text)
+            drafts.delete('new')
+            close()
+            setPaused(undefined)
+            setPicked({ id, open: false, started: true })
+            savePrefs({ selected: id })
+          }}
+          onClose={close}
+        />
       )}
       {snap && panel?.kind === 'scope' && <Scope snap={snap} savePrefs={savePrefs} onClose={close} />}
       {snap && panel?.kind === 'autonomy' && <Autonomy snap={snap} savePrefs={savePrefs} onClose={close} />}

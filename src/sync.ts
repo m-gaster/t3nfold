@@ -6,12 +6,12 @@ import { provider } from './model.js'
 import { brief } from './briefing.js'
 import { createHash } from 'node:crypto'
 import { Store, observes, preferences, rank, type Index } from './store.js'
-import type { Action, Preferences, Thread, Task, Snapshot } from './types.js'
+import type { Action, Preferences, Target, Thread, Task, Snapshot } from './types.js'
 
 export interface Source {
   list(): Promise<{ projects: Index['projects']; threads: Thread[]; canAct?: boolean }>
   detail(thread: Thread): Promise<Thread>
-  act?(thread: Thread, action: Action, id: string): Promise<void>
+  act?(thread: Target, action: Action, id: string): Promise<void>
 }
 /** Checks a browser request against what T3 currently shows, so a stale screen cannot answer a newer request. */
 export function check(task: Task, a: any): Action {
@@ -250,6 +250,14 @@ export class Observer {
     } finally {
       this.active.delete(task.id)
     }
+  }
+  /** Starts an independent thread. `id` becomes the thread's own id. */
+  async launch(projectId: string, text: string, id: string) {
+    const start = this.index.projects.find((p) => p.id === projectId)?.start
+    if (!start || !this.source.act || !this.online || !this.index.canAct)
+      throw Error('t3nfold cannot start a chat in this project right now.')
+    await this.source.act(start, { type: 'delegate', text }, id)
+    await this.sync()
   }
   private key(project: string, all: Omit<Thread, 'messages'>[] = [...this.tasks.values()]) {
     const prefs = this.store.prefs()
