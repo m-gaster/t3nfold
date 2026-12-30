@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
-import { briefingPrompt, ChiefBriefings } from './chief-briefing.js'
+import { ChiefBriefings } from './chief-briefing.js'
+import { briefingOverview, briefingPrompt } from './chief-briefing-synthesis.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
 import type { Fleet } from './fleet.js'
@@ -246,6 +247,23 @@ export class Chief {
     if (this.live?.revision !== row.revision) this.live = await this.fleet.read(row.id)
     this.observe(this.live)
   }
+  private closureAncestry(thread: Thread) {
+    const known = new Map(this.fleet.threads.map((row) => [row.id, row]))
+    const ancestors = new Set(thread.rootId ? [thread.rootId] : [])
+    const visited = new Set([thread.id])
+    let child = thread
+    while (child.parentId) {
+      const id = child.parentId
+      ancestors.add(id)
+      if (visited.has(id)) return { ancestors: [...ancestors], ancestryComplete: false }
+      if (id === thread.rootId) return { ancestors: [...ancestors], ancestryComplete: true }
+      visited.add(id)
+      const parent = known.get(id)
+      if (!parent) return { ancestors: [...ancestors], ancestryComplete: false }
+      child = parent
+    }
+    return { ancestors: [...ancestors], ancestryComplete: !thread.rootId && !child.rootId }
+  }
   private observe(t: Thread, issue?: string) {
     for (const m of t.messages) {
       if (this.store.get('automatic/' + m.id, false)) continue
@@ -321,7 +339,7 @@ export class Chief {
         let delivery: Delivery | undefined
         this.transaction(() => {
           const packet = this.briefings.capture(id, target.id)
-          if (!packet.evidence.length) return
+          if (!packet.evidence.length && !packet.groups.some((group) => group.asks.length)) return
           delivery = {
             id, target, origin: 'briefing', generation: this.generation,
             action: { type: 'reply', text: '', when: 'next' },
@@ -453,7 +471,13 @@ export class Chief {
     const prepared = await this.serial(async () => {
       await this.refresh()
       if (!this.live) throw Error('No active supervisor conversation')
-      if (r.op === 'briefing') return { result: this.briefings.open(required(r.ref), this.session) }
+      if (r.op === 'briefing') {
+        const packet = this.briefings.open(required(r.ref), this.session)
+        if (r.source === undefined) return { result: briefingOverview(packet, true) }
+        const result = packet.evidence.find((entry) => entry.id === r.source)
+        if (!result) throw Error('Source unavailable in this briefing')
+        return { result }
+      }
       const project = r.project || this.project
       const bd = this.tracker(project)
       const { op } = r
@@ -672,8 +696,9 @@ export class Chief {
       if (op === 'verify' && Array.isArray(r.argv)) return { subject, thread: row.id }
       if (op === 'close') {
         const receipt = this.verification.require(subject, required(r.receipt))
+        const explanation = required(r.text)
         const evidence =
-          required(r.text) +
+          explanation +
           '\n' +
           row.url +
           '\n' +
@@ -684,7 +709,10 @@ export class Chief {
           receipt.id
         await bd.close(issue, link.actor, evidence)
         this.transaction(() => {
-          this.verification.recordClosure(receipt.id, row.id, redact(evidence))
+          this.verification.recordClosure(receipt.id, row.id, redact(evidence), {
+            explanation: redact(explanation),
+            ...this.closureAncestry(row),
+          })
           this.memory.record({
             project, issue, thread: row.id, kind: 'verified', text: evidence, ref: receipt.id,
             key: 'verification-closed/' + receipt.id,
