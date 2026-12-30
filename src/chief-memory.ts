@@ -146,11 +146,18 @@ export class ChiefMemory {
     `).run(JSON.stringify(ids))
   }
 
-  /** A message the owner sent. Only the service records these with their own ID as the key. */
-  instruction(ref: string): Entry | undefined {
+  /** A message the owner typed. Only the service records these with their own ID as the key. */
+  instruction(ref: string) {
+    return this.message('instruction', ref)
+  }
+  /** Recognized speech. It is never authority. */
+  spoken(ref: string) {
+    return this.message('spoken', ref)
+  }
+  private message(kind: string, ref: string): Entry | undefined {
     const row = this.store.db.prepare(`
-      select ${columns} from chief_memory where kind = 'instruction' and ref = ? and key = ref
-    `).get(ref)
+      select ${columns} from chief_memory where kind = ? and ref = ? and key = ref
+    `).get(kind, ref)
     return row && entry(row)
   }
 

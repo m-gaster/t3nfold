@@ -16,6 +16,21 @@ const micErrors: Record<string, string> = {
   NotAllowedError: 't3nfold needs the microphone to talk. Allow it for this page and try again.',
   NotFoundError: 'No microphone was found.',
 }
+export const microphone = (audio: MediaTrackConstraints | true) =>
+  navigator.mediaDevices.getUserMedia({ audio }).catch((e) => {
+    throw Error(micErrors[e.name] ?? 'The microphone is not available.')
+  })
+/** The JSON lines of a response, as they arrive. */
+export async function* lines<T>(res: Response): AsyncGenerator<T> {
+  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+  for (let rest = ''; ; ) {
+    const { done, value } = await reader.read()
+    if (done) return
+    const lines = (rest + value).split('\n')
+    rest = lines.pop()!
+    for (const line of lines) yield JSON.parse(line)
+  }
+}
 /** Holds one spoken conversation until the signal aborts. Always rejects, with the reason it ended. */
 export async function converse(
   id: string,
@@ -28,9 +43,7 @@ export async function converse(
   let mic: MediaStream | undefined
   let turns: Turn[] = []
   try {
-    mic = await navigator.mediaDevices.getUserMedia({ audio: true }).catch((e) => {
-      throw Error(micErrors[e.name] ?? 'The microphone is not available.')
-    })
+    mic = await microphone(true)
     signal.throwIfAborted()
     for (const track of mic.getTracks()) peer.addTrack(track, mic)
     peer.createDataChannel('oai-events')
@@ -47,19 +60,12 @@ export async function converse(
       signal,
     })
     if (!res.ok) throw Error('t3nfold could not start the conversation. Try again.')
-    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
-    for (let rest = ''; ; ) {
-      const { done, value } = await reader.read()
-      if (done) throw Error('Conversation ended')
-      const lines = (rest + value).split('\n')
-      rest = lines.pop()!
-      for (const line of lines) {
-        const event: VoiceEvent = JSON.parse(line)
-        if ('error' in event) throw Error(event.error)
-        if ('sdp' in event) await peer.setRemoteDescription({ type: 'answer', sdp: event.sdp })
-        else on.turns((turns = heard(turns, event)))
-      }
+    for await (const event of lines<VoiceEvent>(res)) {
+      if ('error' in event) throw Error(event.error)
+      if ('sdp' in event) await peer.setRemoteDescription({ type: 'answer', sdp: event.sdp })
+      else on.turns((turns = heard(turns, event)))
     }
+    throw Error('Conversation ended')
   } finally {
     mic?.getTracks().forEach((track) => track.stop())
     peer.close()
