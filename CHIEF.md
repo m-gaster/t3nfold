@@ -74,7 +74,7 @@ State is derived on each read. One unreadable review shows as unknown and does n
 | Route in `decide` | Use | Effect |
 | --- | --- | --- |
 | proceed | authorized and clear | recorded |
-| review | authorized, with a consequential ambiguity | holds edits and closure of the issue until `proceed` |
+| review | authorized, with a consequential ambiguity | holds edits, corrections to editing workers, and closure of the issue until `proceed` |
 | ask | authority unclear, an always-ask rule, or a choice only the owner can make | the same hold, and one question for the owner |
 | information | found outside the authorized scope | shown in the briefing, starts nothing |
 | withdraw | no longer applies, or already briefed | removed from the open list |
@@ -86,6 +86,8 @@ State is derived on each read. One unreadable review shows as unknown and does n
 
 **Cancellation is separate from stopping.** `pause` sets the Beads issue to `deferred`, keeps its claim, drops its unsent messages and withdraws its open asks. A decision waiting for review stays open. It lists the runs still active. `stop` ends one exact run and does not hold the issue. `resume` needs an owner message sent after the pause.
 
+**Holds.** An open review or ask blocks new editing assignments, and `follow` and `redirect` to a worker whose original assignment could edit. The same check runs again before every send or retry. Raising the question also withdraws unconfirmed launches and corrections for good, so settling it or restarting the service cannot send them. A pause does the same, and a stop does it for its worker. If T3 already has the message, it is recorded as sent. Stops and read-only work continue. After the question is settled, Astra sends a new correction.
+
 An unsent message that is out of date is dropped and reported to Astra once. A refused stop is reported the same way and is never aimed at a later run. If an old attempt runs again after a pause, stop, closure or replacement, Astra is told once per run and cause. The service does not stop it, because the owner may have restarted it.
 
 **Record.** Each decision, assignment, pause and resumption goes to memory with its reason and the owner's words. The latest 20 decisions and assignments are in **Briefing and decisions**. Beads holds task state. SQLite holds the open decisions and approvals.
@@ -93,10 +95,10 @@ An unsent message that is out of date is dropped and reported to Astra once. A r
 **Known limits.**
 
 - The service cannot tell whether a cited message covers the work, whether a choice is consequential, or whether a discovery is out of scope. Those are Astra's judgments, visible in the record.
-- A follow-up already accepted by T3 can wait in T3's own queue. The service cannot withdraw it. It reports the run if that message restarts a stopped worker.
+- A follow-up already accepted by T3 can wait in T3's own queue. The service cannot withdraw it. It reports the run if that message restarts a stopped worker. A message withdrawn while its delivery was unconfirmed could also still arrive. A withdrawn launch that runs is reported. A withdrawn correction that joins an active run is not.
 - Rules match phrases, not meaning. "Schema" does not match "table layout".
 - A pause covers one issue and its reviews. Dependent issues that are already open need their own pause.
-- A hold blocks new edits and closure. It does not block a follow-up to a worker that is already assigned.
+- A hold does not interrupt a run that is already active. Astra stops it if its work depends on the choice.
 - An existing Astra conversation gets this guide with the owner's next message. Until then its older requests are refused with an explanation.
 
 ## Local evidence

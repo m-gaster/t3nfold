@@ -1104,7 +1104,7 @@ test('with real Beads: a pause outlasts restarts, drops queued work and ends onl
   f.fleet.finish(leader)
   Object.assign(f.fleet.thread(thread), { status: 'running', runId: randomUUID() })
   await chief.tick()
-  assert.match(wakes(f, leader).at(-1)!, /old attempt running after it was replaced/)
+  assert.match(wakes(f, leader).at(-1)!, /old attempt running after it was replaced or withdrawn/)
 })
 
 test('an obsolete send is dropped and a refused stop is reported once for a fresh look', async (t) => {
@@ -1112,10 +1112,10 @@ test('an obsolete send is dropped and a refused stop is reported once for a fres
   const leader = await supervisor(f.chief)
   const issue = await create(f.chief, 'Steer the worker')
   const { thread } = await assign(f.chief, issue, await generation(f.chief))
-  for (const request of [{ op: 'follow', text: 'Old plan' }, { op: 'stop' }]) {
+  const other = await assign(f.chief, await create(f.chief, 'Correct the worker'), await generation(f.chief))
+  for (const request of [{ op: 'follow', text: 'Old plan', thread: other.thread }, { op: 'stop', thread }]) {
     f.fleet.loseNext = 'before dispatch'
-    await assert.rejects(
-      f.chief.tool({ ...request, thread, generation: await generation(f.chief) }), /before dispatch/)
+    await assert.rejects(f.chief.tool({ ...request, generation: await generation(f.chief) }), /before dispatch/)
   }
   const lost = f.fleet.calls.slice(-2).map((c) => c.id)
   // A setting changes the policy both were prepared under.
@@ -1173,4 +1173,134 @@ test('an interrupt stops being urgent at its deadline and returns to Astra once'
   }
   assert.equal(wakes(f, leader).length, 1)
   assert.match(wakes(f, leader)[0], /"renew key" and its deadline has passed/)
+})
+
+for (const route of ['ask', 'review'] as const) {
+  /** An issue whose worker may edit, unless `readOnly`, and the calls that raise and settle a question on it. */
+  const held = async (t: TestContext, readOnly = false) => {
+    const f = fixture(t)
+    const leader = await supervisor(f.chief)
+    execFileSync('git', ['-C', f.chief.cwd, '-c', 'user.name=F', '-c', 'user.email=f@example.test', 'commit', '-qm', 'x', '--allow-empty'])
+    const cwd = join(f.chief.home, 'work')
+    execFileSync('git', ['-C', f.chief.cwd, 'worktree', 'add', '-q', '-b', 'work', cwd])
+    const issue = await create(f.chief, 'Change the export')
+    const start = async (chief: Chief) =>
+      chief.tool({
+        op: 'assign', issue: issue.id, model: 'opus', text: 'Write it', readOnly, cwd, ...(await authority(chief)),
+      }) as Promise<{ thread: string }>
+    const decide = async (chief: Chief, to: typeof route | 'proceed', extra = {}) =>
+      chief.tool({
+        op: 'decide', issue: issue.id, decision: 'format', text: 'CSV or Parquet?', route: to,
+        ...(await authority(chief)), ...extra,
+      })
+    return {
+      ...f, leader, issue, start,
+      raise: (chief: Chief) => decide(chief, route),
+      settle: async (chief: Chief) => {
+        if (route === 'review') return decide(chief, 'proceed', { disagreement: 'No review was possible' })
+        await chief.owner('Parquet.', randomUUID(), { ask: chief.view().asks[0].id })
+      },
+      send: async (chief: Chief, op: string, thread: string, text = 'Correct it') =>
+        chief.tool({ op, thread, issue: issue.id, text, generation: await generation(chief) }),
+    }
+  }
+
+  test(`an open ${route} blocks corrections to an editing worker, but not stops or later corrections`, async (t) => {
+    const f = await held(t)
+    const { thread } = await f.start(f.chief)
+    await f.raise(f.chief)
+    const calls = f.fleet.calls.length
+    const refused = async (chief: Chief) => {
+      for (const op of ['follow', 'redirect']) await assert.rejects(f.send(chief, op, thread), /Settle "format" first/)
+    }
+    await refused(f.chief)
+    const chief = f.restart()
+    await refused(chief)
+    assert.equal(f.fleet.calls.length, calls)
+    await f.settle(chief)
+    await f.send(chief, 'follow', thread, 'Write Parquet')
+    assert.match(JSON.stringify(f.fleet.calls.at(-1)), /Write Parquet/)
+    await chief.tool({ op: 'decide', route, issue: f.issue.id, decision: 'columns', text: 'Which?', ...(await authority(chief)) })
+    await f.send(chief, 'stop', thread)
+    assert.equal(f.fleet.thread(thread).status, 'stopped')
+  })
+
+  test(`an open ${route} leaves read-only investigation alone, including a retry after restart`, async (t) => {
+    const f = await held(t, true)
+    const { thread } = await f.start(f.chief)
+    await f.raise(f.chief)
+    await f.send(f.chief, 'follow', thread)
+    f.fleet.loseNext = 'before dispatch'
+    await assert.rejects(f.send(f.chief, 'redirect', thread, 'Look at the importer'), /before dispatch/)
+    const lost = f.fleet.calls.at(-1)!.id
+    await f.restart().tick()
+    assert.ok(f.fleet.applied.has(lost))
+  })
+
+  for (const op of ['launch', 'follow', 'redirect'])
+    test(`an open ${route} withdraws an unsent ${op} for good, across restart and after it is settled`, async (t) => {
+      const f = await held(t)
+      const thread = op === 'launch' ? '' : (await f.start(f.chief)).thread
+      f.fleet.loseNext = 'before dispatch'
+      await assert.rejects(op === 'launch' ? f.start(f.chief) : f.send(f.chief, op, thread), /before dispatch/)
+      const lost = f.fleet.calls.at(-1)!.id
+      await f.raise(f.chief)
+      // Settled before any retry had a chance to be refused.
+      let chief = f.restart()
+      await f.settle(chief)
+      chief = f.restart()
+      await chief.tick()
+      assert.equal(chief.view().error, '')
+      assert.equal(f.fleet.calls.filter((c) => c.id === lost).length, 1, 'never tried again')
+      // New work is possible as soon as the question is settled.
+      if (op === 'launch') assert.ok((await f.start(chief)).thread)
+      else await f.send(chief, op, thread, 'Write Parquet')
+      assert.notEqual(f.fleet.calls.at(-1)!.id, lost)
+      assert.ok(f.fleet.applied.has(f.fleet.calls.at(-1)!.id))
+    })
+
+  test(`a held retry is refused at dispatch even if raising the ${route} did not withdraw it`, async (t) => {
+    const f = await held(t)
+    const { thread } = await f.start(f.chief)
+    f.fleet.loseNext = 'before dispatch'
+    await assert.rejects(f.send(f.chief, 'follow', thread), /before dispatch/)
+    const lost = f.fleet.calls.at(-1)!.id
+    await f.raise(f.chief)
+    // The state an earlier version left behind: a hold and a plain pending correction.
+    f.chief.store.db
+      .prepare("update deliveries set body=json_remove(body,'$.superseded','$.rejected') where id=?").run(lost)
+    await f.restart().tick()
+    assert.equal(f.fleet.applied.has(lost), false)
+  })
+}
+
+test('a launch that reached T3 stays known, stoppable and reported after its work is paused', async (t) => {
+  const f = fixture(t)
+  await supervisor(f.chief)
+  const issue = await create(f.chief, 'Lost acknowledgement')
+  f.fleet.loseNext = 'after dispatch'
+  await assert.rejects(assign(f.chief, issue, await generation(f.chief)), /after dispatch/)
+  const thread = f.fleet.calls.at(-1)!.target.id
+  const chief = f.restart()
+  assert.deepEqual(
+    await chief.tool({ op: 'pause', issue: issue.id, text: 'Cancelled', ...(await authority(chief)) }),
+    { paused: issue.id, running: [thread] },
+  )
+  await chief.tool({ op: 'stop', thread })
+  assert.equal(f.fleet.thread(thread).status, 'stopped')
+})
+
+test('a stop withdraws an unsent correction, so a retry cannot restart the worker', async (t) => {
+  const f = fixture(t)
+  await supervisor(f.chief)
+  const issue = await create(f.chief, 'Stop for good')
+  const { thread } = await assign(f.chief, issue, await generation(f.chief))
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(
+    f.chief.tool({ op: 'follow', thread, text: 'More', generation: await generation(f.chief) }), /before dispatch/)
+  const lost = f.fleet.calls.at(-1)!.id
+  await f.chief.tool({ op: 'stop', thread })
+  await f.restart().tick()
+  assert.equal(f.fleet.applied.has(lost), false)
+  assert.equal(f.fleet.thread(thread).status, 'stopped')
 })
