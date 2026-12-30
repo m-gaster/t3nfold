@@ -255,11 +255,12 @@ function NumberHint({ index }: { index: number }) {
   return index < 9 ? <kbd className="numberHint" aria-hidden="true">⌘{index + 1}</kbd> : null
 }
 
-// Scope shortcuts to the current dialog. The displayed order includes any search filter.
+// Scope shortcuts to the topmost dialog, which comes last in the page. The displayed order includes any search filter.
 function pickNumber(e: KeyboardEvent) {
   if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ||
       !/^[1-9]$/.test(e.key)) return
-  const option = document.querySelectorAll<HTMLElement>('dialog[open] [data-numbered]')[Number(e.key) - 1]
+  const dialog = [...document.querySelectorAll('dialog[open]')].at(-1)
+  const option = dialog?.querySelectorAll<HTMLElement>('[data-numbered]')[Number(e.key) - 1]
   if (!option) return
   e.preventDefault()
   option.click()
@@ -267,10 +268,11 @@ function pickNumber(e: KeyboardEvent) {
 
 function Dialog({
   title,
+  tools,
   onClose,
   children,
   ...rest
-}: { title?: string; onClose: () => void; children: ReactNode } & Omit<
+}: { title?: string; tools?: ReactNode; onClose: () => void; children: ReactNode } & Omit<
   ComponentProps<'dialog'>,
   'title' | 'onClose'
 >) {
@@ -298,6 +300,7 @@ function Dialog({
       {title && (
         <div className="dialoghead">
           <h2>{title}</h2>
+          {tools}
           <button className="icon" aria-label="Close" onClick={onClose}>
             <Icon name="close" size={20} />
           </button>
@@ -473,9 +476,10 @@ function Inbox({
   isOpen,
   isLater,
   select,
-  discuss,
-  act,
-  bringBack,
+  controls,
+  workspace,
+  shortcut,
+  notice,
   onClose,
 }: {
   tab: Tab
@@ -484,14 +488,16 @@ function Inbox({
   isOpen: (t: Task) => boolean
   isLater: (t: Task) => boolean
   select: (t: Task) => void
-  discuss: (t: Task) => void
-  act?: Act
-  bringBack: (t: Task) => void
+  controls: (t: Task) => ReactNode
+  workspace: (shown?: Task) => ReactNode
+  shortcut: (e: KeyboardEvent, shown?: Task) => void
+  notice: string
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
   const [viewed, setViewed] = useState('')
   const timer = useRef(0)
+  const hovered = useRef('')
   const narrow = useNarrow()
   useEffect(() => () => clearTimeout(timer.current), [])
   const view = (id: string) => {
@@ -516,14 +522,29 @@ function Inbox({
                   .includes(query.trim().toLowerCase()),
   )
   const shown = visible.find((t) => t.id === viewed) ?? (narrow ? undefined : visible[0])
-  const arrows = (e: Key<HTMLElement>) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+  // Hold the visible task in place when a poll reorders the list.
+  useEffect(() => {
+    if (shown && shown.id !== viewed) setViewed(shown.id)
+  }, [shown?.id, viewed])
+  // The narrow layout starts with every row closed.
+  useEffect(() => {
+    if (narrow) view('')
+  }, [narrow])
+  const navigate = (e: Key<HTMLElement>) => {
+    const letter = !e.nativeEvent.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.target instanceof HTMLInputElement)
+    const down = e.key === 'ArrowDown' || (letter && e.key.toLowerCase() === 'j')
+    if (!down && e.key !== 'ArrowUp' && !(letter && e.key.toLowerCase() === 'k')) {
+      shortcut(e.nativeEvent, shown)
+      return
+    }
+    if (e.key.startsWith('Arrow') && (e.target as HTMLElement).closest('.exact')) return // the arrows scroll it
     const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.row')]
     if (!rows.length) return
     e.preventDefault()
-    const down = e.key === 'ArrowDown',
-      i = rows.indexOf(document.activeElement as HTMLElement)
-    rows[i < 0 ? (down ? 0 : rows.length - 1) : (i + (down ? 1 : -1) + rows.length) % rows.length].focus()
+    const i = rows.indexOf(document.activeElement as HTMLElement)
+    const next = i < 0 ? (down ? 0 : rows.length - 1) : (i + (down ? 1 : -1) + rows.length) % rows.length
+    rows[next].focus()
+    if (narrow) view(visible[next].id)
   }
   const read = (t: Task) => (
     <div className="read" key={t.id}>
@@ -545,40 +566,30 @@ function Inbox({
           <p>{t.tradeoff}</p>
         </>
       )}
-      <T3Link task={t} />
-      <div className="actions">
-        <button className="primary" onClick={() => select(t)}>
-          Open task
-        </button>
-        <button className="outline" onClick={() => discuss(t)}>
-          Discuss
-        </button>
-        {act && <SettleChat task={t} act={act} />}
-        {isLater(t) && (
-          <button className="quiet" onClick={() => bringBack(t)}>
-            Bring back
-          </button>
-        )}
-      </div>
+      {controls(t)}
     </div>
   )
   return (
     <Dialog
-      title={tab === 'Search' ? 'Find a task' : 'Inbox'}
+      title={tab === 'Search' ? 'Search' : 'Inbox'}
       className="inboxPanel"
       onClose={onClose}
-      onKeyDown={arrows}
+      tools={workspace(shown)}
+      onKeyDown={navigate}
     >
       {tab === 'Search' ? (
         <input
-          id="query"
+          id="query" className="query"
           data-autofocus
           autoFocus
           type="search"
           aria-label="Search projects or tasks"
           placeholder="Search projects or tasks"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value)
+            view('') // show the top match, which Enter opens
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing && visible[0]) select(visible[0])
           }}
@@ -609,13 +620,17 @@ function Inbox({
                 className={'row' + (t === shown ? ' viewing' : '')}
                 aria-current={t === shown || undefined}
                 aria-expanded={narrow ? t === shown : undefined}
-                onPointerEnter={(e) => {
-                  if (!narrow && e.pointerType === 'mouse') {
-                    clearTimeout(timer.current)
-                    timer.current = window.setTimeout(setViewed, 140, t.id)
-                  }
+                // Movement, not entry: a dialog closing above the list must not change the preview.
+                onPointerMove={(e) => {
+                  if (narrow || e.pointerType !== 'mouse' || hovered.current === t.id) return
+                  hovered.current = t.id
+                  clearTimeout(timer.current)
+                  timer.current = window.setTimeout(setViewed, 140, t.id)
                 }}
-                onPointerLeave={() => clearTimeout(timer.current)}
+                onPointerLeave={() => {
+                  hovered.current = ''
+                  clearTimeout(timer.current)
+                }}
                 onFocus={() => {
                   if (!narrow) view(t.id)
                 }}
@@ -648,6 +663,9 @@ function Inbox({
         <section id="preview" aria-label="Decision preview">
           {!narrow && shown && read(shown)}
         </section>
+      </div>
+      <div className="syncNote" role="status">
+        {notice}
       </div>
     </Dialog>
   )
@@ -1043,6 +1061,80 @@ function Primary({
   )
 }
 
+/** Everything you can do about a task, shared by Focus and the Inbox. */
+function TaskControls({
+  task,
+  canAct,
+  act,
+  isOpen,
+  isLater,
+  open,
+  review,
+  setLater,
+  bringBack,
+  onSettled,
+  children,
+}: {
+  task: Task
+  canAct: boolean
+  act: Act
+  isOpen: boolean
+  isLater: boolean
+  open: (kind: TaskPanel) => void
+  review: () => void
+  setLater: () => void
+  bringBack: () => void
+  onSettled?: () => void
+  children?: ReactNode
+}) {
+  return (
+    <>
+      <Exact pending={asked(task)} />
+      <div className="actions">
+        <Primary key={asked(task)?.id ?? task.state} task={task} canAct={canAct} act={act} open={open} />
+        {isOpen ? (
+          <>
+            {task.judgment && !task.pending.length && (
+              <button className="quiet" onClick={review}>
+                Reviewed
+              </button>
+            )}
+            <button className="quiet" onClick={setLater}>
+              Later ({laterHours}h)
+            </button>
+          </>
+        ) : (
+          isLater && (
+            <button className="quiet" onClick={bringBack}>
+              Bring back
+            </button>
+          )
+        )}
+        {children}
+      </div>
+      <div className="also">
+        {canAct && (
+          <>
+            <SettleChat task={task} act={act} onDone={onSettled} />
+            {(asked(task) || task.planReady) && (
+              <button className="link" onClick={() => open('reply')}>
+                Reply
+              </button>
+            )}
+            <button className="link" onClick={() => open('delegate')}>
+              Delegate
+            </button>
+          </>
+        )}
+        <button className="link" onClick={() => open('chat')}>
+          Discuss privately
+        </button>
+        {!inT3(task, canAct) && <T3Link task={task} className="link" />}
+      </div>
+    </>
+  )
+}
+
 function Answer({ task, act, onClose }: { task: Task; act: Act; onClose: () => void }) {
   const { busy, send, alert } = useSend(act, onClose)
   const request = asked(task)?.request
@@ -1346,7 +1438,7 @@ function Scope({ snap, savePrefs, onClose }: { snap: Snapshot; savePrefs: SavePr
             : 'Priority threads move up your inbox. Switched-off threads stay out of every list.'}
         </p>
         <input
-          id="query"
+          className="query"
           type="search"
           aria-label={'Search ' + page.toLowerCase()}
           placeholder={'Search ' + page.toLowerCase()}
@@ -1489,7 +1581,7 @@ function Autonomy({
               A thread’s mode overrides its project’s. A project’s mode overrides the default.
             </p>
             <input
-              id="query"
+              className="query"
               type="search"
               aria-label="Search projects and threads"
               placeholder="Search projects and threads"
@@ -1854,10 +1946,12 @@ function Voice({
 
 // App
 
+type TaskPanel = 'context' | 'chat' | 'answer' | 'reply' | 'delegate' | 'proposal'
 type Panel =
   | { kind: 'inbox'; tab: Tab }
-  | { kind: 'context' | 'chat' | 'answer' | 'reply' | 'delegate' | 'proposal'; task: Task }
-  | { kind: 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new' }
+  // Keep the Inbox mounted on its current tab while another dialog is open.
+  | { kind: TaskPanel; task: Task; over?: Tab }
+  | { kind: 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new'; task?: Task; over?: Tab }
 
 function Briefing({ task }: { task: Task }) {
   const [expanded, setExpanded] = useState(false)
@@ -1916,7 +2010,12 @@ function App() {
 
   const mode = snap && task ? modeOf(snap.prefs.supervision, task) : 'manual'
   const last = snap?.history.find((h) => h.id === task?.id)
-  const close = () => setPanel(undefined)
+  const inboxTab = panel?.kind === 'inbox' ? panel.tab : panel?.over
+  // Closes only the panel on screen now, so a request that finishes late cannot close a newer one.
+  const close = () =>
+    setPanel((now) =>
+      now !== panel ? now : inboxTab && panel?.kind !== 'inbox' ? { kind: 'inbox', tab: inboxTab } : undefined,
+    )
   const live = (t: Task) => tasks.find((x) => x.id === t.id) ?? t
   const step = (dir: number, id: string) => {
     const i = queue.findIndex((t) => t.id === id)
@@ -1924,7 +2023,7 @@ function App() {
     return next?.id === id ? undefined : next
   }
   const select = (t: Task, open = isOpen(t), patch: Partial<Preferences> = {}) => {
-    close()
+    setPanel(undefined)
     setPaused(undefined)
     setPicked({ id: t.id, open })
     savePrefs({ ...patch, selected: t.id })
@@ -1934,23 +2033,34 @@ function App() {
       Object.entries(prefs?.later ?? {}).filter(([k, at]) => k !== id && Date.parse(at) > Date.now()),
     )
   const bringBack = (t: Task) => select(t, attention.includes(t.state), { later: laterWithout(t.id) })
+  const laterWith = (id: string) => ({
+    ...laterWithout(id),
+    [id]: new Date(Date.now() + laterHours * 3600000).toISOString(),
+  })
   const setLater = (t: Task) => {
+    if (inboxTab) return savePrefs({ later: laterWith(t.id) })
     const next = step(1, t.id)
     setPaused(t)
     setPicked(next && { id: next.id, open: true })
-    savePrefs({
-      selected: next?.id ?? '',
-      later: { ...laterWithout(t.id), [t.id]: new Date(Date.now() + laterHours * 3600000).toISOString() },
-    })
+    savePrefs({ selected: next?.id ?? '', later: laterWith(t.id) })
   }
+  const shared = (t: Task) => ({
+    task: t,
+    canAct: !!snap?.canAct,
+    act,
+    isOpen: isOpen(t),
+    isLater: isLater(t),
+    setLater: () => setLater(t),
+    review: () => savePrefs({ reviewed: { ...prefs?.reviewed, [t.id]: t.revision } }),
+  })
   const move = (dir: number) => {
     if (paused && queue.length) return setPaused(undefined)
     const next = step(dir, task?.id ?? '')
     if (next) select(next)
     else setPanel({ kind: 'inbox', tab: 'Inbox' })
   }
-  const onKey = (e: KeyboardEvent) => {
-    if (e.isComposing || e.repeat || !snap) return
+  const onKey = (e: KeyboardEvent, now?: Task) => {
+    if (e.isComposing || e.repeat || !snap || e.defaultPrevented) return
     if (panel) pickNumber(e)
     const k = e.key.toLowerCase()
     if (panel && ['voice', 'autonomy', 'scope'].includes(panel.kind)) return
@@ -1960,34 +2070,35 @@ function App() {
     }
     if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).matches?.('input,textarea,select'))
       return
-    if (panel) {
-      if (k === 'f') close()
-      return
-    }
-    const now = paused ? undefined : task
+    if (panel && k === 'f') return setPanel(undefined)
+    if (panel && panel.kind !== 'inbox') return
     const run: Record<string, (() => void) | undefined> = {
-      '?': () => setPanel({ kind: 'keys' }),
-      n: snap.canAct ? () => setPanel({ kind: 'new' }) : undefined,
-      v: () => setPanel({ kind: 'voice' }),
+      '?': () => setPanel({ kind: 'keys', over: inboxTab }),
+      n: snap.canAct ? () => setPanel({ kind: 'new', task: now, over: inboxTab }) : undefined,
+      v: () => setPanel({ kind: 'voice', task: now, over: inboxTab }),
       i: () => setPanel({ kind: 'inbox', tab: 'Inbox' }),
       j: () => move(1),
       k: () => move(-1),
-      c: now && (() => setPanel({ kind: 'chat', task: now })),
+      c: now && (() => setPanel({ kind: 'chat', task: now, over: inboxTab })),
       r:
         now && snap.canAct
-          ? () => setPanel({ kind: asked(now)?.question ? 'answer' : 'reply', task: now })
+          ? () => setPanel({ kind: asked(now)?.question ? 'answer' : 'reply', task: now, over: inboxTab })
           : undefined,
-      d: now && (() => setPanel({ kind: 'context', task: now })),
+      d: now && (() => setPanel({ kind: 'context', task: now, over: inboxTab })),
       l: now && isOpen(now) ? () => setLater(now) : undefined,
-      t: now && (() => document.querySelector<HTMLElement>('main a[href]')?.click()),
+      t: now && (() => document.querySelector<HTMLElement>(inboxTab ? '.read a[href]' : 'main a[href]')?.click()),
     }
     if (run[k]) {
       e.preventDefault()
       run[k]()
     }
   }
-  const keyRef = useRef(onKey)
-  keyRef.current = onKey
+  // The Inbox handles its own keys with the previewed task, independently of Focus.
+  const globalKey = (e: KeyboardEvent) => {
+    if (panel?.kind !== 'inbox') onKey(e, paused ? undefined : task)
+  }
+  const keyRef = useRef(globalKey)
+  keyRef.current = globalKey
   useEffect(() => {
     const key = (e: KeyboardEvent) => keyRef.current(e)
     document.addEventListener('keydown', key)
@@ -1996,10 +2107,68 @@ function App() {
 
   const laterTasks = tasks.filter(isLater)
   const row = (name: string, next: Panel) => (
-    <button className="item" onClick={() => setPanel(next)}>
+    <button className="item" onClick={() => setPanel(next.kind === 'inbox' ? next : { ...next, over: inboxTab })}>
       {name}
       <Icon name="right" />
     </button>
+  )
+  const workspace = (over?: Tab, preview?: Task) => (
+    <nav aria-label="Workspace">
+      {(!snap || snap.canAct) && (
+        <button
+          className="primary newChat"
+          aria-label="New chat"
+          title="New chat (N)"
+          disabled={!snap}
+          onClick={() => setPanel({ kind: 'new', task: preview, over })}
+        >
+          <Icon name="plus" />
+          <span>New chat</span>
+        </button>
+      )}
+      <button
+        className="voiceNav"
+        aria-label="Voice mode"
+        title="Voice mode (V)"
+        disabled={!snap}
+        onClick={() => setPanel({ kind: 'voice', task: preview, over })}
+      >
+        <Icon name="wave" size={20} />
+        <span>Voice</span>
+      </button>
+      {!over && (
+        <button
+          className="inbox"
+          disabled={!snap}
+          onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}
+        >
+          <Icon name="inbox" size={19} />
+          Inbox
+        </button>
+      )}
+      <button
+        className="autonomyNav"
+        aria-label={'Autonomy' + (snap ? ': ' + modeLabel(snap, snap.prefs.supervision.mode) : '')}
+        title="Autonomy"
+        disabled={!snap}
+        onClick={() => setPanel({ kind: 'autonomy', over })}
+      >
+        <Icon name="filter" />
+        <span>{snap ? modeLabel(snap, snap.prefs.supervision.mode) : 'Autonomy'}</span>
+      </button>
+      <button
+        className="more"
+        aria-label="Settings and activity"
+        disabled={!snap}
+        onClick={() => setPanel({ kind: 'settings', over })}
+      >
+        <svg width="22" height="16" viewBox="0 0 22 16" fill="currentColor" aria-hidden="true">
+          <circle cx="4" cy="8" r="1.6" />
+          <circle cx="11" cy="8" r="1.6" />
+          <circle cx="18" cy="8" r="1.6" />
+        </svg>
+      </button>
+    </nav>
   )
   return (
     <>
@@ -2014,60 +2183,7 @@ function App() {
           </svg>
           t3nfold
         </div>
-        <nav aria-label="Workspace">
-          {(!snap || snap.canAct) && (
-            <button
-              className="primary newChat"
-              aria-label="New chat"
-              title="New chat (N)"
-              disabled={!snap}
-              onClick={() => setPanel({ kind: 'new' })}
-            >
-              <Icon name="plus" />
-              <span>New chat</span>
-            </button>
-          )}
-          <button
-            className="voiceNav"
-            aria-label="Voice mode"
-            title="Voice mode (V)"
-            disabled={!snap}
-            onClick={() => setPanel({ kind: 'voice' })}
-          >
-            <Icon name="wave" size={20} />
-            <span>Voice</span>
-          </button>
-          <button
-            className="inbox"
-            disabled={!snap}
-            onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}
-          >
-            <Icon name="inbox" size={19} />
-            Inbox
-          </button>
-          <button
-            className="autonomyNav"
-            aria-label={'Autonomy' + (snap ? ': ' + modeLabel(snap, snap.prefs.supervision.mode) : '')}
-            title="Autonomy"
-            disabled={!snap}
-            onClick={() => setPanel({ kind: 'autonomy' })}
-          >
-            <Icon name="filter" />
-            <span>{snap ? modeLabel(snap, snap.prefs.supervision.mode) : 'Autonomy'}</span>
-          </button>
-          <button
-            className="more"
-            aria-label="Settings and activity"
-            disabled={!snap}
-            onClick={() => setPanel({ kind: 'settings' })}
-          >
-            <svg width="22" height="16" viewBox="0 0 22 16" fill="currentColor" aria-hidden="true">
-              <circle cx="4" cy="8" r="1.6" />
-              <circle cx="11" cy="8" r="1.6" />
-              <circle cx="18" cy="8" r="1.6" />
-            </svg>
-          </button>
-        </nav>
+        {workspace()}
       </header>
       <main aria-label="Focus mode">
         {!snap ? (
@@ -2142,65 +2258,24 @@ function App() {
               {task.headline}
             </h1>
             {task.judgment ? <Briefing key={task.revision} task={task} /> : <p>{task.brief}</p>}
-            <Exact pending={asked(task)} />
-            <div className="actions">
-              <Primary
-                key={asked(task)?.id ?? task.state}
-                task={task}
-                canAct={!!snap.canAct}
-                act={act}
-                open={(kind) => setPanel({ kind, task })}
-              />
-              {isOpen(task) ? (
-                <>
-                  {task.judgment && !task.pending.length && (
-                    <button
-                      className="quiet"
-                      onClick={() =>
-                        savePrefs({ reviewed: { ...prefs?.reviewed, [task.id]: task.revision } })
-                      }
-                    >
-                      Reviewed
-                    </button>
-                  )}
-                  <button className="quiet" onClick={() => setLater(task)}>
-                    Later ({laterHours}h)
-                  </button>
-                  {queue.length > 1 && (
+            <TaskControls
+              {...shared(task)}
+              open={(kind) => setPanel({ kind, task })}
+              bringBack={() => bringBack(task)}
+              onSettled={() => setPicked(undefined)}
+            >
+              {isOpen(task)
+                ? queue.length > 1 && (
                     <button className="quiet" onClick={() => move(1)}>
                       Next item
                     </button>
-                  )}
-                </>
-              ) : isLater(task) ? (
-                <button className="quiet" onClick={() => bringBack(task)}>
-                  Bring back
-                </button>
-              ) : (
-                <button className="quiet" onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}>
-                  Inbox
-                </button>
-              )}
-            </div>
-            <div className="also">
-              {snap.canAct && (
-                <>
-                  <SettleChat task={task} act={act} onDone={() => setPicked(undefined)} />
-                  {(asked(task) || task.planReady) && (
-                    <button className="link" onClick={() => setPanel({ kind: 'reply', task })}>
-                      Reply
+                  )
+                : !isLater(task) && (
+                    <button className="quiet" onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}>
+                      Inbox
                     </button>
                   )}
-                  <button className="link" onClick={() => setPanel({ kind: 'delegate', task })}>
-                    Delegate
-                  </button>
-                </>
-              )}
-              <button className="link" onClick={() => setPanel({ kind: 'chat', task })}>
-                Discuss privately
-              </button>
-              {!inT3(task, snap.canAct) && <T3Link task={task} className="link" />}
-            </div>
+            </TaskControls>
             <Peek>
               <p>{[task.action, task.tradeoff].filter(Boolean).join(' ') || task.memory.progress}</p>
               <p className="miniReview">
@@ -2214,12 +2289,10 @@ function App() {
           </section>
         )}
       </main>
-      <div className="syncNote" role="status">
-        {notice}
-      </div>
-      {snap && panel?.kind === 'inbox' && (
+      {!inboxTab && <div className="syncNote" role="status">{notice}</div>}
+      {snap && inboxTab && (
         <Inbox
-          tab={panel.tab}
+          tab={inboxTab}
           setTab={(tab) => setPanel({ kind: 'inbox', tab })}
           tasks={tasks.toSorted(
             (a, b) => Number(pinned(b)) - Number(pinned(a)) || b.updated.localeCompare(a.updated),
@@ -2227,13 +2300,32 @@ function App() {
           isOpen={isOpen}
           isLater={isLater}
           select={(t) => select(t)}
-          discuss={(t) => {
-            select(t)
-            setPanel({ kind: 'chat', task: t })
+          workspace={(shown) => workspace(inboxTab, shown)}
+          shortcut={onKey}
+          controls={(t) => {
+            const open = (kind: TaskPanel) => setPanel({ kind, task: t, over: inboxTab })
+            return (
+              <TaskControls
+                {...shared(t)}
+                open={open}
+                bringBack={() => {
+                  if (paused?.id === t.id) setPaused(undefined)
+                  savePrefs({ later: laterWithout(t.id) })
+                }}
+              >
+                <div className="taskLinks">
+                  <button className="link" onClick={() => open('context')}>
+                    Task details
+                  </button>
+                  <button className="link" onClick={() => select(t)}>
+                    Open task <Icon name="right" size={15} />
+                  </button>
+                </div>
+              </TaskControls>
+            )
           }}
-          act={snap.canAct ? act : undefined}
-          bringBack={bringBack}
-          onClose={close}
+          notice={notice}
+          onClose={() => setPanel(undefined)}
         />
       )}
       {snap && panel?.kind === 'context' && (
@@ -2241,7 +2333,7 @@ function App() {
           task={live(panel.task)}
           snap={snap}
           savePrefs={savePrefs}
-          discuss={() => setPanel({ kind: 'chat', task: panel.task })}
+          discuss={() => setPanel({ ...panel, kind: 'chat' })}
           onClose={close}
         />
       )}
@@ -2249,7 +2341,7 @@ function App() {
         <Discussion
           key={panel.task.id}
           task={live(panel.task)}
-          context={() => setPanel({ kind: 'context', task: panel.task })}
+          context={() => setPanel({ ...panel, kind: 'context' })}
           onClose={close}
         />
       )}
@@ -2261,11 +2353,11 @@ function App() {
       {snap && panel?.kind === 'new' && (
         <NewChat
           projects={snap.projects.filter((p) => p.start && !snap.prefs.excludedProjects.includes(p.id))}
-          first={task?.projectId ?? snap.threads[0]?.projectId}
+          first={panel.task?.projectId ?? task?.projectId ?? snap.threads[0]?.projectId}
           start={async (project, text) => {
             const id = await launch(project, text)
             drafts.delete('new')
-            close()
+            setPanel((current) => current === panel ? undefined : current)
             setPaused(undefined)
             setPicked({ id, open: false, started: true })
             savePrefs({ selected: id })
@@ -2278,7 +2370,7 @@ function App() {
       {snap && panel?.kind === 'voice' && (
         <Voice
           snap={snap}
-          start={paused ? queue[0] : task}
+          start={panel.task ?? (paused ? queue[0] : task)}
           tasks={tasks}
           queue={queue}
           laterCount={laterTasks.length}
