@@ -27,3 +27,35 @@ Use T3 auto mode inside the selected worktree under the installed approval revie
 The T3 protocol probe on 2026-12-30 selected codex / gpt-6.3-astra in the chief/runtime worktree. A fresh client read the same conversation after each turn. The first run reported 89d8468, the correct path and roadmap heading. The second recalled “kingfisher” and returned the exact package test script. T3 recorded completed command_execution items for both runs. See [the probe](https://app.t3.codes/threads/2bb4911f-4a4b-462e-9323-84a2499ee135/8300ee08-ac3a-4bf6-9846-64e466827621). Fable 5.2 reviewed independently through the installed Claude provider. The design accepts a dependency on T3 availability and model access.
 
 The local command service runs verification itself and stores the receipt. Closure requires the latest passing receipt for the same attempt, working tree, instruction generation and current criteria.
+
+
+## Independent review proposal
+
+Status: proposed for t3nfold-o1u.9, open to objections.
+
+**Goal.** Astra gets a substantive Fable challenge on a consequential decision, finding or design, answers it, asks for another round where useful, and gives a recommendation that says what the review changed. A review that did not happen can never look like one that did.
+
+**Record.** A review is a delivery in the existing ledger with its own origin, `review`. It launches a new read-only Fable thread through the same path as a worker, so it inherits stable command IDs, restart recovery, exclusions and the check on the actual model. It does not claim the issue, count as an assignment or block one. There is no new table.
+
+**What is reviewed.** Every round stores the exact proposal text, the evidence and the issue criteria as the goal. When the proposal is a file or a code change, Astra names a base commit, a worktree and optionally a path. The change must be committed. The server pins the base and head commits and a digest of the changed blobs.
+
+**Operations.**
+
+1. `review`: issue, text, evidence array, optional cwd, base and path. Refused while a round is in progress, or while an answered round has no response from Astra. Later rounds carry the earlier answers and Astra's responses to a new Fable thread.
+2. `reviews`: issue. Every round with its state, thread link, pinned change, evidence, answer and response.
+3. `respond`: issue, review, text. Astra's reasoning on the objections, recorded once per round.
+4. `recommend`: issue, text, effect, disagreement. The server stamps the actual review state on the record. Closing a reviewed issue adds the same stamp to its evidence.
+
+**States.** Derived on each read from T3, Git and the tracker.
+
+| State | Meaning |
+| --- | --- |
+| missing | never requested, or the thread disappeared before an answer was stored |
+| pending, running, blocked, unknown | dispatch unconfirmed, in progress, waiting on a T3 request, or no confirmed run |
+| failed | refused, stopped, errored, wrong model or workspace, or finished without a verdict line |
+| completed | an answer ending in `VERDICT: agree` or `VERDICT: object`, stored with its message and run |
+| stale | completed, but the change or criteria differ from what was reviewed, or can no longer be compared |
+
+**Judgment.** Verdicts gate nothing. Astra can defend, revise, stop or recommend without a completed review, and the stamp says so. The guidance is to stop when no material disagreement remains or after three rounds. The server does not enforce it.
+
+**Known limits.** Read-only is an instruction to Fable. T3 does not enforce it here. The verdict line shows that Fable finished, not that the review was good. A text-only proposal has no file to compare, so only changed criteria make it stale. Owner messages that leave the criteria unchanged do not make a review stale, but Astra must read them before responding.
