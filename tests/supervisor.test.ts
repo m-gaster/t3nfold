@@ -1,10 +1,11 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { Store, preferences } from '../src/store.js'
 import { Observer } from '../src/sync.js'
 import { decide, modeFor } from '../src/supervisor.js'
 import { normalize } from '../src/t3.js'
 import { brief } from '../src/briefing.js'
+import { metrics } from '../src/model.js'
 import type { Action, Mode, Thread } from '../src/types.js'
 
 const base = normalize(
@@ -388,4 +389,142 @@ test('briefing receives the effective mode of each thread', async () => {
   }
   await assert.rejects(brief(model, [{ task: observer.tasks.get(thread.id)!, source: thread }], prefs))
   assert.equal(mode, 'autonomous')
+})
+
+/** A project with two chats, whose sorter records every prompt. Time moves only when a test moves it. */
+function sorter(clock: TestContext['mock']) {
+  clock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-02') })
+  const { thread, store, source, sent } = setup()
+  thread.pending = []
+  thread.messages = [asked]
+  const other: Thread = { ...thread, id: 'env/b', title: 'Write docs', messages: [{ ...asked, id: 'v', text: 'Write the docs.' }] }
+  source.list = async () => ({ projects: [], threads: [{ ...thread }, { ...other }], canAct: true })
+  const prompts: any[] = []
+  const states: Record<string, string> = {}
+  const item = (id: string) => ({
+    id, state: states[id] ?? 'review', objective: 'Goal ' + id, headline: 'Headline', brief: 'Brief ' + id,
+    next: '', why: '', priority: 1, related: [],
+  })
+  const analyst = {
+    name: 'test',
+    async generate({ user }: { user: string }) {
+      const prompt = JSON.parse(user)
+      prompts.push(prompt)
+      assert.equal(Object.keys(prompt).at(-1), 'now')
+      return JSON.stringify({ items: prompt.threads.filter((t: any) => t.messages || states[t.id]).map((t: any) => item(t.id)) })
+    },
+  }
+  const o = new Observer(store, source, undefined, analyst)
+  /** What the server does every 30 seconds. */
+  const sync = async (seconds = 0) => {
+    clock.timers.tick(seconds * 1000)
+    await o.sync()
+    await new Promise((done) => setImmediate(done))
+  }
+  return { thread, other, o, prompts, states, analyst, sync, sent }
+}
+
+test('routine changes are sorted together after a quiet minute, sending unchanged threads as summaries', async (t) => {
+  const { thread, other, o, prompts, sync } = sorter(t.mock)
+  await sync()
+  assert.equal(prompts.length, 1) // A project that was never sorted does not wait.
+  thread.revision = '2'
+  await sync(30)
+  thread.revision = '3'
+  await sync(30)
+  await sync(30)
+  assert.equal(prompts.length, 1)
+  assert.equal(o.snapshot().tasks.find((x) => x.id === other.id)!.brief, 'Brief env/b') // Still shown while waiting.
+  await sync(30)
+  assert.equal(prompts.length, 2)
+  const [unchanged, changed] = prompts[1].threads
+  assert.deepEqual([unchanged.id, unchanged.messages, unchanged.summary.brief], [other.id, undefined, 'Brief env/b'])
+  assert.deepEqual([changed.id, changed.messages.length, changed.summary.brief], [thread.id, 1, 'Brief ' + thread.id])
+  // The sorter left the unchanged thread out, so its judgment stands.
+  assert.equal(o.tasks.get(other.id)!.judgment!.priority, 1)
+  await sync(600)
+  assert.equal(prompts.length, 2)
+})
+
+test('a busy project is sorted within five minutes and a live approval at once', async (t) => {
+  const { thread, prompts, sync } = sorter(t.mock)
+  await sync()
+  for (let i = 0; i < 11; i++) {
+    thread.revision = 'busy' + i
+    await sync(30)
+  }
+  assert.equal(prompts.length, 2)
+  thread.revision = 'asks'
+  thread.pending = [{ id: 'a', request: 'a', kind: 'approval', text: 'Run checks?' }]
+  await sync()
+  assert.equal(prompts.length, 3)
+  assert.equal(prompts[2].threads.at(-1).pending[0].request, 'a')
+})
+
+test('an outdated sort is counted, discarded and grouped with the change, and a failed one waits to retry', async (t) => {
+  const { thread, o, analyst, prompts, sync } = sorter(t.mock)
+  await sync()
+  const discarded = metrics.sortDiscarded
+  const { generate } = analyst
+  analyst.generate = async (p) => {
+    const result = await generate(p)
+    thread.revision = 'newer'
+    await o.sync()
+    return result
+  }
+  thread.revision = '2'
+  await sync()
+  await sync(60)
+  await sync()
+  assert.equal(metrics.sortDiscarded, discarded + 1)
+  assert.equal(prompts.length, 2)
+  assert.equal(o.tasks.get(thread.id)!.judgment, undefined)
+  analyst.generate = async (p) => (await generate(p), '{bad')
+  await sync(60)
+  assert.equal(prompts.length, 3)
+  assert.equal(o.tasks.get(thread.id)!.analysis, 'failed')
+  await sync(30)
+  await sync(30)
+  assert.equal(prompts.length, 3)
+  analyst.generate = generate
+  await sync(30)
+  assert.equal(prompts.length, 4)
+  assert.ok(o.tasks.get(thread.id)!.judgment)
+})
+
+test('changed rules are applied at once, and a summary is read in full before its chat can be settled', async (t) => {
+  const { other, o, prompts, states, sync, sent } = sorter(t.mock)
+  await sync()
+  states[other.id] = 'completed'
+  o.configure({ rules: { delegate: false, review: true, always: ['deploy'], reviewer: '' } })
+  await o.infer()
+  assert.equal(prompts.length, 3)
+  assert.ok(prompts[1].threads.every((x: any) => !x.messages && x.summary))
+  assert.deepEqual(prompts[2].threads.map((x: any) => [x.id, x.messages.length]), [[other.id, 1]])
+  await sync()
+  assert.deepEqual(sent, [{ type: 'settle' }])
+})
+
+test('a long thread keeps its request, newer instructions and latest messages, and is read in full before settling', async (t) => {
+  const { thread, o, prompts, states, sync } = sorter(t.mock)
+  const long = Array.from({ length: 60 }, (_, i) => ({
+    id: 'm' + i, role: 'assistant' as const, at: '2026-01-01T00:' + String(i).padStart(2, '0'), text: `Report ${i}. ` + 'x'.repeat(4000),
+  }))
+  thread.messages = [asked, ...long.slice(0, 20), { ...asked, id: 'u2', at: '2026-01-01T00:19:30', text: 'Never touch the lexer.' }, ...long.slice(20)]
+  await sync()
+  const [sentThread] = prompts[0].threads.filter((x: any) => x.id === thread.id)
+  const texts: string[] = sentThread.messages.map((m: string[]) => m[2])
+  assert.equal(sentThread.partial, true)
+  assert.ok(texts.join('').length <= 24_000)
+  assert.equal(texts[0], asked.text)
+  assert.ok(texts.includes('Never touch the lexer.'))
+  assert.match(texts.at(-1)!, /^Report 59\./)
+  assert.equal(prompts.length, 1)
+  states[thread.id] = 'completed'
+  thread.revision = '2'
+  await sync()
+  await sync(60)
+  assert.equal(prompts.length, 3)
+  assert.deepEqual(prompts[2].threads.map((x: any) => [x.id, x.messages.length, x.partial]), [[thread.id, 62, undefined]])
+  assert.equal(o.tasks.get(thread.id)!.state, 'completed')
 })
