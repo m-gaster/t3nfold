@@ -1,6 +1,6 @@
 # Relay
 
-A companion to the local T3 Code desktop app. Open [Relay](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to an agent.
+A companion to the local T3 Code desktop app. Open [Relay](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to a coding agent.
 
 ## Start
 
@@ -28,7 +28,7 @@ Relay reads the file on each request and shows the action buttons within 30 seco
 3. **Approve** and **Reject** decide the one request on screen. The headline summarizes what it allows and the box shows the exact text. **Answer** opens the agent's questions. **Reply** sends an instruction and starts an idle agent. For a running task, **Redirect** delivers it now or after the current turn, and **Stop** ends the run and holds queued messages. **Delegate** starts a new T3 thread with the same model, permissions and folder. It does not inherit the conversation. Replies appear in the new thread.
 4. **Context** opens the suggested next step, thread mode and latest decision. **See details and evidence** shows the source excerpts, branch and working directory. **Discuss privately** keeps a separate conversation and draft for each task. Opening a discussion fetches available context for older settled work.
 5. **… → Projects, threads and priority** controls what appears. Turning an item off drops its Relay summary and copied source. Titles remain in preferences so you can switch it back on. Local discussions and drafts are retained.
-6. **Autonomy** controls supervision and shows decision history. **Voice** uses an independent cursor, typed commands and a local browser voice if available. There is no microphone or remote speech service.
+6. **Autonomy** controls supervision and shows decision history. **Voice** uses an independent cursor, typed commands and a local browser voice if available. **Talk with Codex** there starts a spoken conversation about the task on screen. See below.
 
 Press **I** for Inbox, **J/K** for next or previous, **R** to reply or answer, **C** for Discuss, **D** for details, **L** for Later, **V** for Voice, **T** for the original thread, and **?** for help. Command-K searches.
 
@@ -52,6 +52,16 @@ This enables supervision for existing open requests as well as new ones, even wi
 
 Relay can answer questions, send instructions, delegate, review reports and approve routine checks or file reads. Other permissions, private requests, production changes and irreversible operations require a person. The supervisor reads conversation excerpts, not the repository. It can misinterpret a request, and even a test script may have side effects. Keep production approval enforced separately in your deployment system. Relay cannot control actions an agent can already perform independently.
 
+### Talk with Codex
+
+In **Voice**, press **Talk with Codex** and allow the microphone. Ask about the task on screen and Codex answers aloud, with the last exchange shown as text. This needs the `codex` command (tested with 0.180.0) signed in with a ChatGPT account. Run `codex login` if it is not. It uses that account's Codex allowance and no API key.
+
+- **It only talks.** t3nfold gives the voice no way to approve, reply or delegate in T3. Saying “approve” does nothing. Use **Review in Focus** to act. The voice can still misstate what it did or what the notes say, so trust the screen.
+- **What leaves this machine.** While a conversation is open, your microphone audio and the task's notes go to OpenAI. The notes hold its title, project, branch, summary, pending requests and recent message excerpts. Nothing is sent before you press the button. t3nfold does not save the audio or the words.
+- **When it ends.** Press **End conversation**, exit Voice, move to another task or close the page. The microphone and the Codex process stop. **Mute** silences the reply, not your microphone.
+
+Typed commands and prompts work during a conversation, but are shown and not read aloud.
+
 ### Optional local language model
 
 The default uses T3 state and English text extraction. For richer summaries and answers, use an installed local Ollama model. On this machine the following configuration was tested with synthetic material. If Ollama is already listening on the local port, skip the first command. Otherwise run it in a separate terminal.
@@ -66,10 +76,10 @@ Launch Relay with the model name in the same shell command.
 RELAY_MODEL=gemma4:e2b-it-q4_K_M npm start
 ```
 
-`RELAY_MODEL` chooses the local model. Omit it to disable inference. The provider checks model metadata for remote execution, refuses redirects, and has no access to tools. Use only a trusted local server. No subscription or external model credential is used. Generated summaries can be wrong. Check the original conversation before acting.
+`RELAY_MODEL` chooses the local model. Omit it to disable inference. The provider checks model metadata for remote execution, refuses redirects, and has no access to tools. Use only a trusted local server. Summaries and private discussion use no subscription or external model credential. Generated summaries can be wrong. Check the original conversation before acting.
 
 ### Privacy and verification
 
 Relay uses a private directory at `~/.relay`. The session and SQLite file are sensitive and are not encrypted by Relay. Do not share that directory or forward the port. Any local process able to browse the site can access its summaries and, with an operate grant, act on your agents. `RELAY_HOME` overrides the private directory and `RELAY_PORT` changes the local listening port.
 
-Run `npm test` for deterministic tests. `npm run test:browser` runs Relay on port 4197 against a stand-in T3 server with sample threads, so it never reads or messages real agents. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).
+Run `npm test` for deterministic tests. `npm run test:browser` runs Relay on port 4197 against a stand-in T3 server with sample threads, so it never reads or messages real agents. It uses a stand-in Codex too. `tests/voice-live.mjs` optionally checks a real spoken conversation with a WAV recording and uses your Codex allowance. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).

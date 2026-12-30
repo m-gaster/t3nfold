@@ -100,4 +100,5 @@ export type Snapshot = {
   lastSync: string
   model: string
 }
+export type VoiceEvent = { sdp: string } | { role: string; delta: string } | { error: string }
 export type Chat = { draft: string; entries: { question: string; answer: string; at: string }[] }
