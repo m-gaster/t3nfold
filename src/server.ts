@@ -97,6 +97,9 @@ createServer(async (req, res) => {
       const data = JSON.parse(body)
       if (path === '/api/chief') {
         try {
+          if (typeof data.briefing === 'string') return end(200, await chief.requestBriefing(data.briefing))
+          if (typeof data.reviewBriefing === 'string')
+            return end(200, await chief.reviewBriefing(data.reviewBriefing, data.sources))
           if (typeof data.summary === 'string') await chief.editSummary(data.summary)
           else return end(200, await chief.owner(data.text, data.command))
           return end(200, chief.view())

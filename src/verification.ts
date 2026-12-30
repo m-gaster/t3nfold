@@ -100,10 +100,15 @@ export class Verification {
         receipt TEXT
       );
       CREATE INDEX IF NOT EXISTS verification_issue ON verification_runs(project, issue, sequence);
+      CREATE TABLE IF NOT EXISTS verification_sources (
+        id TEXT PRIMARY KEY REFERENCES verification_runs(id),
+        thread TEXT NOT NULL,
+        closure TEXT
+      );
     `)
   }
 
-  async run(subject: Subject, argv: string[]): Promise<Receipt> {
+  async run(subject: Subject, argv: string[], thread?: string): Promise<Receipt> {
     const cmd = [...argv]
     if (!cmd[0] || cmd.some((arg) => typeof arg !== 'string' || arg.includes('\0')))
       throw Error('Expected a verification command and its arguments')
@@ -134,8 +139,31 @@ export class Verification {
         output,
       ].filter(Boolean).join('\n'),
     }
+    if (thread) this.store.db.prepare('INSERT INTO verification_sources (id, thread) VALUES (?, ?)').run(id, thread)
     this.store.db.prepare('UPDATE verification_runs SET receipt = ? WHERE id = ?').run(JSON.stringify(receipt), id)
     return receipt
+  }
+
+  recordClosure(id: string, thread: string, text: string) {
+    this.store.db.prepare(`
+      INSERT INTO verification_sources (id, thread, closure) VALUES (?, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET closure = excluded.closure WHERE thread = excluded.thread
+    `).run(id, thread, text)
+  }
+
+  source(id: string, project: string, issue: string) {
+    const row = this.store.db.prepare(`
+      SELECT receipt, thread, closure FROM verification_runs LEFT JOIN verification_sources USING (id)
+      WHERE id = ? AND project = ? AND issue = ?
+    `).get(id, project, issue)
+    if (typeof row?.receipt !== 'string') return undefined
+    const receipt = JSON.parse(row.receipt) as Receipt
+    if (receipt.id !== id || receipt.project !== project || receipt.issue !== issue) return undefined
+    return {
+      receipt,
+      thread: typeof row.thread === 'string' ? row.thread : undefined,
+      closure: typeof row.closure === 'string' ? row.closure : undefined,
+    }
   }
 
   require(subject: Subject, id: string): Receipt {

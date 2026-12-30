@@ -282,6 +282,80 @@ test('restart retries an undispatched supervisor launch with the original comman
   assert.equal(f.fleet.thread(thread).messages.filter((message) => message.id === id).length, 1)
 })
 
+test('a briefing retries the captured batch and acknowledgement only reviews displayed sources', async (t) => {
+  const f = fixture(t)
+  const session = await supervisor(f.chief)
+  const notes = Array.from({ length: 25 }, (_, index) => f.chief.memory.record({
+    project, issue: 'fixture-briefing', kind: 'note', text: 'Development ' + index,
+  }))
+  const id = randomUUID()
+  f.fleet.loseNext = 'after dispatch'
+  await assert.rejects(f.chief.requestBriefing(id), /Acknowledgement lost/)
+  const first = f.chief.view().briefing!
+  assert.equal(first.id, id)
+  assert.equal(first.more, true)
+  assert.ok(first.evidence.every((source) => !source.reviewed))
+  const shown = first.evidence.map((source) => source.id)
+  const omitted = notes.filter((note) => !shown.includes(note))
+  assert.ok(omitted.length)
+
+  const chief = f.restart()
+  await chief.requestBriefing(id)
+  assert.equal(f.fleet.calls.filter((call) => call.id === id).length, 1)
+  assert.equal(f.fleet.thread(session).messages.find((message) => message.id === id)?.role, 'user')
+  assert.deepEqual(chief.view().briefing, first)
+  await assert.rejects(chief.reviewBriefing(id, [...shown, omitted[0]]), /displayed/)
+  assert.deepEqual(chief.view().briefing, first)
+  await chief.reviewBriefing(id, shown)
+  await chief.reviewBriefing(id, shown)
+  assert.ok(chief.view().briefing!.evidence.every((source) => source.reviewed))
+
+  const second = (await chief.requestBriefing(randomUUID())).briefing!
+  assert.equal(second.more, false)
+  assert.deepEqual(second.evidence.filter((source) => !source.context).map((source) => source.id), omitted)
+  assert.ok(second.evidence.some((source) => source.context && source.reviewed))
+})
+
+test('only a scoped, bound receipt supports a verified outcome after its thread disappears', async (t) => {
+  const f = fixture(t)
+  const { chief, fleet } = f
+  const session = await supervisor(chief)
+  const issue = await create(chief, 'Keep the verified outcome')
+  const current = await generation(chief)
+  const { thread } = await assign(chief, issue, current)
+  fleet.finish(thread)
+  const receipt = await chief.tool({
+    op: 'verify', issue: issue.id, generation: current,
+    argv: [process.execPath, '-e', 'console.log("Actual CLI test result")'],
+  }) as { id: string; passed: boolean }
+  assert.equal(receipt.passed, true)
+  const actual = chief.memory.search('Actual CLI test result', [project])[0]
+  const forged = chief.memory.record({ ...actual, key: undefined, thread: session })
+  await chief.tool({ op: 'close', issue: issue.id, generation: current, receipt: receipt.id, text: 'Closure narrative' })
+  const first = (await chief.requestBriefing(randomUUID())).briefing!
+  const closed = first.evidence.find((source) => source.label === 'Verified outcome and closure')!
+  assert.equal(closed.url, fleet.thread(thread).url)
+  assert.equal(first.evidence.find((source) => source.id === forged)?.label, 'Recorded note')
+
+  fleet.remote.delete(thread)
+  const recovered = (await chief.tool({ op: 'briefing', ref: first.id })) as typeof first
+  const local = recovered.evidence.find((source) => source.id === closed.id)!
+  assert.equal(local.label, 'Verified outcome and closure · Local receipt only')
+  assert.match(local.text, /Actual CLI test result/)
+  assert.doesNotMatch(local.text, /Closure narrative/)
+  assert.equal(local.thread, undefined)
+  assert.equal(local.url, undefined)
+  assert.equal(recovered.evidence.some((source) => source.id === actual.id), false)
+
+  chief.store.set('prefs', { ...chief.store.prefs(), excludedThreads: [thread] })
+  const filtered = (await chief.tool({ op: 'briefing', ref: first.id })) as typeof first
+  assert.equal(filtered.scopeChanged, true)
+  assert.equal(filtered.evidence.some((source) => source.id === closed.id), false)
+  await chief.reviewBriefing(first.id, [closed.id])
+  const untouched = chief.store.db.prepare('select reviewed from chief_memory where id = ?').get(closed.id)
+  assert.equal(untouched?.reviewed, 0)
+})
+
 for (const loss of ['before dispatch', 'after dispatch'] as const) {
   test('restart recovers a worker launch interrupted ' + loss, async (t) => {
     const f = fixture(t)
