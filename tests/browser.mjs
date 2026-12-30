@@ -24,7 +24,7 @@ let server, browser
 async function start() {
   // HOME points at the fixture, so this Relay cannot find the real T3.
   server = spawn(process.execPath, ['--experimental-sqlite', 'build/src/server.js'], {
-    env: { ...process.env, ...codex.env, HOME: home, RELAY_MODEL: '', RELAY_SUPERVISOR: '', RELAY_HOME: home, RELAY_PORT: port },
+    env: { ...process.env, ...codex.env, T3NFOLD_ROOTS: undefined, HOME: home, RELAY_MODEL: '', RELAY_SUPERVISOR: '', RELAY_HOME: home, RELAY_PORT: port },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   await Promise.race([

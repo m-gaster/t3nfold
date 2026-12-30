@@ -24,6 +24,7 @@ store.db.close()
 const server = spawn(process.execPath, ['--experimental-sqlite', 'build/src/server.js'], {
   env: {
     ...process.env,
+    T3NFOLD_ROOTS: undefined, // The fixture lists projects outside the invoking server’s roots.
     HOME: home,
     RELAY_HOME: home,
     RELAY_PORT: '4198',
