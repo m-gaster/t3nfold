@@ -91,6 +91,15 @@ export async function startT3(home, projects = [
     t.row.itemCount++
     t.row.updatedAt = at(0)
   }
+  // A message that reached the thread through T3 itself, not through t3nfold.
+  fixture.userMessage = (id, text, createdBy) => {
+    const t = threads.find((t) => t.row.id === id)
+    const message = { id: id + '/direct/' + t.row.itemCount, role: 'user', createdBy, text, createdAt: at(0) }
+    t.projection.messages.push(message)
+    t.row.itemCount++
+    t.row.updatedAt = at(0)
+    return message.id
+  }
   // Sample app has the latest update, but Documentation has the latest user message.
   fixture.conflictingOrder = () => {
     for (const { row } of threads) {
