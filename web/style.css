@@ -350,6 +350,8 @@ dialog.chief[open]{margin:0 0 0 auto;width:min(620px,100vw);height:100dvh;max-wi
 .briefingSources details{padding:6px 0}
 .briefingSources summary{cursor:pointer;color:var(--ink)}
 .briefingSources .sourceText{white-space:pre-wrap;color:var(--ink)}
+.briefingGroup>summary{font-weight:600}
+.briefingGroup>details{margin-left:14px}
 .chief article{margin-bottom:22px}
 .chief article p{color:var(--ink)}
 .chief article p strong{font-size:inherit}

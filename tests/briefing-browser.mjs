@@ -73,22 +73,45 @@ try {
     return (await result.json()).briefing
   }
 
-  const prior = memory.record({ project: 'p', issue: 'csv', thread: 'fixture/approve', kind: 'note', text: 'Keep the documented date range.' })
+  const prior = memory.record({ project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'note', text: 'Keep the documented date range.' })
   const unrelated = memory.record({ project: 'p', thread: 'fixture/run', kind: 'note', text: 'Unrelated onboarding work.' })
   memory.review(unrelated, ['p'])
   const report = memory.record({
-    project: 'p', issue: 'csv', thread: 'fixture/approve', kind: 'event',
-    key: 'p/csv/result/fixture/approve/run', ref: 'approve2', text: 'Worker reports the export passed.',
+    project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'event',
+    key: 'p/csv/result/fixture/text/run', ref: 'text2', text: 'Worker reports the export passed.',
   })
-  const receipt = await verification.run({
+  const notes = Array.from({ length: 65 }, (_, index) => memory.record({
+    project: 'docs', issue: 'examples', kind: 'note',
+    text: 'Formatting revision ' + index + ' ' + 'Routine spacing and line edits. '.repeat(30),
+  }))
+  const docsNote = memory.record({ project: 'docs', issue: 'examples', kind: 'note', text: 'Documentation still promises the monthly range.' })
+  const ownerAsk = memory.record({ project: 'p', issue: 'default-range', thread: 'fixture/ask', kind: 'note', text: 'Default range needs a product decision.' })
+  const range = join(repo, 'date-range.txt')
+  const verify = () => verification.run({
     project: 'p', issue: 'csv', criteria: 'CSV matches the documented date range', generation: 1,
-    attempt: 'fixture/approve/run', cwd: repo,
-  }, [process.execPath, '-e', 'console.log("Date range assertion failed"); process.exitCode = 1'], 'fixture/approve')
+    attempt: 'fixture/text/run', cwd: repo,
+  }, [process.execPath, '-e',
+    'if (require("node:fs").readFileSync("date-range.txt", "utf8") !== "monthly") { console.log("Date range assertion failed"); process.exitCode = 1 } else { console.log("Monthly range verified") }'],
+  'fixture/text')
+  writeFileSync(range, 'wrong')
+  const receipt = await verify()
+  assert.equal(receipt.passed, false)
   const checked = memory.record({
-    project: 'p', issue: 'csv', thread: 'fixture/approve', kind: 'check', ref: receipt.id, text: receipt.text,
+    project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'check', ref: receipt.id, text: receipt.text,
   })
-  const docsNote = memory.record({ project: 'docs', kind: 'note', text: 'Documentation still promises the monthly range.' })
-
+  const correction = memory.record({
+    project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'note', text: 'The correction restores the monthly range.',
+  })
+  writeFileSync(range, 'monthly')
+  const verified = await verify()
+  assert.equal(verified.passed, true)
+  const explanation = 'The export now matches the published range.'
+  const closureText = explanation + '\nhttps://app.t3.codes/threads/fixture/text'
+  verification.recordClosure(verified.id, 'fixture/text', closureText, { explanation, ancestors: [], ancestryComplete: true })
+  const closed = memory.record({
+    project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'verified', ref: verified.id,
+    key: 'verification-closed/' + verified.id, text: closureText,
+  })
   const generation = store.get('chief/generation', 0)
   const first = await getBriefing()
   await dialog.getByText('Captured', { exact: false }).waitFor()
@@ -97,7 +120,16 @@ try {
   assert.equal(pushed.dispatchMode.type, 'queue_after_active')
   assert.equal(store.get('chief/generation', 0), generation)
   assert.ok(!pushed.text.includes('Unrelated onboarding work.'))
-  assert.match(pushed.text, /Sample app.*Documentation/)
+  const input = JSON.parse(pushed.text.split('Grouped briefing evidence:\n')[1])
+  const csv = input.groups.find((group) => group.objective === 'csv')
+  assert.deepEqual(csv.timeline.filter((source) => [report, checked, correction, closed].includes(source.id))
+    .map((source) => source.id), [report, checked, correction, closed])
+  assert.equal(csv.timeline.at(-1).closureExplanation, explanation)
+  assert.ok(input.groups.some((group) => group.project === 'Documentation' && group.sourceCount > notes.length))
+  assert.ok(input.groups.some((group) => group.asksAtCapture.some((ask) => ask.id === 'r3')))
+  assert.ok(first.evidence.some((source) => source.id === ownerAsk))
+  assert.ok(notes.every((id) => first.evidence.some((source) => source.id === id)))
+  assert.doesNotMatch(pushed.text, /Formatting revision 40/)
   assert.ok(first.evidence.some((source) => source.id === prior && source.context))
   assert.ok(first.evidence.some((source) => source.id === docsNote && !source.reviewed))
   assert.ok(first.evidence.some((source) => source.id === report && source.label === 'Worker outcome report'))
@@ -107,30 +139,46 @@ try {
 
   const markdown = [
     'The goal is to make CSV exports match the documented range.',
-    `The worker [reported success](https://app.t3.codes/threads/fixture/approve) (Source ${report}). The independent date-range assertion failed (Source ${checked}).`,
-    'Documentation still promises the monthly range. Correct the export and rerun the assertion. No owner input needed.',
+    `The worker [reported success](https://app.t3.codes/threads/fixture/text) (Source ${report}). The independent date-range assertion failed (Source ${checked}).`,
+    `The monthly range was restored (Source ${correction}) and [independently verified](https://app.t3.codes/threads/fixture/text) (Source ${closed}).`,
+    'Documentation still promises the monthly range. Owner input: choose the default date range in T3.',
   ].join('\n\n')
   fixture.assistantReply(session, markdown)
   const lookup = await promisify(execFile)(process.execPath, [
-    resolve('build/src/chief-tool.js'), join(home, 'chief.sock'), JSON.stringify({ op: 'briefing', ref: first.id }),
+    resolve('build/src/chief-tool.js'), join(home, 'chief.sock'), JSON.stringify({ op: 'briefing', ref: first.id, source: checked }),
   ], { encoding: 'utf8' })
-  const packet = JSON.parse(lookup.stdout)
-  assert.equal(packet.id, first.id)
-  assert.ok(packet.evidence.some((source) => source.id === checked && !source.reviewed))
-  await dialog.getByText('No owner input needed.', { exact: false }).waitFor()
+  const source = JSON.parse(lookup.stdout)
+  assert.equal(source.id, checked)
+  assert.equal(source.reviewed, false)
+  await dialog.getByText('Owner input: choose the default date range in T3.', { exact: false }).waitFor()
 
-  const reportSource = dialog.getByText(`Source ${report} · Worker outcome report`)
-  await reportSource.click()
+  const csvGroup = dialog.getByText(/^Sample app · csv · .+ sources/)
+  await csvGroup.click()
+  const closureSource = dialog.getByText(`Source ${closed} · Verified outcome and closure`)
+  await closureSource.click()
+  await closureSource.locator('..').getByText(explanation).waitFor()
+  await closureSource.locator('..').getByText('Monthly range verified', { exact: false }).waitFor()
+  const original = 'https://app.t3.codes/threads/fixture/text'
+  assert.equal(await closureSource.locator('..').getByRole('link', { name: 'Open original in T3' }).getAttribute('href'), original)
   const receiptSource = dialog.getByText(`Source ${checked} · Independent check failed`)
   await receiptSource.click()
-  await dialog.getByText('Date range assertion failed', { exact: false }).last().waitFor()
-  const original = 'https://app.t3.codes/threads/fixture/approve'
-  assert.equal(await reportSource.locator('..').getByRole('link', { name: 'Open original in T3' }).getAttribute('href'), original)
+  await receiptSource.locator('..').getByText('Date range assertion failed', { exact: false }).waitFor()
+  await receiptSource.click()
+  await closureSource.click()
+  const askGroup = dialog.getByText(/^Sample app · default-range · .+ awaiting input at capture/)
+  await askGroup.click()
+  assert.equal(await askGroup.locator('..').getByRole('link', { name: 'Open request in T3' }).getAttribute('href'),
+    'https://app.t3.codes/threads/fixture/ask')
+  await askGroup.click()
   if (process.env.RELAY_SHOTS) {
     mkdirSync(process.env.RELAY_SHOTS, { recursive: true })
-    await receiptSource.click()
+    await page.setViewportSize({ width: 1360, height: 1050 })
+    await dialog.locator('.briefingSources').evaluate((list) => { list.scrollTop = 0 })
     await dialog.getByRole('log').evaluate((log) => { log.scrollTop = log.scrollHeight })
-    await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-briefing.png') })
+    await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-whole-period.png') })
+    await closureSource.click()
+    await closureSource.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-closure-source.png') })
   }
 
   await dialog.getByRole('button', { name: 'Discuss this briefing' }).click()
@@ -154,8 +202,8 @@ try {
   // A tab can still hold a now-excluded source. Its stale review must leave that source unreviewed.
   const ids = first.evidence.filter((source) => !source.context).map((source) => source.id)
   assert.equal((await post({ reviewBriefing: first.id, sources: [late] })).status(), 502)
-  await dialog.getByRole('button', { name: 'Mark sources reviewed' }).click()
-  await dialog.getByRole('button', { name: 'Mark sources reviewed' }).waitFor({ state: 'detached' })
+  await dialog.getByRole('button', { name: /Mark \d+ sources? reviewed/ }).click()
+  await dialog.getByRole('button', { name: /Mark \d+ sources? reviewed/ }).waitFor({ state: 'detached' })
   assert.equal((await post({ reviewBriefing: first.id, sources: ids })).status(), 200)
   assert.equal(memory.search('worker reports', ['p'])[0].reviewed, true)
   assert.equal(memory.search('final day', ['p'])[0].reviewed, false)
@@ -173,16 +221,17 @@ try {
   assert.notEqual(second.id, first.id)
   assert.ok(second.evidence.some((source) => source.id === late && !source.reviewed))
   assert.ok(second.evidence.filter((source) => !source.context).every((source) => source.id !== report))
-  assert.ok(second.evidence.every((source) => !source.text.includes('No owner input needed.')))
+  assert.ok(second.evidence.every((source) => !source.text.includes('Owner input: choose the default date range')))
   await page.setViewportSize({ width: 390, height: 844 })
   assert.ok(await dialog.evaluate((panel) => panel.scrollWidth <= panel.clientWidth))
-  await dialog.getByRole('button', { name: 'Mark sources reviewed' }).click()
-  await dialog.getByRole('button', { name: 'Mark sources reviewed' }).waitFor({ state: 'detached' })
+  await dialog.getByRole('button', { name: /Mark \d+ sources? reviewed/ }).click()
+  await dialog.getByRole('button', { name: /Mark \d+ sources? reviewed/ }).waitFor({ state: 'detached' })
+  fixture.clearPending('ask')
   const empty = await getBriefing()
   assert.deepEqual(empty.evidence, [])
   assert.ok(!fixture.calls.some((call) => call.messageId === empty.id))
   assert.deepEqual(errors, [])
-  console.log('Astra briefing passed through Chromium, the local service, SQLite and the T3 stand-in. Review, scope, provenance, contextual steering and restart verified.')
+  console.log('Astra briefing passed through Chromium, the local service, SQLite and the T3 stand-in. Whole-period grouping, correction, owner ask, explicit review and restart verified.')
 } finally {
   await browser?.close()
   await stop()

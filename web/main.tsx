@@ -1266,6 +1266,7 @@ function ChiefBriefing({ briefing, online, put, discuss }: {
   const [shown, show] = useState(false)
   const { busy, run, alert } = useRequest()
   const unreviewed = briefing?.evidence.filter((source) => !source.context && !source.reviewed) ?? []
+  const sources = new Map(briefing?.evidence.map((source) => [source.id, source]))
   const request = () => run(async () => {
     const key = 'chief/briefing'
     const id = attempts.get(key) ?? crypto.randomUUID()
@@ -1292,30 +1293,43 @@ function ChiefBriefing({ briefing, online, put, discuss }: {
         <>
           <div className="briefingSources" tabIndex={0} aria-label="Captured sources">
             <p>Captured {stamp(briefing.at)} · {briefing.projects.join(', ') || 'No visible projects'}</p>
-            <p>Recorded Astra activity. Other or unavailable conversations may be missing.</p>
+            <p>Recorded Astra activity. Unavailable conversations and closures with unknown ancestry may be missing.</p>
             {briefing.scopeChanged && <p>Some captured sources are outside the currently visible scope.</p>}
-            {!briefing.evidence.length && <p>No new evidence in this packet’s visible scope.</p>}
-            {briefing.evidence.map((source) => (
-              <details key={source.id}>
+            {briefing.partial && <p>This earlier capture covered part of the period. Get a new briefing to cover the whole period.</p>}
+            {!briefing.groups.length && <p>No new evidence in this briefing’s visible scope.</p>}
+            {briefing.groups.map((group) => (
+              <details className="briefingGroup" key={group.id}>
                 <summary>
-                  Source {source.id} · {source.label} · {source.project}
-                  {source.context ? ' · Prior context' : source.reviewed ? ' · Reviewed' : ''}
+                  {group.project} · {group.objective} · {group.sources.length} {group.sources.length === 1 ? 'source' : 'sources'}
+                  {group.asks.length > 0 && ` · ${group.asks.length} awaiting input at capture`}
                 </summary>
-                <p>{stamp(source.at)}{source.issue && ` · ${source.issue}`}{source.ref && ` · Reference ${source.ref}`}</p>
-                <p className="sourceText">{source.text}</p>
-                {source.url && <a className="threadOpen" href={source.url} target="_blank" rel="noopener noreferrer">
-                  Open original in T3
-                </a>}
+                {group.asks.map((ask) => <p key={ask.thread + '/' + ask.id}>
+                  {ask.text} <a className="threadOpen" href={ask.url} target="_blank" rel="noopener noreferrer">Open request in T3</a>
+                </p>)}
+                {group.sources.toReversed().map((id) => {
+                  const source = sources.get(id)!
+                  return <details key={id}>
+                    <summary>
+                      Source {source.id} · {source.label}
+                      {source.context ? ' · Prior context' : source.reviewed ? ' · Reviewed' : ''}
+                    </summary>
+                    <p>{stamp(source.at)}{source.ref && ` · Reference ${source.ref}`}</p>
+                    {source.explanation && <p className="sourceText"><strong>Closure explanation</strong><br />{source.explanation}</p>}
+                    <p className="sourceText">{source.text}</p>
+                    {source.url && <a className="threadOpen" href={source.url} target="_blank" rel="noopener noreferrer">
+                      Open original in T3
+                    </a>}
+                  </details>
+                })}
               </details>
             ))}
-            {briefing.more && <p>More new evidence is available. Review this batch to move on to it.</p>}
           </div>
-          {briefing.evidence.length > 0 && <div className="briefingActions">
+          {briefing.groups.length > 0 && <div className="briefingActions">
             <button className="link" onClick={() => discuss(briefing.id)}>Discuss this briefing</button>
             {unreviewed.length > 0 && <button className="link" disabled={busy || !online} onClick={() => run(async () => {
               put(await chiefApi({ reviewBriefing: briefing.id, sources: unreviewed.map((source) => source.id) }))
             })}>
-              Mark sources reviewed
+              Mark {unreviewed.length} {unreviewed.length === 1 ? 'source' : 'sources'} reviewed
             </button>}
           </div>}
         </>

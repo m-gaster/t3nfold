@@ -78,6 +78,12 @@ export async function startT3(home, projects = [
   }
   const calls = []
   const fixture = { calls, scopes: ['orchestration:read', 'orchestration:operate'], fail: '' }
+  fixture.clearPending = (id) => {
+    const t = threads.find((t) => t.row.id === id)
+    t.row.pendingRuntimeRequest = undefined
+    t.row.status = 'completed'
+    t.row.updatedAt = at(0)
+  }
   fixture.assistantReply = (id, text) => {
     const t = threads.find((t) => t.row.id === id)
     t.projection.messages.push({ id: id + '/answer/' + t.row.itemCount, role: 'assistant', createdBy: 'agent', text, createdAt: at(0) })
