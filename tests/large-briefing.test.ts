@@ -78,6 +78,9 @@ test('the directory shows failed checks without questions and refuses stale posi
   const index = briefingLookup(packet)
   assert.ok('totalGroups' in index)
   assert.equal(index.groups[0].asks, 0)
+  assert.equal(index.failedObjectives, 180)
+  assert.equal(index.pendingRequests, 179)
+  assert.equal(index.openOwnerQuestions, 0)
   assert.match(index.groups[0].highlights[0].excerpt, /Failure 0/)
   assert.ok(Buffer.byteLength(JSON.stringify(index, null, 2)) <= 12_000)
   packet.scopeChanged = true
