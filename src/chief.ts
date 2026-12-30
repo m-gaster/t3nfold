@@ -860,8 +860,8 @@ export class Chief {
         return as('running', 'The review changed while it was read')
       const messages = full.messages.filter((m) => m.role !== 'system')
       const asked = messages.filter((m) => m.role === 'user').at(-1)
-      if (asked?.run !== full.runId || !messages.some((m) => m.id === request.id))
-        return as('unknown', 'The latest request is not part of the last run')
+      if (asked?.id !== request.id || asked.run !== full.runId)
+        return as('unknown', 'The last run does not answer the latest tracked request')
       const last = messages.at(-1)!
       const decision = last.role === 'assistant' && last.run === full.runId && verdict(last.text)
       if (!decision) return as('failed', 'The last run finished without a verdict')

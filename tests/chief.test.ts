@@ -735,23 +735,28 @@ test('a verdict counts only for the latest request, run and destination', async 
     Object.assign(worker, before)
   }
 
-  // An unanswered later message, then a run without a reply, leave the old verdict uncredited.
-  const run = worker.runId
+  // The original request stays in the history, but this verdict answers an unrelated message.
   f.fleet.message(thread, 'user', 'Please reconsider')
-  assert.equal((await state()).state, 'failed')
-  worker.runId = 'second'
-  assert.equal((await state()).answer, undefined)
-  worker.messages.at(-1)!.run = 'second'
-  // A queued message can be older than the previous run's answer.
-  worker.messages.push({ id: 'old', role: 'assistant', text: 'VERDICT: agree', at: '', run })
-  assert.equal((await state()).state, 'failed')
-  await f.chief.tick()
+  assert.equal((await state()).state, 'unknown')
+  f.fleet.message(thread, 'assistant', 'Reconsidered.\nVERDICT: agree')
+  const unrelated = await state()
+  assert.deepEqual([unrelated.state, unrelated.answer], ['unknown', undefined])
   const reviews = () => f.chief.memory.recent([project], 100).filter((e) => e.kind === 'independent review')
   assert.equal(reviews().length, 0)
 
-  f.fleet.message(thread, 'assistant', 'Reconsidered.\nVERDICT: object')
+  // A tracked follow needs its own reply. An earlier run's verdict does not count.
+  await f.chief.tool({
+    op: 'follow', issue: issue.id, thread, text: 'Give a verdict on the tracked request.',
+    generation: await generation(f.chief),
+  })
+  const run = worker.runId
+  assert.equal((await state()).state, 'running')
+  f.fleet.finish(thread)
+  worker.messages.push({ id: 'old', role: 'assistant', text: 'VERDICT: agree', at: '', run: 'earlier' })
+  assert.equal((await state()).state, 'failed')
+  f.fleet.message(thread, 'assistant', 'Quotes break it.\nVERDICT: object')
   const answered = await state()
-  assert.deepEqual([answered.state, answered.verdict, answered.run], ['completed', 'object', 'second'])
+  assert.deepEqual([answered.state, answered.verdict, answered.run], ['completed', 'object', run])
   assert.equal(reviews().length, 1)
 })
 
