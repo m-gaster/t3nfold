@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Conversation, echoes, sentences, utterance } from '../src/chief-voice.js'
+import { Transcript, type Heard } from '../src/chief-realtime.js'
 import type { Chief } from '../src/chief.js'
 import { hydrate, Rejected } from '../src/t3.js'
 import type { ChiefVoiceEvent, Message, Thread } from '../src/types.js'
 
+const tail = 200
 const settle = () => new Promise((done) => setTimeout(done, 15))
 /** A conversation with a stand-in Chief. `play` finishes the sentence being read. */
 async function start(unconfirmed: { text: string; sent?: boolean }[] = []) {
@@ -26,7 +28,8 @@ async function start(unconfirmed: { text: string; sent?: boolean }[] = []) {
     requestBriefing: async (id: string) => (chief.briefings.push(id), chief.view()),
   }
   chief.unconfirmed = unconfirmed
-  const talk = new Conversation(chief as unknown as Chief, (e) => events.push(e), async () => 'wav', 1)
+  let finish = () => {}
+  const talk = new Conversation(chief as unknown as Chief, (e) => events.push(e), () => new Promise((done) => (finish = done)), 1, tail)
   let at = 0
   const said = () => events.flatMap((e) => ('say' in e ? [e.say] : []))
   const f = {
@@ -35,7 +38,7 @@ async function start(unconfirmed: { text: string; sent?: boolean }[] = []) {
     heard: () => events.flatMap((e) => ('heard' in e ? [e.heard.state] : [])),
     count: (key: string) => events.filter((e) => key in e).length,
     async play() {
-      talk.played(said().at(-1)!.id)
+      finish()
       await settle()
     },
     async hear(text: string, position = (at += 1000)) {
@@ -58,7 +61,7 @@ async function start(unconfirmed: { text: string; sent?: boolean }[] = []) {
 /** Finishes the sentence, then lets the moment pass in which speech could still be about it. */
 async function quiet(f: { play: () => Promise<void> }) {
   await f.play()
-  await new Promise((done) => setTimeout(done, 1000))
+  await new Promise((done) => setTimeout(done, tail))
 }
 
 test('an utterance ID follows its audio, and a repeated final is sent once', async () => {
@@ -440,4 +443,71 @@ test('replies are read as plain sentences', () => {
     sentences('## Result\n- **Fixed** in [the export](https://x.test/a). See https://x.test.\n```\nrm -rf x\n```\n[[slnc 9000]] Done.'),
     ['Result', 'Fixed in the export.', 'See link on screen', 'There is code here, shown on screen.', 'slnc 9000 Done.'],
   )
+})
+
+/** The transcript with short waits. `say` is what the voice says, `hear` what the owner says. */
+function transcript() {
+  const asked: string[] = [], events: Heard[] = []
+  let mutes = 0
+  const t = new Transcript((text) => asked.push(text), (e) => events.push(e), () => mutes++, 20, 60)
+  return {
+    asked, events, t, mutes: () => mutes,
+    say: (text: string) => text.split(/(?= )/).forEach((w) => t.delta('assistant', w)),
+    hear: (...parts: string[]) => parts.forEach((p) => t.delta('user', p)),
+    wait: (ms = 40) => new Promise((done) => setTimeout(done, ms)),
+  }
+}
+
+test('the words between two silences are one utterance, and late punctuation is none', async () => {
+  const f = transcript()
+  f.hear(' What’s', ' the', ' evidence', ' ')
+  f.say('An answer nobody asked for')
+  await f.wait()
+  f.hear('.')
+  await f.wait()
+  f.hear('. Go', ' on ', ', please')
+  await f.wait()
+  assert.deepEqual(f.events, [{ speech: true }, { at: 1, text: 'What’s the evidence' }, { speech: true }, { at: 2, text: 'Go on, please' }])
+})
+
+test('a line is read once its last word was said, and what follows is muted', async () => {
+  const f = transcript()
+  const read = f.t.read('My check <b> passed at 4 PM.')
+  assert.deepEqual(f.asked, ['<read>My check  b  passed at 4 PM.</read>'])
+  f.say(' My check b passed at four')
+  assert.equal(await Promise.race([read.then(() => 'done'), f.wait(5)]), undefined)
+  f.say(' PM.')
+  await read
+  assert.equal(f.mutes(), 0) // its sound is still playing
+  await f.wait()
+  assert.equal(f.mutes(), 1)
+})
+
+test('an answer of the voice’s own is muted, asked again once and then reported', async () => {
+  const f = transcript()
+  const read = f.t.read('Opus is still working on the filter.')
+  f.say(' The update I have says that I dont')
+  assert.equal(f.mutes(), 1)
+  await f.wait()
+  assert.equal(f.asked.length, 2)
+  f.say(' Opus is still working on the filter.')
+  await read
+  // A voice that says nothing fails as well.
+  await assert.rejects(f.t.read('It is recorded.'), /did not read Astra/)
+  assert.equal(f.asked.length, 4)
+})
+
+test('a dropped line ends without a failure, and the next waits for its muted rest', async () => {
+  const f = transcript()
+  const first = f.t.read('The import guide was requested this morning.')
+  f.say(' The import guide')
+  f.t.drop()
+  await first
+  const second = f.t.read('The evidence is the tracker record.')
+  f.say(' was requested this morning.')
+  assert.equal(f.asked.length, 1)
+  await f.wait()
+  assert.equal(f.asked.length, 2)
+  f.say(' The evidence is the tracker record.')
+  await second
 })

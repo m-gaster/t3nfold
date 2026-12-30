@@ -142,15 +142,15 @@ createServer(async (req, res) => {
       if (path === '/api/chief/voice') {
         if (data.session !== undefined) {
           if (!voice || data.session !== voice.id) return end(404, null)
-          if (Number.isInteger(data.played)) voice.played(data.played)
-          else if (!Number.isInteger(data.seq) || typeof data.pcm !== 'string' || !voice.audio(data.seq, Buffer.from(data.pcm, 'base64')))
-            return end(400, null)
+          if (data.ready !== true) return end(400, null)
+          voice.ready()
           return end(200, null)
         }
+        if (typeof data.sdp !== 'string') return end(400, null)
         voice?.stop() // one microphone at a time
         // The conversation lasts exactly as long as this response, so closing the page ends it too.
         res.writeHead(200, { 'content-type': 'application/x-ndjson' })
-        const started = (voice = talkToAstra(chief, (event) => res.write(JSON.stringify(event) + '\n'), () => res.end()))
+        const started = (voice = talkToAstra(chief, data.sdp, (event) => res.write(JSON.stringify(event) + '\n'), () => res.end()))
         res.on('close', started.stop)
         return
       }

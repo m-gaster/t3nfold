@@ -131,8 +131,10 @@ export type Chat = { draft: string; entries: { question: string; answer: string;
 /** From the service to the page during a spoken conversation with Astra. */
 export type ChiefVoiceEvent =
   | { session: string }
+  | { sdp: string }
   | { listening: true }
-  | { say: { id: number; text: string; wav: string } }
+  /** The voice is about to read this. Its sound is played only from here to the next `hush`. */
+  | { say: { id: number; text: string } }
   | { hush: true }
   | { heard: { id: string; text: string; state: 'sending' | 'sent' | 'echo' | 'failed' | 'unclear' | 'playback' } }
   | { error: string }

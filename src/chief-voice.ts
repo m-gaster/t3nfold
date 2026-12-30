@@ -1,18 +1,13 @@
-import { execFile, fork } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { extname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { asks } from './authority.js'
+import { connect, Transcript, words, type Heard } from './chief-realtime.js'
 import type { Chief } from './chief.js'
 import { routineLine } from './routine.js'
 import { Rejected } from './t3.js'
 import type { ChiefVoiceEvent } from './types.js'
 
 type Line = { id: number; text: string; message: string; first?: boolean }
-export type Heard = { ready: true } | { speech: true } | { at: number; text: string }
 
-const words = (s: string) => s.toLowerCase().replace(/['’]/g, '').match(/[a-z0-9]+/g) ?? []
 /** Whether these words are mostly what was just read aloud. Up to three words must match exactly. */
 export function echoes(text: string, spoken: string) {
   const w = words(text)
@@ -21,7 +16,7 @@ export function echoes(text: string, spoken: string) {
   const pairs = w.slice(1).map((x, i) => ` ${w[i]} ${x} `)
   return pairs.filter((p) => said.includes(p)).length / pairs.length >= 0.7
 }
-/** The same stretch of audio always gets the same ID, however often it is reported. */
+/** The same utterance of a session always gets the same ID, however often it is reported. */
 export function utterance(session: string, at: number) {
   const h = createHash('sha256').update(session + '/' + at).digest('hex')
   return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20, 32)].join('-')
@@ -33,7 +28,7 @@ export function sentences(markdown: string) {
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/https?:\/\/\S+/g, 'link on screen')
     .replace(/^\s*(?:#+|[-*+>]|\d+[.)])\s+/gm, '')
-    .replace(/[*_`|[\]]+/g, ' ') // brackets also carry commands for `say`
+    .replace(/[*_`|[\]]+/g, ' ')
   return plain.split(/\n+/).flatMap((line) =>
     [...new Intl.Segmenter('en', { granularity: 'sentence' }).segment(line)]
       .map((s) => s.segment.replace(/\s+/g, ' ').trim())
@@ -82,8 +77,10 @@ export class Conversation {
   constructor(
     private chief: Pick<Chief, 'view' | 'voiceView' | 'spoken' | 'requestBriefing' | 'expireSpeech' | 'deliveries'>,
     private emit: (event: ChiefVoiceEvent) => void,
-    private speak: (text: string) => Promise<string>,
+    /** Resolves once the sentence was read aloud. */
+    private speak: (text: string) => Promise<void>,
     private retryAfter = 1000,
+    private tail = 2500, // the transcript of an echo arrives this long after the reading at most
   ) {
     this.known = new Set(this.news().map((n) => n.id))
   }
@@ -100,7 +97,7 @@ export class Conversation {
       this.say(['Astra is listening.', ...lost].join(' From last time: '))
     } else if ('speech' in event) {
       this.talking = true
-      this.near = this.playing ? [this.playing.text] : Date.now() - this.last.ended < 1000 ? [this.last.text] : []
+      this.near = this.playing ? [this.playing.text] : Date.now() - this.last.ended < this.tail ? [this.last.text] : []
       // Asking again over its own echo would never end, so a service line plays until real words are known.
       if (!this.echoey && !service(this.playing)) this.hush()
     } else this.final(utterance(this.id, event.at), event.text)
@@ -242,12 +239,6 @@ export class Conversation {
     if (!messages.slice(messages.indexOf(asked)).some((m) => m.role === 'user' && m.run && m.run !== run)) return ''
     return `About your earlier message, "${asked.text.replace(/\s+/g, ' ').slice(0, 80).replace(/\W+$/, '')}". `
   }
-  played(id: number) {
-    if (this.playing?.id !== id) return
-    this.last = { text: this.playing.text, ended: Date.now() }
-    this.playing = undefined
-    void this.next()
-  }
   private async next() {
     if (this.over || this.playing || this.talking || this.sending) return
     if (this.paused && !service(this.queue[0])) return
@@ -256,62 +247,57 @@ export class Conversation {
     if (line.first) line.text = this.about(line.message) + line.text
     line.first = false
     this.playing = line
+    this.emit({ say: { id: line.id, text: line.text } })
     try {
-      const wav = await this.speak(line.text)
-      if (this.playing !== line || this.over) return // speech began while this was prepared
-      this.emit({ say: { id: line.id, text: line.text, wav } })
-    } catch {
-      if (!this.over) this.emit({ error: 'macOS could not read the reply aloud.' })
+      await this.speak(line.text)
+    } catch (e) {
+      if (this.playing === line && !this.over) this.emit({ error: (e as Error).message })
+      return
     }
+    if (this.playing !== line) return // interrupted
+    this.last = { text: line.text, ended: Date.now() }
+    this.playing = undefined
+    void this.next()
   }
 }
 
-/** One spoken conversation, from the page's audio to Astra. `end` runs once, whoever ends it. */
-export function talkToAstra(chief: Chief, emit: (event: ChiefVoiceEvent) => void, end: () => void) {
-  const temp = mkdtempSync(join(chief.home, 'voice-'))
-  const speak = async (text: string) => {
-    const file = join(temp, randomUUID() + '.wav')
-    const { T3NFOLD_VOICE: voice } = process.env
-    await new Promise<void>((done, fail) => {
-      // -o writes the file and plays nothing. The text goes through stdin, so it cannot be read as an option.
-      const say = execFile('say', [...(voice ? ['-v', voice] : []), '-o', file, '--data-format=LEI16@22050', '-f', '-'], (e) => e ? fail(e) : done())
-      say.stdin!.on('error', () => {}).end(text)
-    })
-    const wav = readFileSync(file).toString('base64')
-    rmSync(file)
-    return wav
-  }
-  const talk = new Conversation(chief, emit, speak)
-  const file = fileURLToPath(new URL('./ears' + extname(import.meta.url), import.meta.url))
-  const ears = fork(file, { serialization: 'advanced' })
-  let over = false, next = 0
+/** One spoken conversation. `sdp` is the page's WebRTC offer. `end` runs once, whoever ends it. */
+export function talkToAstra(chief: Chief, sdp: string, emit: (event: ChiefVoiceEvent) => void, end: () => void) {
+  let over = false, ready = false
   const stop = (error?: string) => {
     if (over) return
     over = true
     if (error) emit({ error })
-    void talk.stop()
     clearInterval(timer)
-    ears.kill()
-    rmSync(temp, { recursive: true, force: true })
+    void talk.stop()
+    transcript.stop()
+    codex.stop()
     end()
   }
-  const timer = setInterval(() => talk.poll(), 500)
-  ears.on('message', (m) => talk.hear(m as Heard))
-  ears.on('error', () => stop('Speech recognition could not start.'))
-  ears.on('exit', () => stop('Speech recognition stopped. Run npm run speech:models if the models are not installed.'))
+  const transcript: Transcript = new Transcript(
+    (text) => codex.append(text),
+    (event) => talk.hear(event),
+    () => emit({ hush: true }),
+  )
+  const talk = new Conversation(chief, (event) => {
+    if (over) return
+    if ('hush' in event) transcript.drop()
+    emit(event)
+  }, (text) => transcript.read(text))
   emit({ session: talk.id })
+  const codex = connect(sdp, chief.home, {
+    sdp: (sdp) => emit({ sdp }),
+    delta: (role, text) => transcript.delta(role, text),
+    end: stop,
+  })
+  const timer = setInterval(() => ready && talk.poll(), 500)
   return {
     id: talk.id,
     stop: () => stop(),
-    played: (id: number) => talk.played(id),
-    /** Numbered, so a repeated chunk cannot shift later speech to a new position. */
-    audio(seq: number, pcm: Buffer) {
-      if (over || seq > next || pcm.length % 2) return false
-      if (seq === next && ears.connected) {
-        next++
-        ears.send(pcm)
-      }
-      return true
+    /** The page is connected, so words can be heard. */
+    ready() {
+      if (!ready) talk.hear({ ready: true })
+      ready = true
     },
   }
 }

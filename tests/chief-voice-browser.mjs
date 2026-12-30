@@ -1,18 +1,18 @@
-// A spoken conversation with Astra through the real page, service, recognizer, macOS voice, command socket and Beads.
-// Stand-ins: T3, and scripted replies for Astra and the worker. The command calls those scripts make are real.
-// No microphone or speaker: `say` writes files, and the page's audio output is replaced by a node that feeds a
-// synthetic microphone. Turning that loop up is the echo test.
-// Run: npm run speech:models, then npm run build && node --experimental-sqlite tests/chief-voice-browser.mjs.
-// Set RELAY_SHOTS to keep screenshots.
+// A spoken conversation with Astra through the real page, service, WebRTC, command socket and Beads.
+// Stand-ins: T3, scripted replies for Astra and the worker, and Codex with its voice model. The command calls those
+// scripts make are real. The stand-in voice says each line word by word, and an echo returns its words as the owner's.
+// No microphone, speaker, OpenAI account or allowance is used.
+// Run: npm run build && node --experimental-sqlite tests/chief-voice-browser.mjs. Set RELAY_SHOTS to keep screenshots.
 import { chromium } from 'playwright'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
+import { startCodex } from './codex-fixture.mjs'
 import { startT3 } from './t3-fixture.mjs'
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'cv-')))
@@ -28,15 +28,13 @@ git(repo, 'worktree', 'add', '-q', '-b', 'work', work)
 symlinkSync(resolve('build'), join(repo, 'build'))
 writeFileSync(join(home, 'session'), 'fixture')
 const t3 = await startT3(home, [{ id: 'p', title: 'Sample app', workspaceRoot: repo }])
-const models = resolve('models')
 // Checks launched by the live service inherit its RELAY_PORT. Use only the test override.
 const port = process.env.RELAY_TEST_PORT || '4195'
 const serve = async () => {
   const child = spawn(process.execPath, ['--experimental-sqlite', resolve('build/src/server.js')], {
     cwd: repo,
     env: {
-      T3NFOLD_ASR_MODEL: join(models, 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8'), T3NFOLD_VAD_MODEL: join(models, 'silero_vad.onnx'),
-      ...process.env, HOME: home, RELAY_HOME: home, RELAY_PORT: port, RELAY_MODEL: '', T3NFOLD_ROOTS: repo, T3NFOLD_VOICE: 'Daniel',
+      ...process.env, ...codex.env, HOME: home, RELAY_HOME: home, RELAY_PORT: port, RELAY_MODEL: '', T3NFOLD_ROOTS: repo,
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
@@ -63,31 +61,25 @@ const typed = async () => {
   const { generation, ownerMessages } = await astra({ op: 'status' })
   return { generation, owner: [ownerMessages.at(-1).owner], reason: 'The owner typed this request' }
 }
-const wavs = join(home, 'said')
-mkdirSync(wavs)
-const recorded = (words) => {
-  const file = join(wavs, 'line.wav')
-  execFileSync('say', ['-v', 'Samantha', '-o', file, '--data-format=LEI16@22050', words]) // -o plays nothing
-  return readFileSync(file).toString('base64')
-}
-/** Replaces the microphone and the audio output, and keeps every event the service sends. */
+let echoing = false, improvise = ''
+const words = (role, text, pace) => text.split(/(?= )/).reduce(async (before, delta) => {
+  await before
+  await wait(pace)
+  codex.note('thread/realtime/transcript/delta', { role, delta })
+}, Promise.resolve())
+let mouth = Promise.resolve()
+const codex = await startCodex(home, (method, params) => {
+  if (method !== 'thread/realtime/appendSpeech') return
+  const line = params.text.replace(/<\/?read>/g, '')
+  const said = improvise || line
+  improvise = ''
+  mouth = mouth.then(() => Promise.all([words('assistant', ' ' + said, 90), echoing && wait(300).then(() => words('user', ' ' + line, 90))])).catch(() => {})
+})
+/** Replaces the microphone, and keeps the voice's audio element and every event the service sends. */
 const synthetic = () => {
-  const input = new AudioContext()
-  const microphone = input.createMediaStreamDestination()
-  const loop = input.createGain()
-  loop.gain.value = 0
-  loop.connect(microphone)
-  navigator.mediaDevices.getUserMedia = async () => (window.mic = microphone.stream.clone())
-  const connect = AudioNode.prototype.connect
-  AudioNode.prototype.connect = function (to, ...rest) {
-    if (!(to instanceof AudioDestinationNode)) return connect.call(this, to, ...rest)
-    const out = (this.context.out ??= this.context.createMediaStreamDestination())
-    if (!this.context.looped) {
-      this.context.looped = true
-      connect.call(input.createMediaStreamSource(out.stream), loop)
-    }
-    return connect.call(this, out)
-  }
+  navigator.mediaDevices.getUserMedia = async () => (window.mic = new AudioContext().createMediaStreamDestination().stream)
+  const { Audio } = window
+  window.Audio = function () { return (window.voice = new Audio()) }
   // Every tone, with whether the microphone was still on.
   window.tones = []
   const start = OscillatorNode.prototype.start
@@ -95,29 +87,18 @@ const synthetic = () => {
     window.tones.push([this.frequency.value, window.mic.getTracks()[0].readyState])
     return start.apply(this, args)
   }
-  window.echo = (volume) => (loop.gain.value = volume)
-  window.utter = async (data) => {
-    await input.resume()
-    const source = input.createBufferSource()
-    source.buffer = await input.decodeAudioData(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)).buffer)
-    source.connect(microphone)
-    source.start()
-    await new Promise((done) => (source.onended = done))
-  }
   window.events = []
   const { fetch } = window
   window.fetch = async (path, init) => {
     const res = await fetch(path, init)
-    if (path === '/api/chief/voice' && init.body === '{}')
+    if (path === '/api/chief/voice' && init.body.includes('"sdp"'))
       void (async () => {
         let rest = ''
         for await (const part of res.clone().body.pipeThrough(new TextDecoderStream())) {
           const lines = (rest + part).split('\n')
           rest = lines.pop()
           for (const line of lines) {
-            const event = JSON.parse(line)
-            if (event.say) delete event.say.wav
-            window.events.push({ ms: Math.round(performance.now()), ...event })
+            window.events.push({ ms: Math.round(performance.now()), ...JSON.parse(line) })
           }
         }
       })().catch(() => {})
@@ -136,7 +117,8 @@ const silent = async () => {
 }
 try {
   server = await serve()
-  browser = await chromium.launch({ args: ['--mute-audio'] })
+  browser = await chromium.launch({ args: ['--mute-audio', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] })
+  await codex.peer(await browser.newPage(), `http://127.0.0.1:${port}/lake.png`)
   page = await browser.newPage({ viewport: { width: 1280, height: 840 } })
   page.setDefaultTimeout(15000)
   const errors = []
@@ -158,12 +140,11 @@ try {
     await hears('the start', /Astra is listening/)
   }
   /** Speaks, and returns what Astra received. */
-  const say = async (words, pattern) => {
+  const say = async (text, pattern) => {
     const before = t3.calls.length
-    const audio = recorded(words)
-    await page.evaluate((data) => window.utter(data), audio)
+    await words('user', ' ' + text, 60)
     if (!pattern) return
-    return until('Astra receiving: ' + words, () => t3.calls.slice(before).find((c) => pattern.test(c.text ?? '')))
+    return until('Astra receiving: ' + text, () => t3.calls.slice(before).find((c) => pattern.test(c.text ?? '')))
   }
   const toAstra = () => t3.calls.filter((c) => c.threadId === leader && c.type === 'message.dispatch')
   const heardByAstra = () => toAstra().filter((c) => /\nHeard: |one informational briefing/.test(c.text)).length
@@ -318,34 +299,43 @@ try {
     return tasks.some((t) => t.id === id && t.status === 'stopped' && t.state === 'update' && !t.pending.length)
   }, second.thread))
 
-  // 7. With the reply fed back into the microphone, none of its words return as messages.
-  await page.evaluate((volume) => window.echo(volume), Number(process.env.ECHO ?? 0.5))
+  // 7. The voice answers for itself. It is silenced and asked again. After the reading it stays silent.
+  const silenced = (await events()).length
+  improvise = 'The update I have says that nothing is decided, so I would wait.'
+  await reply('The export is ready for your review.')
+  await until('the reading', () => page.evaluate(() => !window.voice.muted))
+  await until('the second attempt', () => codex.calls.filter((c) => /ready for your review/.test(c.params?.text)).length === 2)
+  assert.ok((await events()).slice(silenced).some((e) => e.hush))
+  await silent()
+  assert.equal(await page.evaluate(() => window.voice.muted), true)
+
+  // 8. With every line returned as the owner's words, none of its words return as messages.
+  echoing = true
   const quiet = heardByAstra(), mark = (await events()).length
   await reply("Should I stop the export worker now? I don't want to guess. Do not delete the archive until you have typed it. Stop. That is the end of the update.")
   await hears('the whole reply', /That is the end of the update/)
   await silent()
   const echoed = (await events()).slice(mark).map((e) => e.say?.text ?? (e.heard ? e.heard.state + ': ' + e.heard.text : e.hush && '(paused)'))
   assert.equal(heardByAstra(), quiet, 'an echo was sent to Astra:\n' + echoed.join('\n'))
-  assert.ok((await events()).some((e) => e.heard?.state === 'echo'), 'the loop was heard')
-  await page.evaluate(() => window.echo(0))
+  assert.ok((await events()).some((e) => e.heard?.state === 'echo'), 'the echo was heard')
+  echoing = false
 
-  // A failed recognizer or service is heard, from the page alone and after the microphone is off.
+  // A failed Codex or service is heard, from the page alone and after the microphone is off.
   const alarm = async (what) => {
     await until('the alarm for ' + what, () => page.evaluate(() => window.tones.length >= 3))
     assert.deepEqual(await page.evaluate(() => window.tones.slice(-3)), [[660, 'ended'], [440, 'ended'], [294, 'ended']])
   }
   await page.evaluate(() => (window.tones = []))
-  const ears = execFileSync('pgrep', ['-P', String(server.pid), '-f', 'ears.js']).toString().trim()
-  process.kill(Number(ears), 'SIGKILL')
-  await alarm('the recognizer')
-  await panel.getByText('Listening has stopped. Speech recognition stopped.').waitFor()
+  process.kill(Number(execFileSync('pgrep', ['-P', String(server.pid), '-f', 'app-server']).toString()), 'SIGKILL')
+  await alarm('Codex')
+  await panel.getByText('Listening has stopped. Codex stopped unexpectedly.').waitFor()
   await shot('voice-stopped')
   await panel.getByRole('button', { name: 'Talk', exact: true }).click()
   await until('listening again', async () => (await events()).filter((e) => e.say?.text === 'Astra is listening.').length === 2)
   await silent()
   await page.evaluate(() => (window.tones = []))
 
-  // 8. A crash during a delivery: the speech is reported, never sent later. The cancellation holds, and the conversation goes on in text.
+  // 9. A crash during a delivery: the speech is reported, never sent later. The cancellation holds, and the conversation goes on in text.
   const total = t3.calls.length
   const log = await events()
   t3.fail = 'lose'
@@ -382,10 +372,11 @@ try {
   assert.deepEqual(errors, [])
   const heard = log.filter((e) => e.heard && e.heard.state !== 'sending').map((e) => `${e.heard.state}: ${e.heard.text}`)
   console.log(heard.join('\n'))
-  console.log('PASS briefing, interruption for evidence, typed-only delegation, unclear stop, verified outcome, cancellation, echo loop, restart, text')
+  console.log('PASS briefing, interruption for evidence, typed-only delegation, unclear stop, verified outcome, cancellation, silenced answer, echo, restart, text')
 } finally {
   await browser?.close()
   server?.kill()
   t3.stop()
+  codex.stop()
   rmSync(home, { recursive: true, force: true })
 }

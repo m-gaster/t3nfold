@@ -50,7 +50,7 @@ try {
     const real = window.fetch
     window.fetch = (path, init) => {
       if (path !== '/api/chief/voice') return real(path, init)
-      if (init.body !== '{}') return Promise.resolve(new Response('{}'))
+      if (!init.body.includes('"sdp"')) return Promise.resolve(new Response('{}'))
       window.talks = (window.talks ?? 0) + 1
       return Promise.resolve(new Response(new ReadableStream({
         start(c) {

@@ -1408,7 +1408,7 @@ function ChiefTalk({ covered }: { covered: boolean }) {
   const start = async () => {
     const mine = (session.current = new AbortController())
     setState('starting')
-    setNote('Preparing local speech recognition…')
+    setNote('Connecting to OpenAI…')
     let unsent = ''
     const why = await talkToAstra(mine.signal, (event) => {
       if ('listening' in event) {
@@ -1430,7 +1430,7 @@ function ChiefTalk({ covered }: { covered: boolean }) {
       <button className="link" onClick={() => (state === 'off' ? void start() : session.current?.abort())}>
         <Icon name={state === 'off' ? 'mic' : 'stop'} size={16} /> {state === 'off' ? 'Talk' : 'End conversation'}
       </button>
-      <span role="status">{note || 'Audio stays on this Mac. Your words go to Astra. Approvals need the screen.'}</span>
+      <span role="status">{note || 'OpenAI processes your audio and reads replies. Your words go to Astra. Approvals need the screen.'}</span>
     </section>
   )
 }
