@@ -73,9 +73,9 @@ async function fixture(t: TestContext) {
   await chief.tool({ op: 'verify', issue: issue.id, generation, argv: [process.execPath, '-e', ''] })
   const tracked = join(home, 'beads', readdirSync(join(home, 'beads')).find((name) => !name.startsWith('.'))!, '.beads')
   assert.ok(existsSync(tracked))
-  const status = () => chief.view().briefing!.groups.find((group) => group.objective === issue.id)?.verification
+  const status = (id = issue.id) => chief.view().briefing!.groups.find((group) => group.objective === id)?.verification
   return {
-    issue, thread, fleet, remote, sent, tracked, generation, status,
+    issue, thread, fleet, remote, sent, tracked, generation, status, authority,
     get chief() { return chief },
     get db() { return store.db },
     async capture() {
@@ -255,6 +255,29 @@ for (const [name, expected] of [['tracker', tracker], ['closure', closure]] as c
     }
   })
 }
+
+test('an abandoned review is not reported as missing its closure record', async (t) => {
+  const f = await fixture(t)
+  const review = await f.chief.tool({
+    ...await f.authority(), op: 'create', review: f.issue.id, text: 'Check the export', evidence: ['export.csv'],
+  }) as Issue
+  await f.chief.tool({ op: 'close', abandon: true, issue: review.id, text: 'No longer needed', generation: f.generation })
+  await f.capture()
+  assert.deepEqual(f.status(review.id), generic)
+
+  // Either record alone is enough: the review is saved before the tracker closes, the memory after.
+  f.db.exec("create table saved as select * from chief_memory where kind = 'review abandoned'")
+  assert.equal(f.db.prepare('select count(*) n from saved').get()!.n, 1)
+  f.db.exec("delete from chief_memory where kind = 'review abandoned'")
+  await f.capture()
+  assert.deepEqual(f.status(review.id), generic)
+  f.db.exec("insert into chief_memory select * from saved; update reviews set body = json_remove(body, '$.abandoned')")
+  await f.capture()
+  assert.deepEqual(f.status(review.id), generic)
+  f.db.exec("delete from chief_memory where kind = 'review abandoned'")
+  await f.capture()
+  assert.deepEqual(f.status(review.id), closure)
+})
 
 test('an issue missing from a readable tracker and packets without proof stay generic', async (t) => {
   const f = await fixture(t)

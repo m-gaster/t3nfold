@@ -198,7 +198,13 @@ export class ChiefBriefings {
     `).all(project, issue)
     if (runs.some((run) => run.receipt === null || run.thread === null || !checks?.has(String(run.id)))) return
     const rows = db.prepare('select id, thread, kind from chief_memory where project = ? and issue = ?').all(project, issue)
-    if (reason === 'closure' && (runs.some((run) => run.closure !== null) || rows.some((row) => row.kind === 'verified'))) return
+    if (reason === 'closure') {
+      if (runs.some((run) => run.closure !== null)) return
+      if (rows.some((row) => row.kind === 'verified' || row.kind === 'review abandoned')) return
+      // Saved before the tracker closes, so it survives an interruption that loses the memory record.
+      if (db.prepare("select 1 from reviews where project = ? and issue = ? and json_extract(body, '$.abandoned') is not null")
+        .get(project, issue)) return
+    }
     const targets = db.prepare(`
       select json_extract(body, '$.target.id') thread from deliveries
       where json_extract(body, '$.issue') = ? and json_extract(body, '$.target.projectId') = ?
