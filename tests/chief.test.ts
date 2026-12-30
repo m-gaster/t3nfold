@@ -2526,3 +2526,66 @@ test('a message about one objective shows what its worker was then told, and nev
   exclude({ excludedThreads: [], excludedProjects: [project] })
   assert.deepEqual(chief.view().directions, {})
 })
+
+test('only turns that recorded nothing but routine work are grouped, with their records and threads', async (t) => {
+  const f = await governed(t)
+  const line = 'Routine: update recorded.'
+  const reply = (text = line) => {
+    f.fleet.message(f.leader, 'assistant', text)
+    f.fleet.finish(f.leader)
+  }
+  reply('I will verify it.')
+  const turns = (chief = f.chief) => chief.view().routine.map((r) => r.records.map((x) => x.kind))
+  const other = await create(f.chief, 'Second export')
+  await f.chief.tick()
+  reply() // new work became ready, which is not on the list
+  const { thread } = await f.edit()
+  /** The worker finishes, Astra is woken, does `act` and gives `text` as its whole reply. */
+  const turn = async (act: () => Promise<unknown> = async () => {}, text = line) => {
+    f.fleet.message(thread, 'assistant', 'Done.')
+    f.fleet.finish(thread)
+    await f.chief.tick()
+    const start = f.fleet.thread(f.leader).messages.at(-1)!
+    assert.match(start.text, /^Automated t3nfold update[^]*worker finished/)
+    await act()
+    reply(text)
+    return start.id
+  }
+  const current = await generation(f.chief)
+  const follow = (text = 'Go on.') => f.chief.tool({ op: 'follow', issue: f.issue.id, thread, text, generation: current })
+  const verify = (code: number) =>
+    f.chief.tool({ op: 'verify', issue: f.issue.id, generation: current, argv: [process.execPath, '-e', 'process.exit(' + code + ')'] })
+  const routine = await turn(() => follow())
+  const steered = await turn(async () => { await verify(0); await follow() })
+  const kept = [
+    await turn(async () => { await verify(1); await follow() }), // a failed check
+    await turn(async () => { await f.call('remember', { kind: 'experiment', text: 'The next report is staged.' }); await follow() }),
+    await turn(async () => { await f.call('remember', { kind: 'assignment', text: 'Looks like one.' }); await follow() }),
+    await turn(async () => { await f.decide('information', { decision: 'aside' }); await follow() }),
+    await turn(() => follow(), 'Routine update recorded.'),
+    await turn(() => follow(), line + ' The check is still missing.'),
+  ]
+  const copied = f.fleet.message(f.leader, 'user', 'Automated t3nfold update. Copied by hand.')
+  reply()
+  await turn() // the latest turn stays in full
+  await f.chief.tick()
+  const seen = f.chief.view().routine
+  assert.deepEqual(seen.map((r) => r.messages[0]), [routine, steered])
+  assert.deepEqual(turns(), [['report', 'follow-up'], ['report', 'check', 'follow-up']])
+  assert.ok(seen.every((r) => r.records.every((x) => x.issue === f.issue.id && x.url?.endsWith(thread))))
+  for (const id of [...kept, copied]) assert.ok(!seen.some((r) => r.messages.includes(id)))
+  // Nothing leaves the conversation, and the groups survive a restart.
+  const { messages } = f.chief.view()
+  for (const { messages: ids } of seen) for (const id of ids) assert.ok(messages.some((m) => m.id === id))
+  const chief = f.restart()
+  await chief.tick()
+  assert.deepEqual(chief.view().routine, seen)
+  chief.store.set('prefs', { ...chief.store.prefs(), excludedThreads: [thread] })
+  assert.deepEqual(chief.view().routine, [], 'excluded work is not named in a group')
+  chief.store.set('prefs', { ...chief.store.prefs(), excludedThreads: [] })
+  // Without the stored record number, as in earlier history, a turn stays in full.
+  const legacy = chief.deliveries.find((d) => d.id === steered)!
+  chief.store.db.prepare('update deliveries set body = ? where id = ?').run(JSON.stringify({ ...legacy, after: undefined }), steered)
+  assert.deepEqual(chief.view().routine, [])
+  assert.ok(other.id)
+})
