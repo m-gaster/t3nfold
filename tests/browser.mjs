@@ -70,7 +70,6 @@ try {
     await p.locator('dialog').waitFor({ state: 'detached' }) // the last note can still be showing
     await p.locator('.syncNote', { hasText: text }).waitFor()
   }
-  const settle = () => p.waitForTimeout(700) // new requests ignore clicks for 600 ms
   const key = async (k) => {
     await p.keyboard.press(k)
     if (k === 'Escape') await p.locator('dialog').waitFor({ state: 'detached' })
@@ -78,7 +77,7 @@ try {
   const shows = (text) => p.locator('main h1', { hasText: text }).waitFor()
 
   // Navigation, private discussion and deferral send nothing.
-  await shows('Let the agent push commits and run checks?')
+  await shows('Run tests, then push csv-export if they pass?')
   assert.equal(await p.locator('main .exact').innerText(), 'npm test && git push origin csv-export')
   assert.equal(await p.locator('main a.link').getAttribute('target'), '_blank')
   await shot('approve')
@@ -91,7 +90,7 @@ try {
   await p.waitForTimeout(250)
   assert.equal(await p.locator('.row').nth(1).getAttribute('aria-current'), 'true')
   await key('Escape')
-  await shows('push commits')
+  await shows('push csv-export')
   await key('c')
   await p.waitForFunction(() => !document.querySelector('textarea').disabled)
   await p.locator('textarea').fill('approve this')
@@ -121,8 +120,7 @@ try {
   assert.equal(t3.calls.length, 0)
 
   // Approve and reject. A double click must not decide the request that takes its place.
-  await settle()
-  await p.getByRole('button', { name: 'Approve', exact: true }).dblclick()
+  await p.getByRole('button', { name: 'Approve once', exact: true }).dblclick()
   await said('Approved')
   await shows('delete files')
   await p.waitForTimeout(300)
@@ -130,7 +128,6 @@ try {
     t3.calls.map((c) => [c.threadId, c.requestId, c.decision]),
     [['approve', 'r1', 'accept']],
   )
-  await settle()
   await press('Reject')
   await said('Rejected')
   assert.equal(t3.calls.at(-1).requestId, 'r2')
@@ -186,7 +183,6 @@ try {
   await said('A new agent has started')
   assert.equal(t3.calls.at(-1).tag, 'orchestration.launchThread')
   assert.deepEqual(t3.calls.at(-1).workspaceStrategy, { type: 'root' })
-  await settle()
   await press('Stop')
   await said('Stopped')
   await shows('Stopped: Update the import guide')

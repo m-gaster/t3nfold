@@ -828,17 +828,11 @@ function Primary({
   open: (kind: 'answer' | 'reply') => void
 }) {
   const { busy, send, alert } = useSend(act)
-  // A new request can replace the last one under the pointer, so ignore a click meant for the old one.
-  const [ready, setReady] = useState(false)
-  useEffect(() => {
-    const timer = setTimeout(setReady, 600, true)
-    return () => clearTimeout(timer)
-  }, [])
   const ask = asked(task)
   if (inT3(task, canAct)) return <T3Link task={task} className="primary" />
   if (ask?.kind === 'approval') {
-    const decide = (approve: boolean) => () => {
-      if (ready)
+    const decide = (approve: boolean) => (event: React.MouseEvent) => {
+      if (event.detail <= 1)
         send(
           task,
           { type: 'decide', request: ask.request!, approve },
@@ -849,7 +843,7 @@ function Primary({
       <>
         {alert}
         <button className="primary" disabled={busy} onClick={decide(true)}>
-          Approve
+          Approve once
         </button>
         <button className="outline" disabled={busy} onClick={decide(false)}>
           Reject
@@ -867,7 +861,7 @@ function Primary({
         <button
           className="outline"
           disabled={busy}
-          onClick={() => ready && send(task, { type: 'stop' }, 'Stopped. Reply to start it again.')}
+          onClick={(event) => event.detail <= 1 && send(task, { type: 'stop' }, 'Stopped. Reply to start it again.')}
         >
           Stop
         </button>
@@ -966,7 +960,7 @@ function Compose({
       >
         <p className="muted">
           {delegate
-            ? `Starts a new T3 thread in ${task.project}, with the same model, permissions and folder as “${task.title}”. It sees only what you write here.`
+            ? `Starts a new T3 thread in ${task.project}, with the same model, permissions and folder as “${task.title}”. The original thread stays unchanged. Include any context the new agent needs. Its replies appear in the new thread.`
             : task.title}
         </p>
         <textarea
@@ -1682,11 +1676,11 @@ function App() {
               {isOpen(task) ? (
                 <>
                   <button className="quiet" onClick={() => setLater(task)}>
-                    Later
+                    Later ({laterHours}h)
                   </button>
                   {queue.length > 1 && (
                     <button className="quiet" onClick={() => move(1)}>
-                      Skip
+                      Next item
                     </button>
                   )}
                 </>

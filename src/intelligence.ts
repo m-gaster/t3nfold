@@ -81,6 +81,8 @@ export function summarize(kind: string, prompt: string, app?: string) {
   if (kind === 'file-change') return 'Let the agent change files?'
   if (kind === 'mcp-elicitation') return `Let the agent continue with ${app || 'a connected tool'}?`
   if (kind !== 'command') return 'Give the agent extra permission?'
+  const testedPush = /^(?:npm|pnpm|yarn|bun) test\s*&&\s*git push(?: \w[\w.-]* (\w[\w./-]*))?$/.exec(prompt.trim())
+  if (testedPush) return `Run tests, then push ${testedPush[1] || 'commits'} if they pass?`
   const steps = prompt
     .split(/&&|\|\||[;|\n]/)
     .map((s) => s.trim())

@@ -23,9 +23,9 @@ Relay reads the file on each request and shows the action buttons within 30 seco
 
 ## Use
 
-1. **Focus** holds the selected decision while other work changes. **Skip** moves on. **Later** puts it aside for four hours. Use **Inbox → Later** to bring it back early.
+1. **Focus** holds the selected decision while other work changes. **Next item** moves on. **Later** puts it aside for four hours. Use **Inbox → Later** to bring it back early.
 2. **Inbox** previews on hover or keyboard focus. Tap a row on narrow screens to preview. **Running** shows active work. **All** includes settled threads and uncertain updates.
-3. **Approve** and **Reject** decide the one request on screen. The headline summarizes what it allows and the box shows the exact text. **Answer** opens the agent's questions. **Reply** sends an instruction and starts an idle agent. For a running task, **Redirect** delivers it now or after the current turn, and **Stop** ends the run and holds queued messages. **Delegate** starts a new T3 thread with the same model, permissions and folder. It sees only what you write.
+3. **Approve** and **Reject** decide the one request on screen. The headline summarizes what it allows and the box shows the exact text. **Answer** opens the agent's questions. **Reply** sends an instruction and starts an idle agent. For a running task, **Redirect** delivers it now or after the current turn, and **Stop** ends the run and holds queued messages. **Delegate** starts a new T3 thread with the same model, permissions and folder. It does not inherit the conversation. Replies appear in the new thread.
 4. **Context** opens the suggested next step and shadow classification. **See details and evidence** shows the source excerpts, branch and working directory. **Discuss privately** keeps a separate conversation and draft for each task. Opening a discussion fetches available context for older settled work.
 5. **… → Projects, threads and priority** controls what appears. Turning an item off drops its Relay summary and copied source. Titles remain in preferences so you can switch it back on. Local discussions and drafts are retained.
 6. **Autonomy** simulates routing only. No model is contacted for a second opinion. **Voice** uses an independent cursor, typed commands and a local browser voice if available. There is no microphone or remote speech service.

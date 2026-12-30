@@ -131,7 +131,7 @@ test('actions bind to the visible request and become the matching T3 command', (
       },
     ],
   }) as any
-  assert.equal(t.pending[2].text, 'Let the agent push commits and run checks?')
+  assert.equal(t.pending[2].text, 'Run tests, then push commits if they pass?')
   assert.equal(t.pending[2].detail, 'npm test && git push')
   assert.deepEqual(
     t.pending.map((p: any) => p.request),

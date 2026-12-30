@@ -1,3 +1,4 @@
+import { summarize } from '../src/intelligence.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { analyze, answer, enrich, modelName } from '../src/intelligence.js'
@@ -249,4 +250,8 @@ test('separates a recommendation from an agent report', () => {
   assert.match(t.headline, /with the other changes/)
   assert.match(t.brief, /Relay suggests/)
   assert.match(t.tradeoff, /undo/)
+})
+
+test('conditional push summaries preserve force warnings', () => {
+  assert.match(summarize('command', 'npm test && git push --force origin'), /force-push/)
 })
