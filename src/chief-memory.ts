@@ -154,6 +154,14 @@ export class ChiefMemory {
     return row && entry(row)
   }
 
+  /** A visible record that can support a lesson. Lessons cannot support each other. */
+  source(id: number, project: string): Entry | undefined {
+    const row = this.store.db.prepare(`
+      select ${columns} from chief_memory where ${inScope} and id = ? and kind <> 'lesson'
+    `).get(...this.scope([project]).map((ids) => JSON.stringify(ids)), id)
+    return row && entry(row)
+  }
+
   recent(projects: string[], limit = 20, kind?: string): Entry[] {
     return this.store.db.prepare(`
       select ${columns} from chief_memory where ${inScope} and kind = coalesce(?, kind) order by id desc limit ?

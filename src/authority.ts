@@ -31,6 +31,19 @@ export type Choice = {
   /** Memory entry of this choice. Only a later owner message can answer it. */
   entry: number
   answer?: string
+  /** Lessons in force that Astra weighed. */
+  lessons?: number[]
+}
+/** What a traced case taught Astra about asking. It guides judgment and is never authority. */
+export type Lesson = {
+  id: number
+  project: string
+  issue?: string
+  /** Whether the owner was asked needlessly, or should have been asked. */
+  kind: 'unnecessary' | 'missed'
+  text: string
+  cause: string
+  sources: number[]
 }
 export type Instruction = { project: string; issue?: string; ref: string; text: string }
 
@@ -125,6 +138,7 @@ export class Authority {
         c.evidence.length && 'Evidence: ' + clean.evidence.join('; '),
         clean.cost && `Needed by ${c.by}. Cost of waiting: ${clean.cost}`,
         clean.disagreement && 'Unresolved disagreement: ' + clean.disagreement,
+        ...this.lessons.filter((x) => c.lessons?.includes(x.id)).map((x) => `Lesson ${x.id}: ${x.text}`),
       ].filter(Boolean).join('\n'),
     })
     const next: Choice = { ...clean, id: randomUUID(), at: new Date().toISOString(), entry }
@@ -172,6 +186,41 @@ export class Authority {
         requests(text, rule) &&
         !(issue && this.store.get(this.approval(project, issue.id, rule), null) === issue.criteria),
     )
+  }
+
+  get lessons() {
+    const hidden = this.store.prefs().excludedProjects
+    return this.store.get<Lesson[]>('chief/lessons', []).filter((x) => !hidden.includes(x.project))
+  }
+  /** Lessons that bear on a route. Asking recalls needless asks. Not asking recalls missed ones. */
+  relevant(project: string, issue: string | undefined, route: Route) {
+    const kind = route === 'ask' ? 'unnecessary' : 'missed'
+    return route === 'withdraw' ? [] : this.lessons.filter(
+      (x) => x.project === project && x.kind === kind && (!x.issue || x.issue === issue),
+    )
+  }
+  /** Adds a lesson, drops the ones it replaces, or both. */
+  learn(project: string, next?: Omit<Lesson, 'id' | 'project'>, replaces: string[] = []) {
+    const all = this.store.get<Lesson[]>('chief/lessons', [])
+    const old = all.filter((x) => x.project === project && replaces.includes(String(x.id)))
+    if (old.length !== new Set(replaces).size) throw Error('No such lesson in this project')
+    if (!next && !old.length) throw Error('Give a lesson to add or replace')
+    if (next && !['unnecessary', 'missed'].includes(next.kind)) throw Error('Choose a kind: unnecessary or missed')
+    const sources = [...new Set(next?.sources)]
+    for (const id of next ? sources : [])
+      if (!this.memory.source(id, project)) throw Error('Not a usable source: ' + id)
+    if (next && sources.length < (next.issue ? 1 : 2))
+      throw Error('Cite the memory records this comes from. A lesson for the whole project needs two. Otherwise name one issue.')
+    const clean = next && { ...next, text: redact(next.text), cause: redact(next.cause), sources }
+    const id = this.memory.record({
+      project, issue: next?.issue, kind: 'lesson',
+      text: [
+        clean && `${clean.kind}: ${clean.text}\nCause: ${clean.cause}\nSources: ${sources.join(', ')}`,
+        old.length && 'Retired: ' + old.map((x) => `${x.id} ${x.text}`).join('; '),
+      ].filter(Boolean).join('\n'),
+    })
+    this.store.set('chief/lessons', [...all.filter((x) => !old.includes(x)), ...(clean ? [{ ...clean, id, project }] : [])])
+    return this.lessons.filter((x) => x.project === project)
   }
 
   get instructions() {
