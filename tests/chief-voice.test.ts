@@ -311,7 +311,7 @@ test('a turn that ends without an answer gives its last note, said to be one', a
   assert.deepEqual(await f.read(), ['Astra ended without a final answer.', 'The last note was: The tracker refuses me.'])
 })
 
-test('after a machine update only a reply Astra calls routine stays silent', async () => {
+test('after a machine update only the exact routine line stays silent', async () => {
   const f = await turns()
   const wake = async (run: string, text: string) => {
     f.chief.status = 'running'
@@ -320,21 +320,28 @@ test('after a machine update only a reply Astra calls routine stays silent', asy
     await f.add('assistant', run, text)
     f.chief.status = 'idle'
   }
-  await wake('a', 'Routine: the worker is still running.')
-  await wake('b', '**Routine:** nothing changed.')
+  await wake('a', 'Routine: update recorded.')
+  await wake('b', 'Routine: update recorded.\n')
+  await wake('i', 'Routine: update recorded. The build failed.')
+  await wake('j', 'Routine: nothing changed.')
   await wake('c', 'The fix is verified.')
   await wake('d', 'Blocked: the worker needs a permission.')
   await wake('e', 'I refused to delete the archive.')
   // The owner joined this turn, so its reply may answer them.
   await f.add('system', 'g', 'Worker activity received')
   await f.add('user', 'g', 'Is it done?')
-  await f.add('assistant', 'g', 'Routine: not yet.')
+  await f.add('assistant', 'g', 'Routine: update recorded.')
   await f.add('user', 'h', 'Is this routine?')
-  await f.add('assistant', 'h', 'Routine: yes.')
+  await f.add('assistant', 'h', 'Routine: update recorded.')
+  // T3 did not say which turn this belongs to.
+  await f.add('system', undefined, 'Worker activity received')
+  await f.add('assistant', undefined, 'Routine: update recorded.')
   assert.deepEqual(await f.read(), [
-    'The fix is verified.', 'Blocked: the worker needs a permission.', 'I refused to delete the archive.', 'Routine: not yet.', 'Routine: yes.',
+    'Routine: update recorded.', 'The build failed.', 'Routine: nothing changed.',
+    'The fix is verified.', 'Blocked: the worker needs a permission.', 'I refused to delete the archive.', 
+    'Routine: update recorded.', 'Routine: update recorded.', 'Routine: update recorded.',
   ])
-  assert.equal(f.messages.filter((m) => m.role === 'assistant').length, 12) // all of it stays on screen
+  assert.equal(f.messages.filter((m) => m.role === 'assistant').length, 17) // all of it stays on screen
 })
 
 test('a reply waits until it is finished, and the next update does not hold it back', async () => {

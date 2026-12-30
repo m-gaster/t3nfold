@@ -1614,7 +1614,7 @@ export class Chief {
     this.permitted(this.live, '')
     const text =
       'Automated t3nfold update. Evidence only. Continue authorized work and verify before closure. ' +
-      'Your final reply may be read aloud. Start it with "Routine:" only if it holds no answer, verified result, failure, blocker, refusal or question for the owner.\n' +
+      'Your final reply may be read aloud. Start it with "Routine:" only if it holds no answer, verified result, failure, blocker, refusal or question for the owner. Then the whole reply must be exactly "Routine: update recorded." Anything else is read aloud.\n' +
       events.map((e) => e.body).join('\n') +
       '\nRecovery context:\n' +
       JSON.stringify(await this.context(this.project))

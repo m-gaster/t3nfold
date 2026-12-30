@@ -69,7 +69,7 @@ Run `npm run speech:models` once (482 MB), then press **Talk** in the Astra pane
 - **Speech asks, typing decides.** Astra can start work by voice only if you asked for it in a typed message. It cannot take approvals, new scope, a pause or a resumption from speech.
 - **Speak over it.** Any speech pauses the reading. Ask "What's the evidence?" or say what you want. "Go on" resumes an interrupted reading. "Brief me" starts a briefing. Words that match what is being read are ignored as an echo, so use headphones if it stops hearing you.
 - **"Stop" alone stops only the reading.** To call off work, name it: "Cancel the import guide work." t3nfold then sends no more of that work until you type a request for it, and Astra stops its workers. The issue stays open in Beads. Type if you want it paused there too.
-- **You hear answers, verified results, blockers and refusals.** Progress notes and routine updates stay on screen. Three falling tones mean that listening has stopped.
+- **You hear answers, verified results, blockers and refusals.** Progress notes stay on screen, and so does the exact reply "Routine: update recorded." to a machine update. Three falling tones mean that listening has stopped.
 
 [VOICE.md](VOICE.md) has the full rules and known limits.
 

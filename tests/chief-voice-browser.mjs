@@ -270,11 +270,17 @@ try {
   await shot('voice-astra')
   // A machine update with nothing for the owner stays on screen, like the progress note before it.
   assert.equal(await instruct('Keep all projects moving. Prefer small changes.'), 200)
-  await until('the routine wake', () => toAstra().at(-1).text.includes('changed the standing instructions'))
-  await reply('Routine: I read the new instructions.')
-  for (const text of ['The baseline completed', 'Routine: I read the new']) await panel.getByText(text).waitFor()
+  const idle = await until('the routine wake', () => /changed the standing instructions/.test(toAstra().at(-1).text) && toAstra().at(-1))
+  await reply('Routine: update recorded.')
+  for (const text of ['The baseline completed', 'Routine: update recorded.']) await panel.getByText(text).waitFor()
   await silent()
   assert.ok(!(await spokenLines()).some((s) => /baseline|Routine|earlier message/.test(s)))
+  // With anything after that line, the whole reply is read.
+  assert.equal(await instruct('Keep all projects moving.'), 200)
+  await until('another wake', () => toAstra().at(-1).text.includes('changed the standing instructions') && toAstra().at(-1) !== idle)
+  await reply('Routine: update recorded. The build failed.')
+  await hears('the failure', /The build failed/)
+  await silent()
 
   // 6. Named work is cancelled for good.
   const guide = await create('Update the import guide')
