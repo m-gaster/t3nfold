@@ -90,6 +90,6 @@ These would let speech do more, so they are not built.
 
 `tests/chief-voice-browser.mjs` runs the real page, service, recognizer, `say`, command socket and Beads. T3 and what Astra and the worker say are scripted, so it does not show how the real Astra follows the guide. The microphone is synthetic, and the page's audio output is replaced by a node that can feed it, so nothing is recorded or played.
 
-- Six full runs passed on 2026-12-30, four of them with the final echo rules at loop volumes 0.15, 0.5 (twice) and 1. The last one also kills the service during a delivery.
+- Six full runs passed on 2026-12-30, at loop volumes 0.15, 0.5 (four times) and 1. The last one also kills the service during a delivery.
 - In an early run the feedback loop made the reading interrupt itself without end: the pause cut each echo down to an unrecognizable fragment. The rules above come from that run.
 - The synthetic loop bypasses the browser's own echo cancellation. Real speakers, a real microphone, room noise and other voices are untested.
