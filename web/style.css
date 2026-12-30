@@ -183,8 +183,8 @@ form.act{display:grid;gap:14px;padding:0;background:none;border:0}
 .act textarea{width:100%;padding:11px 14px;background:#fff;border:1px solid #32463940;border-radius:12px}
 .act textarea:focus-visible{border-color:var(--green);outline:1px solid var(--green)}
 .act .muted,.act .note{margin:0}
-.field{display:grid;gap:6px;font-weight:550}
-.field select{font:inherit;font-weight:400;color:inherit;width:100%;min-height:44px;padding:9px 12px;background:#fff;border:1px solid #32463940;border-radius:12px}
+.field{display:grid;gap:6px;font-weight:550;position:relative}
+.projectPicker input{font:inherit;font-weight:400;color:inherit;width:100%;min-height:44px;padding:9px 12px;background:#fff;border:1px solid #32463940;border-radius:12px}
 nav .newChat{min-height:40px;padding:0 18px 0 14px;gap:7px}
 @media(max-width:620px){nav .newChat{width:40px;padding:0}.newChat span{display:none}}
 @media(max-width:360px){.inbox svg{display:none}}
@@ -277,3 +277,11 @@ main:has(.focus){padding-bottom:20svh}
 .tabs button{white-space:nowrap}
 .moreEvidence{margin-top:15px;text-decoration:underline;text-underline-offset:4px}
 .focus:has(.briefing) h1.long{font-size:clamp(2rem,3.3vw,3.3rem);max-width:760px;margin:auto}
+
+.projectPicker:after{content:"";position:absolute;right:17px;top:41px;width:7px;height:7px;border:solid var(--sub);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);pointer-events:none}
+.projectPicker input{padding-right:36px}
+#project-options{position:absolute;inset:calc(100% + 5px) 0 auto;z-index:2;max-height:min(230px,32dvh);overflow:auto;background:white;border:1px solid var(--line);border-radius:12px;padding:5px;box-shadow:0 8px 26px #23382f20;font-weight:400}
+#project-options div{padding:11px 12px;border-radius:8px;overflow-wrap:anywhere}
+#project-options [role=option]{cursor:pointer}
+#project-options .highlight,#project-options [role=option]:hover{background:#e8efe7}
+#project-options [aria-selected=true]:after{content:"✓";float:right;color:var(--green)}
