@@ -39,3 +39,9 @@ test('an owner in or before the turn, or an unclear run, keeps it in full', () =
   const later = [say('user', 'Which range?', 'r3'), say('assistant', 'Monthly.', 'r3'), say('user', 'AUTO', 'r4'), say('assistant', routineLine, 'r4')]
   assert.equal(grouped(around([...auto(routineLine), ...later])), 2)
 })
+
+test('progress alone cannot settle the owner’s question or serve as the routine reply', () => {
+  const progress = { ...say('assistant', 'I’m checking.', 'r1'), interim: true }
+  assert.equal(grouped(around(auto(routineLine), [say('user', 'Is it fixed?', 'r1'), progress])), 0)
+  assert.equal(grouped(around([say('user', 'AUTO', 'r2'), { ...progress, run: 'r2', text: routineLine }])), 0)
+})

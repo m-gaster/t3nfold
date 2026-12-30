@@ -26,10 +26,10 @@ export function routineTurns(
     const finished = !!next && !!start.run && !!next.run && next.run !== start.run && replies.length > 0 &&
       replies.every((m) => m.role === 'assistant' && m.run === start.run)
     if (!automated(start)) {
-      waiting = !finished || !replies.some((m) => m.text.trim())
+      waiting = !finished || !replies.some((m) => !m.interim && m.text.trim())
       return []
     }
-    if (waiting || !finished || replies.length !== 1 || replies[0].text.trim() !== routineLine) return []
+    if (waiting || !finished || replies.length !== 1 || replies[0].interim || replies[0].text.trim() !== routineLine) return []
     const records = work(start, next)
     return records?.length ? [{ messages: [start.id, replies[0].id], records }] : []
   })
