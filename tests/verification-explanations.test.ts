@@ -312,8 +312,7 @@ test('the app never shows raw tracker errors, and still shows other failures', a
   f.fleet.projects = []
   f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedProjects: [project] })
   await f.chief.tick()
-  assert.match(view().error, /Project unavailable or excluded/)
-  assert.ok(!view().error.includes(outage))
+  assert.equal(view().error, '', 'an excluded project gives no sign of itself')
   assert.ok(!JSON.stringify(view()).includes(f.issue.id))
   f.fleet.projects = projects
   f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedProjects: [] })

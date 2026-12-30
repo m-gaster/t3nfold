@@ -2332,7 +2332,7 @@ test('each gap in active coverage is reported by itself and clears when that par
   f.tracker.issues.delete(issue.id)
   f.fleet.remote.set(thread, saved)
   await f.chief.tick()
-  assert.deepEqual(gapsOf(f.chief), ['tracker'])
+  assert.deepEqual(gapsOf(f.chief), ['issue'], 'the tracker was read, and does not hold the issue')
   f.tracker.issues.set(issue.id, issue)
   f.fleet.thread(thread).status = 'unknown'
   await f.chief.tick()
@@ -2443,4 +2443,28 @@ test('the page learns of overdue questions, held work, refused messages and whos
   assert.deepEqual(f.chief.view().sends, [{ text: 'Keep the header row.', refused: false }])
   await f.chief.tick()
   assert.deepEqual(f.chief.view().sends, [])
+})
+
+test('activity after a capture is told apart by its own time, and an exclusion removes it at once', async (t) => {
+  const f = await governed(t)
+  const { thread } = await f.edit()
+  assert.equal(f.chief.view().check.newer, undefined, 'nothing is newer than no capture')
+  // An older record that comes back into view after the capture is not newer activity.
+  const gone = environment + '/gone'
+  f.chief.memory.record({ project, issue: f.issue.id, thread: gone, kind: 'note', text: 'Earlier work.' })
+  const { briefing } = await f.chief.requestBriefing(randomUUID())
+  f.fleet.remote.set(gone, { ...structuredClone(f.fleet.thread(f.leader)), id: gone, messages: [] })
+  await f.chief.tick()
+  assert.equal(f.chief.view().check.newer, undefined)
+
+  await new Promise((done) => setTimeout(done, 5))
+  f.chief.memory.record({ project, issue: f.issue.id, thread, kind: 'note', text: 'Later work.' })
+  await f.chief.tick()
+  const { newer } = f.chief.view().check
+  assert.deepEqual([newer?.briefing, newer?.count], [briefing!.id, 1])
+  assert.ok(newer!.at > briefing!.at)
+  assert.ok(!f.chief.view().briefing!.evidence.some((e) => e.text === 'Later work.'), 'the capture stays as it was')
+  f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedThreads: [thread] })
+  f.chief.policy()
+  assert.equal(f.chief.view().check.newer, undefined)
 })

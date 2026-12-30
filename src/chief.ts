@@ -36,7 +36,7 @@ type Delivery = {
   ask?: Choice
 }
 /** What could not be checked. The page words these, so no error text or name leaves here. */
-export type Gap = 'tracker' | 'worker' | 'conversation' | 'updates' | 'delivery'
+export type Gap = 'tracker' | 'issue' | 'worker' | 'conversation' | 'updates' | 'delivery'
 const criteria = (i: Issue) => [i.title, i.description, i.acceptance_criteria].join('\n')
 const required = (s?: string) => {
   if (typeof s !== 'string' || !s.trim()) throw Error('Missing required text or identifier')
@@ -80,7 +80,7 @@ export class Chief {
   /** Parts of the last check that failed, by project. Each clears when that part next succeeds. */
   private gaps = new Map<string, Set<Gap>>()
   private checked?: string
-  private history = { incomplete: false, fresh: 0 }
+  private history: ReturnType<ChiefBriefings['survey']> = { incomplete: false, newer: undefined }
   private trackers = new Map<string, Beads>()
   constructor(
     public store: Store,
@@ -454,8 +454,8 @@ export class Chief {
       sends: typed.map((d) => ({ text: this.store.get('owner/' + d.id, ''), refused: !!d.rejected })),
       check: { at: this.checked, gaps: [...gaps], ...this.history },
       projects: this.fleet.projects.filter((p) => !excludedProjects.includes(p.id)).map((p) => redact(p.name)),
-      /** The issue behind each worker that waits for the owner. */
-      workers: Object.fromEntries(this.fleet.threads.filter((t) => t.pending.length && !this.hidden(t)).flatMap((t) => {
+      /** The issue behind each worker. */
+      workers: Object.fromEntries(this.fleet.threads.filter((t) => !this.hidden(t)).flatMap((t) => {
         const issue = deliveries.find((d) => d.origin === 'worker' && d.target.id === t.id)?.issue
         return issue ? [[t.id, issue]] : []
       })),
@@ -469,6 +469,12 @@ export class Chief {
       instructions: this.authority.instructions,
       decisions: this.memory.recent(this.fleet.projects.map((p) => p.id), 20, 'decision'),
     }
+  }
+  /** An earlier briefing under the present exclusions. Every reason for not having one looks the same. */
+  opened(id: string) {
+    if (!this.briefings.exists(id, this.session)) return
+    const found = this.briefings.open(id, this.session)
+    return found.groups.length || !found.scopeChanged ? found : undefined
   }
   /** The owner changed settings that Astra works under. Earlier plans must be checked against them. */
   policy() {
@@ -484,7 +490,7 @@ export class Chief {
   }
   /** Counts the records behind the page. Cached, because the page and speech read `view` often. */
   private survey() {
-    this.history = this.briefings.survey()
+    this.history = this.briefings.survey(this.session)
   }
   private hidden(t: Target) {
     return !observes(this.store.prefs(), t)
@@ -604,6 +610,7 @@ export class Chief {
         if (delivery) await this.deliver(delivery)
       }
       if (this.online) await this.refresh()
+      this.survey()
       return this.view()
     })
   }
@@ -1737,7 +1744,7 @@ export class Chief {
                   if (this.lost(l, i)) gap(project, 'worker')
                 } else {
                   failures.push('A tracked issue is missing from its task tracker. Ask Astra to check enrolled work.')
-                  gap(project, 'tracker')
+                  gap(project, 'issue')
                 }
               }
             }, project, 'tracker')

@@ -51,7 +51,8 @@ function timeline(sources: BriefingEvidence[], matchingCheck?: number) {
     const { id, at, label, context, url, ref, kind, explanation } = source
     return {
       id, at, label, roles, context, url, ref,
-      excerpt: excerpt(source.text, ['failed', 'passed', 'closure'].includes(kind) ? 780 : 380),
+      // A setup's limits decide what it covers, so it is never cut.
+      excerpt: source.label === 'Experiment setup' ? source.text.trim() : excerpt(source.text, ['failed', 'passed', 'closure'].includes(kind) ? 780 : 380),
       ...(explanation && { closureExplanation: excerpt(explanation, 320) }),
     }
   })

@@ -202,13 +202,19 @@ export class ChiefBriefings {
     return !!checked?.closed && !!checked.details?.ancestors.some((id) => scope.excludedThreads.has(id))
   }
 
-  /** What the page says about records without capturing a briefing. */
-  survey() {
+  /** What the page says about records without capturing a briefing. `newer` was recorded after the latest capture. */
+  survey(session: string) {
     const scope = this.scope()
     const projects = [...scope.projects.keys()]
-    const found = this.sources(scope, projects).filter(({ row }) => !row.reviewed).map(({ row }) => row.id)
-    // Every conversation is missing while T3 is offline, which the page reports by itself.
-    return { fresh: found.length, incomplete: this.online() && this.missing(scope, projects, found) }
+    const found = this.sources(scope, projects).filter(({ row }) => !row.reviewed).map(({ row }) => row)
+    const packet = this.saved(this.store.get('chief/latest-briefing/' + session, ''), session)
+    // Each record and capture has its own time. The totals of two readings can differ for other reasons.
+    const newer = packet ? found.filter((row) => row.at > packet.at) : []
+    return {
+      newer: newer.length ? { briefing: packet!.id, count: newer.length, at: newer.at(-1)!.at } : undefined,
+      // Every conversation is missing while T3 is offline, which the page reports by itself.
+      incomplete: this.online() && this.missing(scope, projects, found.map((row) => row.id)),
+    }
   }
 
   /** Undefined when a stored record leaves the reason open to doubt. */

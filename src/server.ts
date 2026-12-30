@@ -49,8 +49,10 @@ createServer(async (req, res) => {
     res.end(JSON.stringify(data))
   }
   // The page learns the age of both checks here, because /api/state sends nothing when nothing changed.
-  const page = (view: ReturnType<Chief['view']>) =>
-    end(200, { ...view, now: new Date().toISOString(), inbox: observer.index.lastSync })
+  const page = (view: ReturnType<Chief['view']>) => {
+    const asked = new URL(req.url!, origin).searchParams.get('briefing') || undefined
+    end(200, { ...view, now: new Date().toISOString(), inbox: observer.index.lastSync, asked, opened: asked && chief.opened(asked) })
+  }
   const origin = 'http://' + host
   if (
     req.headers.host !== host ||
