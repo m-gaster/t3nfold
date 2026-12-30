@@ -66,7 +66,21 @@ export class Observer {
     private analyst: Provider | undefined = provider,
   ) {
     this.index = store.get('index', { projects: [], threads: [], lastSync: '' })
-    for (const task of store.tasks()) if (observes(store.prefs(), task)) this.tasks.set(task.id, task)
+    for (const task of store.tasks() as Sorted[]) {
+      if (!observes(store.prefs(), task)) continue
+      // Reuse judgments saved before the sorter stored a separate summary.
+      if (task.judgment && !task.summary) {
+        task.summary = {
+          objective: task.memory.current,
+          state: task.judgment.agent ? 'agent' : task.state,
+          headline: task.headline,
+          brief: task.brief,
+          next: task.action,
+          why: task.reason,
+        }
+      }
+      this.tasks.set(task.id, task)
+    }
   }
   snapshot(cancelled?: ReadonlyMap<string, string>): Snapshot {
     const prefs = this.store.prefs()

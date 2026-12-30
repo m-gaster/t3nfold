@@ -528,3 +528,13 @@ test('a long thread keeps its request, newer instructions and latest messages, a
   assert.deepEqual(prompts[2].threads.map((x: any) => [x.id, x.messages.length, x.partial]), [[thread.id, 62, undefined]])
   assert.equal(o.tasks.get(thread.id)!.state, 'completed')
 })
+
+test('a restart can reuse judgments saved by the previous sorter', async (t) => {
+  const { other, o, sync } = sorter(t.mock)
+  await sync()
+  const saved = { ...o.tasks.get(other.id)! }
+  delete saved.summary
+  o.store.save(saved, other)
+  const reopened = new Observer(o.store, o.source)
+  assert.equal(reopened.tasks.get(other.id)?.summary?.brief, saved.brief)
+})
