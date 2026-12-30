@@ -5,13 +5,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { declines, requests } from '../src/authority.js'
 import { feedbackPrompt } from '../src/chief-briefing-synthesis.js'
 import { Beads, type Issue, type NewIssue } from '../src/beads.js'
 import { Chief } from '../src/chief.js'
-import { listen } from '../src/chief-protocol.js'
+import { listen, toolCommand } from '../src/chief-protocol.js'
 import type { Fleet } from '../src/fleet.js'
 import { Store } from '../src/store.js'
 import { Rejected } from '../src/t3.js'
@@ -1161,10 +1160,8 @@ test('with real Beads: routine work proceeds, ambiguity goes to Fable, a discove
   t.after(() => server.close())
   // The same command Astra runs, over the real socket.
   const run = async <T>(request: object): Promise<T> => {
-    const tool = fileURLToPath(new URL('../src/chief-tool.js', import.meta.url))
-    const { stdout } = await promisify(execFile)(process.execPath, [
-      ...process.execArgv.filter((a) => !a.startsWith('--test')), tool, chief.socket, JSON.stringify(request),
-    ])
+    const [node, ...args] = toolCommand(chief.socket)
+    const { stdout } = await promisify(execFile)(node, [...args, JSON.stringify(request)])
     return JSON.parse(stdout)
   }
   const { generation: current, ownerMessages, openDecisions } = await run<Status>({ op: 'status' })
