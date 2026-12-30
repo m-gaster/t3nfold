@@ -476,7 +476,7 @@ try {
   await page.waitForTimeout(200)
   assert.deepEqual(posts.at(-1).sources, [11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
 
-  chief.assigned = { [JSON.stringify(['p', ['issue', 'app-1']])]: 'fixture/w1' }
+  chief.assigned = Object.fromEntries([1, 2].map((i) => [JSON.stringify(['p', ['issue', 'app-' + i]]), 'fixture/w' + i]))
   await page.waitForTimeout(2200) // the next poll
   // Redirect puts a label on the composer. Each objective, and the plain message, keeps its own draft.
   await composer.fill('An unrelated thought')
@@ -524,6 +524,7 @@ try {
   await say({ state: 'waiting' }, 'is waiting for T3 to confirm it.')
   await say({ state: 'refused' }, 'did not reach Astra.')
   await say({ state: 'sent' }, 'No new direction to the worker is recorded yet.')
+  for (const lost of ['stopped', 'replaced']) await say({ state: 'sent', lost }, `The worker was ${lost} before your message reached it.`)
   await say({ state: 'sent', given: { state: 'refused', text: 'Use the old order.' } }, 'did not reach the worker')
   await say({ state: 'sent', given: { state: 'sent', text: 'Use the old order.' } }, 'was sent to the worker')
 

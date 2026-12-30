@@ -37,6 +37,12 @@ type Delivery = {
   after?: number
   events?: number[]
   about?: About
+  /** The run of the chosen worker, if it was already stopped when the owner chose it. */
+  halted?: string
+  /** For replies to a worker: the page redirects it carries out, and the owner messages and reason given for it. */
+  carries?: string[]
+  owner?: string[]
+  reason?: string
   /** The question an owner message answers, as it stood before. */
   ask?: Choice
 }
@@ -539,7 +545,7 @@ export class Chief {
       directions: this.directions(deliveries),
       /** By objective: the thread of its present worker. */
       assigned: Object.fromEntries(this.links.flatMap((l) => {
-        const thread = this.assigned(l.project, l.issue)
+        const thread = this.assigned(deliveries, l.project, l.issue)
         return thread ? [[objectiveKey(l.project, l.issue), thread]] : []
       })),
       held: this.authority.held
@@ -597,49 +603,62 @@ export class Chief {
     )
   }
   /** The thread of an objective's latest worker, unless the owner excluded it. */
-  private assigned(project: string, issue: string) {
-    const last = this.deliveries.findLast((d) =>
+  private assigned(deliveries: Delivery[], project: string, issue: string) {
+    const last = deliveries.findLast((d) =>
       d.origin === 'worker' && d.action.type === 'delegate' && !d.rejected && d.target.projectId === project && d.issue === issue)
     return last && !this.hidden(last.target) ? last.target.id : undefined
   }
+  /** Why a page redirect can no longer reach the worker it was chosen for. Only a new choice changes that. */
+  private unreachable(deliveries: Delivery[], { about, halted }: Delivery) {
+    const now = this.assigned(deliveries, about!.project, about!.issue)
+    if (now !== about!.thread) return now ? 'replaced' : 'excluded'
+    const row = this.fleet.threads.find((t) => t.id === now)
+    // A worker stopped before the choice may be started by it. One stopped since may not.
+    return row?.status === 'stopped' && row.runId !== halted ? 'stopped' : undefined
+  }
+  /** Page redirects that no reply to the chosen worker has carried out. Other messages, a restart or a new worker leave them open. */
+  private openRedirects(deliveries: Delivery[]) {
+    const chosen = deliveries.filter((d) => d.about && !d.rejected)
+    return chosen.filter((d, i) =>
+      !deliveries.some((x) => x.sent && x.carries?.includes(d.id)) &&
+      !(this.unreachable(deliveries, d) && chosen.slice(i + 1).some((x) => x.about!.project === d.about!.project && x.about!.issue === d.about!.issue)))
+  }
   /**
-   * A redirect chosen on the page can only reach that objective's worker. Until it is carried out, or the owner types
-   * something else, steering another worker must cite the owner message that covers it.
+   * The page redirects that a reply to this worker carries out. While any is open, a reply that is not plainly the only
+   * one must cite the owner message behind it. A refusal does not say what is open, which may be excluded.
    */
   private bound(project: string, issue: string, thread: string, r: Request) {
     const deliveries = this.deliveries
-    const fits = ({ about }: Delivery) => about!.project === project && about!.issue === issue && about!.thread === thread
-    const refuse = (d: Delivery, why: string) => {
-      throw Error(`Owner message ${d.id} is a redirect of ${d.about!.issue}${d.about!.thread ? ' and its worker ' + d.about!.thread : ', which had no worker'}. ${why} Nothing was sent.`)
+    const open = this.openRedirects(deliveries)
+    const fits = (d: Delivery) =>
+      d.about!.project === project && d.about!.issue === issue && d.about!.thread === thread && !this.unreachable(deliveries, d)
+    if (r.owner === undefined) {
+      if (!open.length) return []
+      if (open.length === 1 && fits(open[0])) return [open[0].id]
+      throw Error(`Cite in owner, with reason, the message the owner typed that covers ${issue} on ${thread}. Nothing was sent.`)
     }
-    if (r.owner !== undefined) {
-      const cited = this.authority.cite(r.owner)
-      const wrong = deliveries.find((d) => cited.includes(d.id) && d.about && !fits(d))
-      if (wrong) refuse(wrong, 'It does not cover ' + issue + ' on ' + thread + '.')
-      required(r.reason)
-      return cited
-    }
-    const typed = deliveries.filter((d) => d.origin === 'owner' && !d.spoken && !d.rejected)
-    const open = typed.slice(typed.findLastIndex((d) => !d.about) + 1).filter((d) =>
-      !deliveries.slice(deliveries.indexOf(d) + 1).some((x) =>
-        x.origin === 'worker' && x.action.type !== 'stop' && !x.rejected &&
-        x.issue === d.about!.issue && x.target.projectId === d.about!.project))
-    if (open.length && !open.some(fits))
-      refuse(open.at(-1)!, 'Carry it out first, or cite in owner, with reason, the message that covers ' + issue + '.')
-    return []
+    const cited = this.authority.cite(r.owner)
+    required(r.reason)
+    const typed = cited.flatMap((ref) => this.memory.instruction(ref) ?? [])
+    const unseen = typed.find((e) => !this.memory.source(e.id, e.project))
+    if (unseen) throw Error('Not an owner instruction: ' + unseen.ref)
+    if (open.length && !typed.length) throw Error(`"global" alone does not cover ${issue} now. Cite the message the owner typed. Nothing was sent.`)
+    const redirects = deliveries.filter((d) => d.about && cited.includes(d.id))
+    const wrong = redirects.find((d) => !fits(d))
+    if (wrong) throw Error(`Owner message ${wrong.id} does not cover ${issue} on ${thread} as it is now. Nothing was sent.`)
+    return redirects.map((d) => d.id)
   }
-  /** The owner's latest message about each objective, and what Astra then recorded for its worker. */
+  /** The owner's latest redirect of each objective, and the reply to its worker that carries it out. */
   private directions(deliveries: Delivery[]) {
     const state = (d: Delivery) => (d.sent ? 'sent' : d.rejected ? 'refused' : 'waiting')
-    return Object.fromEntries(deliveries.flatMap((d, i) => {
+    return Object.fromEntries(deliveries.flatMap((d) => {
       if (!d.about || this.store.prefs().excludedProjects.includes(d.about.project)) return []
-      const { project, issue } = d.about
-      const given = deliveries.slice(i + 1).findLast((x) =>
-        x.origin === 'worker' && x.action.type !== 'stop' && x.issue === issue && x.target.projectId === project &&
-        x.generation >= d.generation && !this.hidden(x.target))
-      const text = given && (given.request ?? ('text' in given.action ? given.action.text : ''))
-      return [[objectiveKey(project, issue), {
-        at: this.memory.instruction(d.id)?.at, state: state(d), ...(given && { given: { state: state(given), text: redact(text!) } }),
+      const replies = deliveries.filter((x) => x.carries?.includes(d.id) && !this.hidden(x.target))
+      const given = replies.findLast((x) => !x.rejected) ?? replies.at(-1)
+      const lost = replies.some((x) => x.sent) ? undefined : this.unreachable(deliveries, d)
+      return [[objectiveKey(d.about.project, d.about.issue), {
+        at: this.memory.instruction(d.id)?.at, state: state(d), ...(lost && lost !== 'excluded' && { lost }),
+        ...(given && { given: { state: state(given), text: redact('text' in given.action ? given.action.text : '') } }),
       }]]
     }))
   }
@@ -824,7 +843,11 @@ export class Chief {
         if (!this.briefings.exists(about.briefing, this.session) || this.store.prefs().excludedProjects.includes(about.project) ||
             !this.links.some((l) => l.project === about.project && l.issue === about.issue))
           throw new Rejected('This objective can no longer be redirected from here. Get a fresh briefing.')
-        if (this.assigned(about.project, about.issue) !== about.thread)
+        const i = await this.tracker(about.project).show(about.issue).catch((e) => { throw Error(shown(e)) })
+        const now = this.assigned(this.deliveries, about.project, about.issue)
+        if (!now || i.status === 'closed')
+          throw new Rejected(`${about.issue} has no worker to redirect. Nothing was sent.`)
+        if (now !== about.thread)
           throw new Rejected(`The worker on ${about.issue} changed after you chose Redirect. Nothing was sent. Choose Redirect again to use your draft.`)
       }
       const ask = answer && this.authority.asks.find((c) => c.id === answer.ask)
@@ -875,6 +898,7 @@ export class Chief {
         spoken: !!voice || undefined,
         after: this.memory.last(),
         about,
+        halted: about && this.fleet.threads.find((x) => x.id === about.thread && x.status === 'stopped')?.runId,
         ask,
         action: launch ? { type: 'delegate', text: body } : { type: 'reply', text: body, when: 'now' },
       }
@@ -1007,6 +1031,13 @@ export class Chief {
       projects: this.fleet.projects.map((p) => ({ id: p.id, name: p.name, root: p.start?.repo })),
       summary: this.memory.summary(project),
       instructions: { global: prefs.supervision.instructions, scoped: this.authority.instructions },
+      openRedirects: this.openRedirects(this.deliveries).flatMap((d) => {
+        const lost = this.unreachable(this.deliveries, d)
+        return lost === 'excluded' || !allowed.includes(d.about!.project) || prefs.excludedProjects.includes(d.about!.project) ? [] : [{
+          owner: d.id, project: d.about!.project, issue: d.about!.issue, thread: d.about!.thread, worker: lost ?? 'current',
+          text: this.store.get('owner/' + d.id, '').slice(0, 600),
+        }]
+      }),
       ownerMessages: this.memory
         .recent(allowed, 8, 'instruction')
         .flatMap((e) => (e.key === e.ref ? [{ owner: e.ref, at: e.at, issue: e.issue, text: e.text.slice(0, 600) }] : [])),
@@ -1251,6 +1282,8 @@ export class Chief {
         this.uncancelled(project, issue, this.authority.cite(r.owner))
         const owner = this.authorize(project, r.owner, i, review ? '' : required(r.text), criteria(subject))
         const reason = required(r.reason)
+        if (this.deliveries.some((d) => d.about && owner.includes(d.id) && (d.about.project !== project || d.about.issue !== subject.id)))
+          throw Error('A page redirect covers only the objective the owner chose. Cite the message that asks for ' + issue + '.')
         if (!r.readOnly) this.unheld(project, issue)
         if (latest && (!latest.sent || !replaceable))
           throw Error('Already assigned. Use follow or redirect on ' + latest.target.id)
@@ -1318,11 +1351,11 @@ export class Chief {
       this.permitted(row, criteria(subject) + '\n' + wanted, subject)
       if (['follow', 'redirect'].includes(op)) {
         if (row.id !== r.thread) throw Error('Use the current assignment thread')
-        const cited = this.bound(project, issue, row.id, r)
+        const carries = this.bound(project, issue, row.id, r)
         this.uncancelled(project, issue)
         if (this.writable(latest)) this.unheld(project, issue)
         const steered = this.spokenSince(project, issue).length > 0
-        const owner = steered ? this.authorize(project, r.owner, i, required(r.text), criteria(subject)) : cited
+        if (steered) this.authorize(project, r.owner, i, required(r.text), criteria(subject))
         const id = randomUUID()
         const action: Action = {
           type: 'reply',
@@ -1338,10 +1371,15 @@ export class Chief {
           issue,
           criteria: criteria(i),
           generation: this.generation,
+          carries,
+          owner: r.owner ?? carries,
+          reason: r.reason && redact(r.reason),
         }
+        // IDs only: the words of a cited message can concern other work, and stay under their own exclusions.
+        const basis = [r.owner && 'Reason: ' + r.reason, d.owner!.length && 'Owner message: ' + d.owner!.join(', ')].filter(Boolean)
         this.transaction(() => {
           this.save(d)
-          this.memory.record({ project, thread: row.id, issue, ref: id, kind: op, text: r.text + (owner.length ? '\nReason: ' + r.reason + '\nOwner: ' + this.authority.quote(owner) : '') })
+          this.memory.record({ project, thread: row.id, issue, ref: id, kind: op, text: [r.text, ...basis].join('\n') })
         })
         await this.dispatch(d)
         this.consume(project, issue, id)
