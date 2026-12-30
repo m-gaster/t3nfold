@@ -39,6 +39,8 @@ type Delivery = {
   about?: About
   /** The run of the chosen worker, if it was already stopped when the owner chose it. */
   halted?: string
+  /** Why this page redirect is over for good, once T3 or the tracker confirmed it. */
+  ended?: 'superseded' | 'stopped' | 'closed'
   /** For replies to a worker: the page redirects it carries out, and the owner messages and reason given for it. */
   carries?: string[]
   owner?: string[]
@@ -409,6 +411,7 @@ export class Chief {
     }
     this.online = this.fleet.canAct
     if (!this.online) throw Error('T3 operate access unavailable')
+    this.endRedirects()
     if (!this.session) return
     const row = this.fleet.threads.find((t) => t.id === this.session)
     if (!row) {
@@ -636,20 +639,48 @@ export class Chief {
       d.origin === 'worker' && d.action.type === 'delegate' && !d.rejected && d.target.projectId === project && d.issue === issue)
     return last && !this.hidden(last.target) ? last.target.id : undefined
   }
-  /** Why a page redirect can no longer reach the worker it was chosen for. Only a new choice changes that. */
-  private unreachable(deliveries: Delivery[], { about, halted }: Delivery) {
+  /** Whether a page redirect can no longer reach the worker it was chosen for, or may not be spoken of. */
+  private unreachable(deliveries: Delivery[], { target, about }: Delivery) {
+    if (this.hidden({ ...target, projectId: about!.project, id: about!.thread! })) return 'excluded'
     const now = this.assigned(deliveries, about!.project, about!.issue)
-    if (now !== about!.thread) return now ? 'replaced' : 'excluded'
-    const row = this.fleet.threads.find((t) => t.id === now)
-    // A worker stopped before the choice may be started by it. One stopped since may not.
-    return row?.status === 'stopped' && row.runId !== halted ? 'stopped' : undefined
+    return now === about!.thread ? undefined : now ? 'replaced' : 'excluded'
   }
-  /** Page redirects that no reply to the chosen worker has carried out. Other messages, a restart or a new worker leave them open. */
+  /**
+   * Ends page redirects once T3 or the tracker confirms the cause: a newer choice on the objective reached Astra, the
+   * chosen worker stopped, or the objective closed. It is stored, so nothing later, such as a restart of that worker,
+   * brings one back. An unconfirmed cause ends nothing.
+   */
+  private endRedirects(closed: { project: string; issue: string }[] = []) {
+    const deliveries = this.deliveries
+    const chosen = deliveries.filter((d) => d.about)
+    const ended = new Set(chosen.flatMap((d) => (d.ended ? [d.id] : [])))
+    for (const [i, d] of chosen.entries()) {
+      if (d.ended) continue
+      const { project, issue, thread } = d.about!
+      const same = (x: { project: string; issue: string }) => x.project === project && x.issue === issue
+      const row = this.fleet.threads.find((t) => t.id === thread)
+      d.ended = closed.some(same) ? 'closed'
+        : chosen.slice(i + 1).some((x) => x.sent && same(x.about!)) ? 'superseded'
+        // A worker stopped before the choice may be started by it. One stopped since may not.
+        : row?.status === 'stopped' && row.runId !== d.halted ? 'stopped' : undefined
+      if (!d.ended) continue
+      ended.add(d.id)
+      const why = { closed: 'the objective was closed', superseded: 'the owner chose Redirect again', stopped: 'the worker was stopped' }[d.ended]
+      this.transaction(() => {
+        this.save(d)
+        // An unconfirmed reply must not start the worker again. T3 may still show that it had arrived.
+        this.supersede('Its page redirect ended: ' + why, (x) => !!x.carries?.length && x.carries.every((c) => ended.has(c)))
+        if (!d.rejected && !deliveries.some((x) => x.sent && x.carries?.includes(d.id)))
+          this.memory.record({
+            project, issue, thread, ref: d.id, kind: 'redirect ended', key: 'redirect-ended/' + d.id,
+            text: `Page redirect ${d.id} ended because ${why}. T3 had confirmed no reply that carried it to this worker.`,
+          })
+      })
+    }
+  }
+  /** Page redirects that no confirmed reply to the chosen worker has carried out and that have not ended. */
   private openRedirects(deliveries: Delivery[]) {
-    const chosen = deliveries.filter((d) => d.about && !d.rejected)
-    return chosen.filter((d, i) =>
-      !deliveries.some((x) => x.sent && x.carries?.includes(d.id)) &&
-      !(this.unreachable(deliveries, d) && chosen.slice(i + 1).some((x) => x.about!.project === d.about!.project && x.about!.issue === d.about!.issue)))
+    return deliveries.filter((d) => d.about && !d.rejected && !d.ended && !deliveries.some((x) => x.sent && x.carries?.includes(d.id)))
   }
   /**
    * The page redirects that a reply to this worker carries out. While any is open, a reply that is not plainly the only
@@ -659,7 +690,7 @@ export class Chief {
     const deliveries = this.deliveries
     const open = this.openRedirects(deliveries)
     const fits = (d: Delivery) =>
-      d.about!.project === project && d.about!.issue === issue && d.about!.thread === thread && !this.unreachable(deliveries, d)
+      d.about!.project === project && d.about!.issue === issue && d.about!.thread === thread && !d.ended && !this.unreachable(deliveries, d)
     if (r.owner === undefined) {
       if (!open.length) return []
       if (open.length === 1 && fits(open[0])) return [open[0].id]
@@ -683,9 +714,10 @@ export class Chief {
       if (!d.about || this.store.prefs().excludedProjects.includes(d.about.project)) return []
       const replies = deliveries.filter((x) => x.carries?.includes(d.id) && !this.hidden(x.target))
       const given = replies.findLast((x) => !x.rejected) ?? replies.at(-1)
-      const lost = replies.some((x) => x.sent) ? undefined : this.unreachable(deliveries, d)
+      const gone = this.unreachable(deliveries, d)
+      const lost = gone !== 'excluded' && !replies.some((x) => x.sent) && (d.ended ?? gone)
       return [[objectiveKey(d.about.project, d.about.issue), {
-        at: this.memory.instruction(d.id)?.at, state: state(d), ...(lost && lost !== 'excluded' && { lost }),
+        at: this.memory.instruction(d.id)?.at, state: state(d), ...(lost && { lost }),
         ...(given && { given: { state: state(given), text: redact('text' in given.action ? given.action.text : '') } }),
       }]]
     }))
@@ -872,6 +904,7 @@ export class Chief {
             !this.links.some((l) => l.project === about.project && l.issue === about.issue))
           throw new Rejected('This objective can no longer be redirected from here. Get a fresh briefing.')
         const i = await this.tracker(about.project).show(about.issue).catch((e) => { throw Error(shown(e)) })
+        if (i.status === 'closed') this.endRedirects([about])
         const now = this.assigned(this.deliveries, about.project, about.issue)
         if (!now || i.status === 'closed')
           throw new Rejected(`${about.issue} has no worker to redirect. Nothing was sent.`)
@@ -1310,8 +1343,8 @@ export class Chief {
         this.uncancelled(project, issue, this.authority.cite(r.owner))
         const owner = this.authorize(project, r.owner, i, review ? '' : required(r.text), criteria(subject))
         const reason = required(r.reason)
-        if (this.deliveries.some((d) => d.about && owner.includes(d.id) && (d.about.project !== project || d.about.issue !== subject.id)))
-          throw Error('A page redirect covers only the objective the owner chose. Cite the message that asks for ' + issue + '.')
+        if (this.deliveries.some((d) => d.about && owner.includes(d.id) && (d.ended || d.about.project !== project || d.about.issue !== subject.id)))
+          throw Error('A page redirect covers only the objective the owner chose, until it ends. Cite the message that asks for ' + issue + '.')
         if (!r.readOnly) this.unheld(project, issue)
         if (latest && (!latest.sent || !replaceable))
           throw Error('Already assigned. Use follow or redirect on ' + latest.target.id)
@@ -1441,6 +1474,7 @@ export class Chief {
           receipt.id +
           (round ? '\n' + stamp({ ...round, disposed: true }) : '')
         await bd.close(issue, link.actor, evidence)
+        this.endRedirects([{ project, issue }])
         this.transaction(() => {
           this.verification.recordClosure(receipt.id, row.id, redact(evidence), {
             explanation: redact(explanation),
@@ -2099,6 +2133,7 @@ export class Chief {
               const ready = new Set((await bd.ready()).map((i) => i.id))
               const links = this.links.filter((l) => l.project === project)
               const snapshot = await bd.snapshot(links.map((l) => l.issue))
+              this.endRedirects(links.filter((l) => snapshot.get(l.issue)?.status === 'closed'))
               // Dispatch is serialized. Reuse its history for the full tracker snapshot.
               const deliveries = this.deliveries
               for (const l of links) {

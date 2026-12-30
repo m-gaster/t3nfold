@@ -1034,7 +1034,7 @@ type Chief = Supervising & {
   feedback?: string
   routine?: RoutineTurn[]
   /** By objective: the owner's latest message about it, and what its worker was then told. */
-  directions?: Record<string, { at?: string; state: Sent; lost?: 'stopped' | 'replaced'; given?: { state: Sent; text: string } }>
+  directions?: Record<string, { at?: string; state: Sent; lost?: 'stopped' | 'closed' | 'replaced'; given?: { state: Sent; text: string } }>
   /** By objective: the thread of its present worker. */
   assigned?: Record<string, string>
   information?: ChiefAsk[]
@@ -1841,7 +1841,10 @@ function Direction({ told }: { told?: NonNullable<Chief['directions']>[string] }
       <p>{state === 'refused' ? 'Your message' + when + ' did not reach Astra.'
         : state === 'waiting' ? 'Your message' + when + ' is waiting for T3 to confirm it.'
         : 'Sent to Astra' + when + '.' + (given ? '' : ' No new direction to the worker is recorded yet.')}</p>
-      {lost && <p><strong>The worker was {lost} before your message reached it.</strong> Choose Redirect again if it still applies.</p>}
+      {lost && <p><strong>
+        {lost === 'closed' ? 'The objective was closed' : 'The worker was ' + lost}
+        {given?.state === 'waiting' ? '. T3 has not confirmed whether your message reached the worker first.' : ` before your message reached ${lost === 'closed' ? 'its worker' : 'it'}.`}
+      </strong>{lost !== 'closed' && ' Choose Redirect again if it still applies.'}</p>}
       {given && <p><strong>{{ sent: 'Astra’s direction was sent to the worker:', waiting: 'Astra’s direction is waiting for T3 to confirm it:', refused: 'Astra’s direction was refused and did not reach the worker:' }[given.state]}</strong> <span>{given.text}</span></p>}
       {state !== 'refused' && <small>{recheck}</small>}
     </div>

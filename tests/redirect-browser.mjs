@@ -3,7 +3,7 @@
 import { chromium } from 'playwright'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -182,19 +182,52 @@ try {
   await assert.rejects(steer({ text: 'Stop at March.' }), /current assignment thread/)
   assert.equal(t3.calls.length, count + 1)
 
-  // Replaced again after the message was sent. The new worker does not inherit the words, and the page says so.
+  // The reviewer's third probe: stopped, chosen again, and started by the new reply. The first choice does not come back.
+  const gone = row(target).getByText('The worker was stopped before your message reached it.')
+  const choose = async (text) => {
+    await row(target).getByRole('button', { name: 'Redirect' }).click()
+    await composer.fill(text)
+    await press('Send')
+    await page.locator('.about').waitFor({ state: 'detached' })
+    return (await astra({ op: 'status' })).ownerMessages.find((m) => m.text.startsWith(text)).owner
+  }
+  const ended = (await astra({ op: 'status' })).openRedirects[0].owner
   await astra({ op: 'stop', thread: replacement })
-  const { thread: third } = await astra({ op: 'assign', issue: target.id, model: 'opus', readOnly: true, text: 'Start over', ...(await cited()), owner: [ownerMessages.at(-1).owner] })
-  await row(target).getByText('The worker was replaced before your message reached it.').waitFor()
-  assert.deepEqual(await open(), [[target.id, 'replaced']])
+  await gone.waitFor()
+  assert.deepEqual(await open(), [])
+  await steer({ issue: other.id, thread: other.thread, op: 'follow', text: 'Carry on.' }) // other work needs no citation
+  await shot('redirect-stopped')
+  const again = await choose('Stop at April.')
+  await gone.waitFor({ state: 'detached' })
+  await steer({ thread: replacement, text: 'Stop at April.' })
+  await row(target).getByText('Astra’s direction was sent to the worker:').waitFor()
+  assert.deepEqual(await open(), [])
+  await page.waitForTimeout(2500) // one more poll, with the worker running again
+  assert.deepEqual(await open(), [])
+  assert.equal(await gone.count(), 0)
+  const quiet = t3.calls.length
+  await assert.rejects(steer({ thread: replacement, owner: [ended], reason: 'The owner chose it' }), /Nothing was sent/)
+  assert.equal(t3.calls.length, quiet)
+  await steer({ thread: replacement, op: 'follow', text: 'Report when done.' })
+  await row(target).getByText('Stop at April.').waitFor() // the next reply is not credited to a choice
+  await shot('redirect-chosen-again')
+
+  // Stopped and replaced after the message was sent. The new worker does not inherit the words, and the page says so.
+  const unread = await choose('Stop at March.')
+  await astra({ op: 'stop', thread: replacement })
+  const typed = (await astra({ op: 'status' })).ownerMessages.find((m) => m.text.startsWith('What time')).owner
+  const assign = async (owner) => astra({ op: 'assign', issue: target.id, model: 'opus', readOnly: true, text: 'Start over', ...(await cited()), owner: [owner] })
+  for (const owner of [unread, again, ended]) await assert.rejects(assign(owner), /until it ends/)
+  const { thread: third } = await assign(typed)
+  await gone.waitFor()
+  assert.deepEqual(await open(), [])
   const waiting = t3.calls.length
-  for (const thread of [replacement, third]) await assert.rejects(steer({ thread, text: 'Stop at March.' }))
+  for (const thread of [replacement, third])
+    await assert.rejects(steer({ thread, text: 'Stop at March.', owner: [unread], reason: 'The owner chose it' }))
   assert.equal(t3.calls.length, waiting)
   await shot('redirect-lost')
-  await row(target).getByRole('button', { name: 'Redirect' }).click()
-  await composer.fill('Stop at March.')
-  await press('Send')
-  await row(target).getByText('The worker was replaced').waitFor({ state: 'detached' })
+  await choose('Stop at March.')
+  await gone.waitFor({ state: 'detached' })
   await steer({ thread: third, text: 'Stop at March.' })
   assert.ok(third.endsWith(t3.calls.at(-1).threadId))
 
@@ -206,8 +239,19 @@ try {
   await shot('stale-supervision')
   rmSync(hang)
   await age.waitFor({ state: 'detached', timeout: 40000 })
+
+  // The owner closes the objective in the isolated tracker, over Astra's claim, while a choice is open. Other steering was held back until then.
+  await choose('Stop at May.')
+  await assert.rejects(steer({ issue: other.id, thread: other.thread, op: 'follow', text: 'Carry on.' }), /Nothing was sent/)
+  const tracker = join(home, 'beads', readdirSync(join(home, 'beads')).find((x) => x.startsWith('project-')), '.beads')
+  await promisify(execFile)(bd, ['close', target.id, '--force', '--reason', 'Not needed'], { cwd: home, env: { ...process.env, HOME: home, BEADS_DIR: tracker } })
+  await row(target).getByText('The objective was closed before your message reached its worker.').waitFor({ timeout: 20000 })
+  assert.deepEqual(await open(), [])
+  await steer({ issue: other.id, thread: other.thread, op: 'follow', text: 'Carry on.' })
+  assert.ok(other.thread.endsWith(t3.calls.at(-1).threadId))
+  await shot('redirect-closed')
   assert.deepEqual(errors, [])
-  console.log('Redirect passed: equal titles, own draft, one message to Astra, wrong pair refused before and after a question, two open choices kept apart, old generation and replaced worker refused, one direction to the intended worker, a stale check and stale supervision.')
+  console.log('Redirect passed: equal titles, own draft, one message to Astra, wrong pair refused before and after a question, two open choices kept apart, old generation and replaced worker refused, ended choices kept ended through a stop, a restart of the worker, a new worker and closure, one direction to the intended worker, a stale check and stale supervision.')
 } finally {
   await browser?.close()
   server.kill()

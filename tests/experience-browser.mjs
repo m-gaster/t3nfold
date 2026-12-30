@@ -525,6 +525,10 @@ try {
   await say({ state: 'refused' }, 'did not reach Astra.')
   await say({ state: 'sent' }, 'No new direction to the worker is recorded yet.')
   for (const lost of ['stopped', 'replaced']) await say({ state: 'sent', lost }, `The worker was ${lost} before your message reached it.`)
+  await say({ state: 'sent', lost: 'closed' }, 'The objective was closed before your message reached its worker.')
+  assert.doesNotMatch(await told.innerText(), /Choose Redirect again/)
+  await say({ state: 'sent', lost: 'stopped', given: { state: 'waiting', text: 'Use the old order.' } }, 'T3 has not confirmed whether your message reached the worker first.')
+  assert.doesNotMatch(await told.innerText(), /before your message reached it/)
   await say({ state: 'sent', given: { state: 'refused', text: 'Use the old order.' } }, 'did not reach the worker')
   await say({ state: 'sent', given: { state: 'sent', text: 'Use the old order.' } }, 'was sent to the worker')
 

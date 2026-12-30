@@ -2987,26 +2987,25 @@ test('a page redirect reaches only the worker it was chosen for, and other steer
   await f.call('resume', { owner: [await f.say('Resume the export.')] })
   assert.deepEqual(await listed(), [[last, 'current']])
 
-  // A worker stopped since the choice is not started by it. Stopping is never held back.
+  // A worker stopped since the choice is not started by it. The choice is over, so other steering needs nothing more.
   await f.chief.tool({ op: 'stop', thread: target, generation: await generation(f.chief) })
   await f.fleet.refresh()
   await refused(carry(), /does not cover/)
-  await refused(steer(f.issue, target), needs)
-  assert.deepEqual(await listed(), [[last, 'stopped']])
-  assert.equal(f.chief.view().directions[JSON.stringify([project, ['issue', f.issue.id]])].lost, 'stopped')
-  await elsewhere()
+  assert.deepEqual(await listed(), [])
+  const told = () => f.chief.view().directions[JSON.stringify([project, ['issue', f.issue.id]])]
+  assert.equal(told().lost, 'stopped')
+  await steer(other, wrong)
 
   // A replaced worker takes neither the old choice nor a draft that still names it.
-  const replaced = (await f.edit({ owner: [last] })).thread
-  assert.deepEqual(await listed(), [[last, 'replaced']], 'a new assignment carries nothing out')
-  assert.equal(f.chief.view().directions[JSON.stringify([project, ['issue', f.issue.id]])].lost, 'replaced')
-  await refused(steer(other, wrong), needs)
+  await refused(f.edit({ owner: [last] }), /until it ends/)
+  const replaced = (await f.edit({ owner: first })).thread
+  assert.equal(told().lost, 'stopped')
   assert.notEqual(replaced, target)
   await refused(steer(f.issue, target), /current assignment thread/)
   await refused(steer(f.issue, replaced, { owner: [last], reason: 'The owner asked' }), /does not cover/)
   await refused(choose(), /worker on .* changed/)
   await choose({ thread: replaced })
-  await steer(f.issue, replaced) // the new choice takes the place of the one that was lost
+  await steer(f.issue, replaced)
   assert.deepEqual(await listed(), [])
   assert.equal(f.fleet.calls.at(-1)!.target.id, replaced)
 
@@ -3035,12 +3034,140 @@ test('a page redirect reaches only the worker it was chosen for, and other steer
   f.tracker.issues.set(f.issue.id, { ...f.tracker.issues.get(f.issue.id)!, status: 'closed' })
   await refused(choose({ thread: replaced }), /has no worker to redirect/)
   await refused(steer(f.issue, replaced), /No current assignment/)
-  await refused(steer(other, wrong), needs)
-  await steer(other, wrong, { owner: first, reason: 'The owner asked for both exports' })
+  await steer(other, wrong) // the tracker said it is closed, so its choice is over
   // A redirect does not authorize a new assignment on another objective.
   const third = await create(f.chief, 'Third export')
   await refused(f.chief.tool({ op: 'assign', issue: third.id, model: 'opus', readOnly: true, text: 'Go', owner: [closing.id],
     reason: 'The owner asked', generation: await generation(f.chief) }), /covers only the objective/)
+})
+
+test('a page redirect that has ended stays ended, and only a confirmed cause ends one', async (t) => {
+  const f = await governed(t)
+  const first = (await authority(f.chief)).owner
+  const other = await create(f.chief, 'Change the export')
+  const wrong = (await assign(f.chief, other, await generation(f.chief))).thread
+  let target = (await f.edit()).thread
+  const briefing = (await f.chief.requestBriefing(randomUUID())).briefing!.id
+  const choose = async (thread = target, id: string = randomUUID()) => {
+    await f.chief.owner('Compare the monthly range first.', id, undefined, undefined, { project, issue: f.issue.id, briefing, thread })
+    return id
+  }
+  const steer = async (issue: Issue, thread: string, extra: object = {}) =>
+    f.chief.tool({ op: 'redirect', issue: issue.id, thread, text: 'Go on.', generation: await generation(f.chief), ...extra })
+  const cite = (...owner: string[]) => ({ owner, reason: 'The owner chose it' })
+  const stop = async () => f.chief.tool({ op: 'stop', thread: target, generation: await generation(f.chief) })
+  const open = async () => ((await f.chief.tool({ op: 'status' })) as { openRedirects: { owner: string }[] }).openRedirects.map((x) => x.owner)
+  const at = (id: string) => f.chief.deliveries.find((d) => d.id === id)!
+  const told = () => f.chief.view().directions[JSON.stringify([project, ['issue', f.issue.id]])]
+  const audit = (id: string) => f.chief.memory.recent([project], 200, 'redirect ended').filter((e) => e.ref === id)
+  const needs = /Cite in owner/
+
+  // Stopped, chosen again, and started by the new reply: the first choice does not come back.
+  const a = await choose()
+  await stop()
+  const b = await choose()
+  assert.deepEqual([at(a).ended, await open()], ['stopped', [b]])
+  await steer(f.issue, target) // carries out the only open one, and starts the worker
+  assert.deepEqual([f.chief.deliveries.at(-1)!.carries, f.fleet.thread(target).status], [[b], 'running'])
+  await f.chief.tick()
+  assert.deepEqual(await open(), [])
+  await steer(f.issue, target)
+  assert.deepEqual(f.chief.deliveries.at(-1)!.carries, [], 'the next reply is credited to nobody')
+  await assert.rejects(steer(f.issue, target, cite(a)), /does not cover/)
+  await assert.rejects(steer(f.issue, target, cite(a, ...first)), /does not cover/)
+  assert.deepEqual(audit(a).map((e) => [e.issue, e.thread, e.text]), [[f.issue.id, target,
+    `Page redirect ${a} ended because the worker was stopped. T3 had confirmed no reply that carried it to this worker.`]])
+  assert.deepEqual(audit(b), [])
+
+  // A choice that was carried out cannot be cited again after a later choice, and leaves no record of a loss.
+  // A later choice that T3 has not confirmed ends nothing.
+  const c = await choose()
+  assert.equal(at(b).ended, 'superseded')
+  assert.deepEqual(audit(b), [])
+  await assert.rejects(steer(f.issue, target, cite(b)), /does not cover/)
+  const d = randomUUID()
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(choose(target, d), /before dispatch/)
+  assert.deepEqual([at(c).ended, await open()], [undefined, [c, d]])
+  await assert.rejects(steer(f.issue, target), needs)
+  await f.chief.tick()
+  assert.deepEqual([at(c).ended, await open()], ['superseded', [d]])
+  assert.equal(audit(c).length, 1)
+
+  // A stop that never reached T3 ends nothing. Neither does a worker that finished.
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(stop(), /before dispatch/)
+  assert.deepEqual([at(d).ended, await open()], [undefined, [d]])
+  await f.chief.tick()
+  assert.equal(at(d).ended, 'stopped', 'the retried stop is confirmed')
+  const e = await choose()
+  await steer(f.issue, target, cite(e))
+  f.fleet.finish(target)
+  const g = await choose()
+  await f.chief.tick()
+  assert.deepEqual(await open(), [g])
+
+  // The reply may have arrived when the worker stops. It is unconfirmed until T3 shows it, and is not sent again.
+  for (const loss of ['after dispatch', 'before dispatch'] as const) {
+    const id = await choose()
+    f.fleet.loseNext = loss
+    await assert.rejects(steer(f.issue, target, cite(id)), new RegExp(loss))
+    const reply = f.chief.deliveries.at(-1)!.id
+    f.fleet.finish(target, 'stopped')
+    f.fleet.thread(target).runId = randomUUID()
+    await f.chief.tool({ op: 'status' })
+    assert.deepEqual([at(id).ended, told().given!.state, told().lost], ['stopped', 'waiting', 'stopped'])
+    await f.chief.tick()
+    assert.deepEqual([told().given!.state, told().lost], loss === 'after dispatch' ? ['sent', undefined] : ['refused', 'stopped'])
+    assert.equal(f.fleet.thread(target).messages.filter((m) => m.id === reply).length, loss === 'after dispatch' ? 1 : 0)
+    assert.equal(f.fleet.thread(target).status, 'stopped')
+    assert.match(audit(id)[0].text, /T3 had confirmed no reply/)
+  }
+
+  // The record belongs to its worker, and is hidden with it. So is what the page says.
+  const prefs = f.chief.store.prefs()
+  f.chief.store.set('prefs', { ...prefs, excludedThreads: [target] })
+  assert.deepEqual([audit(a), told()?.lost], [[], undefined])
+  f.chief.store.set('prefs', prefs)
+
+  // A tracker that cannot be read ends nothing. A confirmed closure does, and frees all other steering.
+  await steer(f.issue, target, { owner: first, reason: 'The owner asked for it' }) // starts it again
+  const h = await choose()
+  await assert.rejects(steer(other, wrong), needs)
+  const broken = t.mock.method(Beads.prototype, 'snapshot', async () => { throw Error('Tracker down') })
+  f.tracker.issues.set(f.issue.id, { ...f.tracker.issues.get(f.issue.id)!, status: 'closed' })
+  await f.chief.tick()
+  assert.equal(at(h).ended, undefined)
+  await assert.rejects(steer(other, wrong), needs)
+  broken.mock.restore()
+  await f.chief.tick()
+  assert.deepEqual([at(h).ended, told().lost, await open()], ['closed', 'closed', []])
+  await steer(other, wrong)
+
+  // Astra's own closure ends one at once.
+  await f.chief.owner('Compare the monthly range first.', randomUUID(), undefined, undefined, { project, issue: other.id, briefing, thread: wrong })
+  const own = f.chief.deliveries.at(-1)!.id
+  f.fleet.finish(wrong)
+  await f.chief.tick()
+  const receipt = (await f.chief.tool({ op: 'verify', issue: other.id, generation: await generation(f.chief), argv: [process.execPath, '-e', ''] })) as { id: string }
+  await f.chief.tool({ op: 'close', issue: other.id, receipt: receipt.id, text: 'Checked', generation: await generation(f.chief) })
+  assert.equal(at(own).ended, 'closed')
+
+  // Reopened, on a new worker and after a restart, every ended choice stays ended.
+  f.tracker.issues.set(f.issue.id, { ...f.tracker.issues.get(f.issue.id)!, status: 'in_progress' })
+  await f.chief.tick()
+  await assert.rejects(steer(f.issue, target, cite(h)), /does not cover/)
+  await stop()
+  await assert.rejects(f.edit({ owner: [h] }), /until it ends/)
+  target = (await f.edit({ owner: first })).thread
+  f.chief = f.restart()
+  await f.chief.tick()
+  assert.deepEqual(await open(), [])
+  for (const id of [a, b, c, d, e, g, h]) await assert.rejects(steer(f.issue, target, cite(id)), /does not cover/)
+  await steer(f.issue, target)
+  assert.deepEqual(f.chief.deliveries.at(-1)!.carries, [])
+  assert.equal(told().lost, 'closed')
+  assert.equal(audit(h).length, 1)
 })
 
 test('only turns that recorded nothing but routine work are grouped, with their records and threads', async (t) => {
