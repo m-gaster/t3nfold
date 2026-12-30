@@ -153,6 +153,13 @@ test('actions bind to the visible request and become the matching T3 command', (
   assert.equal(sent({ type: 'reply', text: 'Go', when: 'now' }).deliveryIntent, 'steer')
   assert.equal(sent({ type: 'reply', text: 'Go', when: 'next' }).dispatchMode.type, 'queue_after_active')
   assert.deepEqual(sent({ type: 'stop' }), { commandId: 'id', threadId: 'a', type: 'thread.stop' })
+  assert.deepEqual(sent({ type: 'settle' }), {
+    commandId: 'id',
+    threadId: 'a',
+    type: 'thread.settle',
+    expectedLatestRunId: 'run',
+  })
+  assert.equal('expectedLatestRunId' in command({ ...a, runId: undefined }, { type: 'settle' }, 'id').payload, false)
 })
 test('a read-only connection never reaches T3', async () => {
   let sent = 0

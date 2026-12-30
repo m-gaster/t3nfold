@@ -23,6 +23,7 @@ export type Action =
   | { type: 'decide'; request: string; approve: boolean }
   | { type: 'delegate'; text: string; proposal?: string }
   | { type: 'stop' }
+  | { type: 'settle' }
 export type Thread = {
   id: string
   environmentId: string
@@ -48,7 +49,7 @@ export type Thread = {
 /** What an action needs to know about the thread it is sent to. */
 export type Target = Pick<
   Thread,
-  'id' | 'environmentId' | 'projectId' | 'cwd' | 'repo' | 'branch' | 'launch'
+  'id' | 'environmentId' | 'projectId' | 'cwd' | 'repo' | 'branch' | 'launch' | 'runId'
 >
 // `start` is where a new chat goes. It is absent until T3 has a model to start it with.
 export type Project = { id: string; name: string; start?: Target }

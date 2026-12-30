@@ -218,6 +218,9 @@ export function command(t: Target, a: Action, id: string) {
       })
     case 'stop':
       return dispatch({ type: 'thread.stop' })
+    case 'settle':
+      // T3 refuses if the thread is busy, or has a newer run than the one Relay last read.
+      return dispatch({ type: 'thread.settle', ...(t.runId && { expectedLatestRunId: t.runId }) })
     case 'delegate':
       return {
         tag: 'orchestration.launchThread',

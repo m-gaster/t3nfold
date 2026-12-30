@@ -26,6 +26,7 @@ export function check(task: Task, a: any): Action {
     return { type: 'delegate', text }
   }
   if (a?.type === 'stop') return { type: 'stop' }
+  if (a?.type === 'settle') return { type: 'settle' }
   const asked = task.pending.filter((p) => p.request && p.request === a?.request)
   if ((a?.type === 'decide' || a?.type === 'answer') && !asked.length)
     throw Error('This request was already answered or has changed.')

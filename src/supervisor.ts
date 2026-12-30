@@ -18,7 +18,8 @@ export function requestKey(t: Task) {
 const restricted =
   /\b(prod(uction)?|deploy\w*|push\w*|merg(e|ing)|publish\w*|release\w*|destroy\w*|delet\w*|erase\w*|wipe\w*|discard\w*|irreversible|overwrite|truncate|drop|rm|reset|purge|credentials?|secrets?|passwords?|hidden)\b/i
 /** `suggestion` is a prompt for a new thread that a person must approve first. It never comes with an action. */
-export type Outcome = { reason: string; action?: Action; complete?: boolean; suggestion?: string }
+// Only a person may settle a chat.
+export type Outcome = { reason: string; action?: Exclude<Action, { type: 'settle' }>; complete?: boolean; suggestion?: string }
 const ask = (reason: string): Outcome => ({ reason })
 
 /** `automated` holds ids of messages the supervisor sent. T3 stores them as user messages, but they authorize nothing. */

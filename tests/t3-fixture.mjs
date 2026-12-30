@@ -72,7 +72,19 @@ export async function startT3(home) {
       return void threads.push(thread(c.threadId, c.title, 'running', 'Starting.', { projectId: c.projectId }))
     const t = threads.find((t) => t.row.id === c.threadId)
     if (!t) return { message: 'Unknown thread' }
-    if (c.type === 'message.dispatch')
+    if (c.type === 'thread.settle') {
+      if (c.expectedLatestRunId && c.expectedLatestRunId !== t.row.latestRunId)
+        return { message: 'The thread received another run before settlement.' }
+      if (t.row.pendingRuntimeRequest)
+        return { message: 'Thread ' + c.threadId + ' is waiting on an approval or question. Answer it before settling.' }
+      if (t.row.status === 'running')
+        return { message: 'Thread ' + c.threadId + ' is still running. Stop it before settling.' }
+      t.row.settledOverride = 'settled'
+      t.row.updatedAt = at(0)
+      return
+    }
+    if (c.type === 'message.dispatch') {
+      t.row.settledOverride = undefined
       t.projection.messages.push({
         id: c.messageId,
         role: 'user',
@@ -80,6 +92,7 @@ export async function startT3(home) {
         text: c.text,
         createdAt: at(0),
       })
+    }
     if (c.type === 'runtime-request.respond') {
       if (t.row.pendingRuntimeRequest?.id !== c.requestId) return { message: 'Not pending' }
       t.row.pendingRuntimeRequest = undefined
