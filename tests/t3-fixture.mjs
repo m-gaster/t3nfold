@@ -4,6 +4,29 @@ import { createServer } from 'node:http'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+// Node's client sends one masked text frame per command. A TCP read can contain part of it, or several.
+export function receiveCommands(socket, handle, head = Buffer.alloc(0)) {
+  let pending = Buffer.alloc(0)
+  const receive = (chunk) => {
+    pending = pending.length ? Buffer.concat([pending, chunk]) : chunk
+    while (pending.length >= 2) {
+      if ((pending[0] & 15) !== 1) return socket.end()
+      const short = pending[1] & 127
+      const start = short === 127 ? 10 : short === 126 ? 4 : 2
+      if (pending.length < start + 4) return
+      const size = short === 127 ? Number(pending.readBigUInt64BE(2)) : short === 126 ? pending.readUInt16BE(2) : short
+      const end = start + 4 + size
+      if (pending.length < end) return
+      const mask = pending.subarray(start, start + 4)
+      const data = pending.subarray(start + 4, end).map((b, i) => b ^ mask[i % 4])
+      pending = pending.subarray(end)
+      handle(JSON.parse(data.toString()))
+    }
+  }
+  socket.on('data', receive)
+  if (head.length) receive(head)
+}
+
 const at = (n) => new Date(Date.now() - n * 60000).toISOString()
 const live = { status: 'pending', responseCapability: { type: 'live' } }
 const thread = (id, title, status, text, extra = {}) => ({
@@ -188,7 +211,7 @@ export async function startT3(home, projects = [
     res.end(JSON.stringify(body ?? null))
   })
   const sockets = new Set()
-  server.on('upgrade', (req, socket) => {
+  server.on('upgrade', (req, socket, head) => {
     sockets.add(socket)
     socket.on('error', () => {}).on('close', () => sockets.delete(socket))
     const accept = createHash('sha1')
@@ -202,14 +225,7 @@ export async function startT3(home, projects = [
       const head = data.length < 126 ? [0x81, data.length] : [0x81, 126, data.length >> 8, data.length & 255]
       socket.write(Buffer.concat([Buffer.from(head), data]))
     }
-    socket.on('data', (frame) => {
-      if ((frame[0] & 15) !== 1) return socket.end()
-      const short = frame[1] & 127
-      const start = short === 126 ? 4 : 2
-      const size = short === 126 ? frame.readUInt16BE(2) : short
-      const mask = frame.subarray(start, start + 4)
-      const data = frame.subarray(start + 4, start + 4 + size).map((b, i) => b ^ mask[i % 4])
-      const request = JSON.parse(Buffer.from(data).toString())
+    receiveCommands(socket, (request) => {
       if (request._tag !== 'Request' || request.tag === 'orchestration.subscribeShell') return
       if (request.tag === 'orchestration.searchThreads') {
         const matches = history.messages.filter((m) => m.text.toLowerCase().includes(request.payload.query.toLowerCase()))
@@ -226,7 +242,7 @@ export async function startT3(home, projects = [
           ? { _tag: 'Failure', cause: [{ _tag: 'Fail', error }] }
           : { _tag: 'Success', value: { sequence: 2 } },
       })
-    })
+    }, head)
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   mkdirSync(join(home, '.t3/userdata'), { recursive: true })
