@@ -2545,6 +2545,7 @@ test('a page redirect reaches only the worker it was chosen for, and other steer
   const steer = async (issue: Issue, thread: string, extra: object = {}, op = 'redirect') =>
     f.chief.tool({ op, issue: issue.id, thread, text: 'Compare the monthly range first.', generation: await generation(f.chief), ...extra })
   /** Refused, and neither sent nor stored for a later retry. */
+  const needs = /^Error: Cite in owner, with reason, the message the owner typed that covers \S+ on \S+\. Nothing was sent\.$/
   const refused = async (act: Promise<unknown>, why: RegExp) => {
     const before = [f.fleet.calls.length, f.chief.deliveries.length]
     await assert.rejects(act, why)
@@ -2562,7 +2563,7 @@ test('a page redirect reaches only the worker it was chosen for, and other steer
   const id = await choose()
   await assert.rejects(choose({ issue: other.id, thread: wrong }, id), /already used/)
   for (const op of ['redirect', 'follow']) {
-    await refused(steer(other, wrong, {}, op), /is a redirect of .*Nothing was sent/)
+    await refused(steer(other, wrong, {}, op), needs)
     await refused(steer(other, wrong, { owner: [id], reason: 'The owner asked' }, op), /does not cover/)
     await refused(steer(other, wrong, { owner: [...first, id], reason: 'The owner asked' }, op), /does not cover/)
     await refused(steer(other, wrong, { owner: ['made up'], reason: 'The owner asked' }, op), /Not an owner instruction/)
@@ -2572,33 +2573,91 @@ test('a page redirect reaches only the worker it was chosen for, and other steer
   // Work the owner asked for earlier goes on when it says so.
   await steer(other, wrong, { owner: first, reason: 'The owner asked for a verified export' }, 'follow')
   assert.equal(f.fleet.calls.at(-1)!.target.id, wrong)
-  await refused(steer(other, wrong), /is a redirect of/)
+  await refused(steer(other, wrong), needs)
+  // The basis is kept with the reply and in the record, by ID, without the words of the other message.
+  const audited = f.chief.deliveries.at(-1)!
+  assert.deepEqual([audited.owner, audited.reason, audited.carries], [first, 'The owner asked for a verified export', []])
+  const entry = f.chief.memory.recent([project], 50, 'follow').find((e) => e.ref === audited.id)!
+  assert.deepEqual([entry.issue, entry.thread], [other.id, wrong])
+  assert.ok(entry.text.endsWith(`\nReason: The owner asked for a verified export\nOwner message: ${first[0]}`))
 
   await steer(f.issue, target, { owner: [id], reason: 'The owner chose this worker' })
   assert.equal(f.fleet.calls.at(-1)!.target.id, target)
   await steer(other, wrong) // the redirect is carried out, so routine steering needs nothing more
   assert.equal(f.fleet.calls.at(-1)!.target.id, wrong)
 
-  // Two choices in a row stay apart. A later typed message ends the wait for the ones before it.
-  await choose()
-  await choose({ issue: other.id, thread: wrong })
-  await steer(other, wrong)
-  await steer(f.issue, target)
+  // A choice stays open through a question, an approval and a restart.
   const last = await choose()
-  await f.say('Continue with everything.')
-  await steer(other, wrong)
-  await refused(steer(other, wrong, { owner: [last], reason: 'The owner asked' }), /does not cover/)
+  await f.say('What time was the last check?')
+  await refused(steer(other, wrong), needs)
+  always(f.chief, 'schema')
+  await f.chief.tool({ op: 'decide', issue: other.id, decision: 'schema', route: 'ask', rule: 'schema', text: 'Move it?', ...(await authority(f.chief)) })
+  await f.answer('Approved.', true)
+  await refused(steer(other, wrong), needs)
+  // Standing instructions alone, or a message under an exclusion, are no way around it.
+  const { supervision } = f.chief.store.prefs()
+  f.chief.store.set('prefs', { ...f.chief.store.prefs(), supervision: { ...supervision, instructions: 'Keep exports right.' } })
+  await refused(steer(other, wrong, { owner: ['global'], reason: 'Standing' }), /"global" alone/)
+  await refused(steer(other, wrong, { owner: first }), /Missing required text/)
+  const hidden = randomUUID()
+  f.chief.memory.record({ project, thread: environment + '/hidden', ref: hidden, key: hidden, kind: 'instruction', text: 'Plum.' })
+  f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedThreads: [environment + '/hidden'] })
+  await refused(steer(other, wrong, { owner: [hidden], reason: 'The owner asked' }), /Not an owner instruction/)
+  const listed = async () => ((await f.chief.tool({ op: 'status' })) as { openRedirects: { owner: string; worker: string }[] }).openRedirects
+    .map((x) => [x.owner, x.worker])
+  assert.deepEqual(await listed(), [[last, 'current']])
+
+  // With two choices open, each reply must name the one it carries out.
+  const second = await choose({ issue: other.id, thread: wrong })
+  for (const [issue, thread] of [[other, wrong], [f.issue, target]] as const) await refused(steer(issue, thread), needs)
+  await refused(steer(other, wrong, { owner: [last], reason: 'The owner chose it' }), /does not cover/)
+  await steer(other, wrong, { owner: [second], reason: 'The owner chose it' })
+  assert.deepEqual(await listed(), [[last, 'current']])
+  // Steering the chosen worker for another reason does not carry the choice out.
+  await steer(f.issue, target, { owner: first, reason: 'A routine correction' })
+  assert.deepEqual(await listed(), [[last, 'current']])
+  assert.equal(f.chief.view().directions[JSON.stringify([project, ['issue', f.issue.id]])].given, undefined)
+
+  // While the choice is hidden, the refusal says nothing about it.
+  f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedThreads: [target] })
+  assert.deepEqual(await listed(), [])
+  await assert.rejects(steer(other, wrong), (e: Error) => needs.test(String(e)) && !JSON.stringify(e.message).includes(f.issue.id) && !e.message.includes(last))
+  f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedThreads: [] })
+
+  // A paused or held target takes nothing, and separately authorized work goes on.
+  const elsewhere = () => steer(other, wrong, { owner: first, reason: 'The owner asked for both exports' })
+  const carry = () => steer(f.issue, target, { owner: [last], reason: 'The owner chose it' })
+  await f.decide('ask')
+  await refused(carry(), /Settle/)
+  await elsewhere()
+  await f.decide('withdraw', { owner: [await f.say('Drop that question.')] })
+  await f.call('pause')
+  await refused(carry(), /paused/)
+  await elsewhere()
+  await f.call('resume', { owner: [await f.say('Resume the export.')] })
+  assert.deepEqual(await listed(), [[last, 'current']])
+
+  // A worker stopped since the choice is not started by it. Stopping is never held back.
+  await f.chief.tool({ op: 'stop', thread: target, generation: await generation(f.chief) })
+  await f.fleet.refresh()
+  await refused(carry(), /does not cover/)
+  await refused(steer(f.issue, target), needs)
+  assert.deepEqual(await listed(), [[last, 'stopped']])
+  assert.equal(f.chief.view().directions[JSON.stringify([project, ['issue', f.issue.id]])].lost, 'stopped')
+  await elsewhere()
 
   // A replaced worker takes neither the old choice nor a draft that still names it.
-  f.fleet.finish(target, 'stopped')
-  await f.chief.tick()
-  const replaced = (await f.edit()).thread
+  const replaced = (await f.edit({ owner: [last] })).thread
+  assert.deepEqual(await listed(), [[last, 'replaced']], 'a new assignment carries nothing out')
+  assert.equal(f.chief.view().directions[JSON.stringify([project, ['issue', f.issue.id]])].lost, 'replaced')
+  await refused(steer(other, wrong), needs)
   assert.notEqual(replaced, target)
   await refused(steer(f.issue, target), /current assignment thread/)
   await refused(steer(f.issue, replaced, { owner: [last], reason: 'The owner asked' }), /does not cover/)
   await refused(choose(), /worker on .* changed/)
   await choose({ thread: replaced })
-  await steer(f.issue, replaced)
+  await steer(f.issue, replaced) // the new choice takes the place of the one that was lost
+  assert.deepEqual(await listed(), [])
   assert.equal(f.fleet.calls.at(-1)!.target.id, replaced)
 
   // The page gets the owner's words and a link. The record keeps the whole choice.
@@ -2613,7 +2672,25 @@ test('a page redirect reaches only the worker it was chosen for, and other steer
   await choose({ thread: replaced })
   f.chief = f.restart()
   await f.chief.tick()
-  await refused(steer(other, wrong), /is a redirect of/)
+  await refused(steer(other, wrong), needs)
+  // An unconfirmed reply does not count until T3 has it.
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(steer(f.issue, replaced))
+  await refused(steer(other, wrong), needs)
+  await f.chief.tick()
+  await steer(other, wrong)
+  // Closed work has nobody to redirect.
+  const closing = f.chief.deliveries.findLast((d) => d.about)!
+  await choose({ thread: replaced })
+  f.tracker.issues.set(f.issue.id, { ...f.tracker.issues.get(f.issue.id)!, status: 'closed' })
+  await refused(choose({ thread: replaced }), /has no worker to redirect/)
+  await refused(steer(f.issue, replaced), /No current assignment/)
+  await refused(steer(other, wrong), needs)
+  await steer(other, wrong, { owner: first, reason: 'The owner asked for both exports' })
+  // A redirect does not authorize a new assignment on another objective.
+  const third = await create(f.chief, 'Third export')
+  await refused(f.chief.tool({ op: 'assign', issue: third.id, model: 'opus', readOnly: true, text: 'Go', owner: [closing.id],
+    reason: 'The owner asked', generation: await generation(f.chief) }), /covers only the objective/)
 })
 
 test('only turns that recorded nothing but routine work are grouped, with their records and threads', async (t) => {

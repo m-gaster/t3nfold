@@ -1034,7 +1034,7 @@ type Chief = Supervising & {
   feedback?: string
   routine?: RoutineTurn[]
   /** By objective: the owner's latest message about it, and what its worker was then told. */
-  directions?: Record<string, { at?: string; state: Sent; given?: { state: Sent; text: string } }>
+  directions?: Record<string, { at?: string; state: Sent; lost?: 'stopped' | 'replaced'; given?: { state: Sent; text: string } }>
   /** By objective: the thread of its present worker. */
   assigned?: Record<string, string>
   information?: ChiefAsk[]
@@ -1834,13 +1834,14 @@ function EvidenceRecord({ record: r, current }: { record: BriefingEvidence; curr
 /** What came of the owner's message. It never says the worker was redirected before a direction is recorded and sent. */
 function Direction({ told }: { told?: NonNullable<Chief['directions']>[string] }) {
   if (!told) return null
-  const { state, given } = told
+  const { state, given, lost } = told
   const when = told.at ? ' at ' + stamp(told.at) : ''
   return (
     <div className="direction" role="status">
       <p>{state === 'refused' ? 'Your message' + when + ' did not reach Astra.'
         : state === 'waiting' ? 'Your message' + when + ' is waiting for T3 to confirm it.'
         : 'Sent to Astra' + when + '.' + (given ? '' : ' No new direction to the worker is recorded yet.')}</p>
+      {lost && <p><strong>The worker was {lost} before your message reached it.</strong> Choose Redirect again if it still applies.</p>}
       {given && <p><strong>{{ sent: 'Astra’s direction was sent to the worker:', waiting: 'Astra’s direction is waiting for T3 to confirm it:', refused: 'Astra’s direction was refused and did not reach the worker:' }[given.state]}</strong> <span>{given.text}</span></p>}
       {state !== 'refused' && <small>{recheck}</small>}
     </div>
@@ -1947,7 +1948,7 @@ function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, 
                   </a>
                 ))}
                 {setups.map((r) => <button key={r.id} className="link" onClick={() => go(r)}>Test setup{setups.length > 1 && ' ' + r.id}</button>)}
-                {group.isObjective && group.verification.state !== 'closed' && (
+                {group.isObjective && group.verification.state !== 'closed' && assigned[group.id] && (
                   <button className="link" disabled={sending} aria-label={'Redirect ' + group.objective} onClick={() => redirect({
                     briefing: briefing.id, group: group.id, issue: group.objective, thread: assigned[group.id], label: [group.title, group.project].filter(Boolean).join(' · '),
                   })}>Redirect</button>

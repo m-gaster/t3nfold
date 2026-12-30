@@ -123,18 +123,39 @@ try {
   await page.waitForTimeout(2500) // one more poll
   await row(target).getByText('No new direction to the worker is recorded yet.').waitFor()
 
-  await astra(redirect)
+  // The second probe: an unrelated question changes nothing about the open choice.
+  await composer.fill('What time was the last check?')
+  await press('Send')
+  await page.locator('.chief-user', { hasText: 'What time was the last check?' }).waitFor()
+  const open = async () => (await astra({ op: 'status' })).openRedirects.map((x) => [x.issue, x.worker])
+  const steer = async (change) => astra({ ...redirect, ...change, generation: (await astra({ op: 'status' })).generation })
+  const asked = t3.calls.length
+  await assert.rejects(steer({ issue: other.id, thread: other.thread }), /Nothing was sent/)
+  assert.deepEqual(await open(), [[target.id, 'current']])
+  // A second choice, for the other objective. Each reply must now name the choice it carries out.
+  await row(other).getByRole('button', { name: 'Redirect' }).click()
+  await composer.fill('Check the daily totals.')
+  await press('Send')
+  await row(other).getByText('No new direction to the worker is recorded yet.').waitFor()
+  const [second] = (await astra({ op: 'status' })).ownerMessages
+  await assert.rejects(steer({}), /Nothing was sent/)
+  await assert.rejects(steer({ owner: [second.owner], reason: 'The owner chose it' }), /Nothing was sent/)
+  assert.equal(t3.calls.length, asked + 1, 'only the owner\'s own message')
+  await shot('redirect-two-open')
+  await steer({ owner: [message.messageId], reason: 'The owner chose it' })
   await row(target).getByText('Astra’s direction was sent to the worker:').waitFor()
   await row(target).getByText('Stop. Compare the monthly range first.').waitFor()
   await row(target).getByText('earlier passing checks on all open work need checking again').waitFor()
-  assert.equal(await row(other).locator('.direction').count(), 0)
-  const sent = t3.calls.slice(before + 1)
+  await row(other).getByText('No new direction to the worker is recorded yet.').waitFor()
+  const sent = t3.calls.slice(asked + 1)
   assert.equal(sent.length, 1)
   assert.ok(target.thread.endsWith(sent[0].threadId))
   assert.match(sent[0].text, /Compare the monthly range first/)
   await shot('redirect-directed')
   // Carried out. The other worker can now be steered as before.
-  await astra({ ...astray, op: 'follow', text: 'Check the daily export once more.' })
+  await steer({ issue: other.id, thread: other.thread, text: 'Check the daily totals.' }) // the last open choice
+  assert.deepEqual(await open(), [])
+  await steer({ issue: other.id, thread: other.thread, op: 'follow', text: 'Check the daily export once more.' })
   assert.ok(other.thread.endsWith(t3.calls.at(-1).threadId))
 
   // The message ended the other objective's pass. Its earlier check is still listed.
@@ -147,7 +168,7 @@ try {
   await row(target).getByRole('button', { name: 'Redirect' }).click()
   await composer.fill('Stop at March.')
   await astra({ op: 'stop', thread: target.thread })
-  const { thread: replacement } = await astra({ op: 'assign', issue: target.id, model: 'opus', readOnly: true, text: 'Start again', ...(await cited()) })
+  const { thread: replacement } = await astra({ op: 'assign', issue: target.id, model: 'opus', readOnly: true, text: 'Start again', ...(await cited()), owner: [ownerMessages.at(-1).owner] })
   const count = t3.calls.length
   await press('Send')
   await page.getByRole('alert').getByText('changed after you chose Redirect').waitFor()
@@ -158,11 +179,24 @@ try {
   await row(target).getByRole('button', { name: 'Redirect' }).click()
   await press('Send')
   await page.locator('.about').waitFor({ state: 'detached' })
-  const late = { ...redirect, text: 'Stop at March.', generation: generation + 1 }
-  await assert.rejects(astra(late), /current assignment thread/)
+  await assert.rejects(steer({ text: 'Stop at March.' }), /current assignment thread/)
   assert.equal(t3.calls.length, count + 1)
-  await astra({ ...late, thread: replacement })
-  assert.ok(replacement.endsWith(t3.calls.at(-1).threadId))
+
+  // Replaced again after the message was sent. The new worker does not inherit the words, and the page says so.
+  await astra({ op: 'stop', thread: replacement })
+  const { thread: third } = await astra({ op: 'assign', issue: target.id, model: 'opus', readOnly: true, text: 'Start over', ...(await cited()), owner: [ownerMessages.at(-1).owner] })
+  await row(target).getByText('The worker was replaced before your message reached it.').waitFor()
+  assert.deepEqual(await open(), [[target.id, 'replaced']])
+  const waiting = t3.calls.length
+  for (const thread of [replacement, third]) await assert.rejects(steer({ thread, text: 'Stop at March.' }))
+  assert.equal(t3.calls.length, waiting)
+  await shot('redirect-lost')
+  await row(target).getByRole('button', { name: 'Redirect' }).click()
+  await composer.fill('Stop at March.')
+  await press('Send')
+  await row(target).getByText('The worker was replaced').waitFor({ state: 'detached' })
+  await steer({ thread: third, text: 'Stop at March.' })
+  assert.ok(third.endsWith(t3.calls.at(-1).threadId))
 
   // The tracker stops answering, so the last complete check grows old. The page says so, and recovers by itself.
   await row(target).getByText('Stop at March.').waitFor()
@@ -173,7 +207,7 @@ try {
   rmSync(hang)
   await age.waitFor({ state: 'detached', timeout: 40000 })
   assert.deepEqual(errors, [])
-  console.log('Redirect passed: equal titles, own draft, one message to Astra, wrong pair, old generation and replaced worker refused, one direction to the intended worker, a stale check and stale supervision.')
+  console.log('Redirect passed: equal titles, own draft, one message to Astra, wrong pair refused before and after a question, two open choices kept apart, old generation and replaced worker refused, one direction to the intended worker, a stale check and stale supervision.')
 } finally {
   await browser?.close()
   server.kill()
