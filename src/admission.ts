@@ -61,11 +61,12 @@ export function admission(t: Task): Admission | undefined {
     t.analysis ||
     !['idle', 'error'].includes(t.status) ||
     !['decision', 'approval', 'blocked', 'review'].includes(t.state) ||
-    t.memory.evidence.at(-1)?.id !== focus.source
+    t.memory.evidence.at(-1)?.id !== (focus.through ?? focus.source)
   )
     return
   const quote = focus.quote.replace(/’/g, "'")
   const asks = ASK.test(quote)
+  if (/\b(?:already (?:agreed|approved|authorized)|(?:should|can|may|shall) (?:I|we) (?:continue|proceed|keep going)\b)/i.test(quote)) return
   if (OFFER.test(quote) && !CONSEQUENCE.test(quote)) return
   if (!asks && (t.state !== 'review' || (STATUS.test(quote) && !ADVERSE.test(quote)))) return
   // Only a live T3 request is an approval. A choice made in prose gets a written answer.

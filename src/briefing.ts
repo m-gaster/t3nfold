@@ -28,7 +28,7 @@ Write as if the owner has forgotten the project. Short natural headline expressi
 Brief in plain language, as long as needed: restore the goal, explain the change and stakes, compare meaningful
 alternatives, distinguish reports from verification. Avoid quotations as headlines, fragments, unexplained labels,
 invented facts or filler. Next is a specific recommendation or empty if none. Why explains who must act and why.
-Focus decides whether the owner is interrupted. Leave it null unless the thread's latest message is from the assistant and
+Focus decides whether the owner is interrupted. Leave it null unless an assistant message since the owner's last reply still
 contains, in its own words, a choice, review or missing information only the owner can give, or a finding that changes what
 the owner should do. Leave it null for offers to continue, optional extras, permission you infer, work already authorized or
 delegated, status and completion reports, conversational answers, and anything hypothetical. Otherwise use
@@ -105,10 +105,14 @@ function measured(text: string, items: unknown): Focus['measurements'] {
   }
 }
 
-/** Keeps the model's focus only if the thread's latest message supports it. */
+/** Keeps the model's focus only if the current unanswered exchange supports it. */
 function focusOf(t: Task, s: Thread, raw: any, headline: string): Focus | undefined {
-  const last = s.messages.findLast((m) => m.role !== 'system')
-  if (last?.role !== 'assistant' || last.interim || typeof raw?.quote !== 'string' || typeof raw.stakes !== 'string') return
+  if (typeof raw?.quote !== 'string' || typeof raw.stakes !== 'string') return
+  const exchange = s.messages.slice(s.messages.findLastIndex((m) => m.role === 'user') + 1)
+  const latest = exchange.findLast((m) => m.role === 'assistant')
+  if (!latest || latest.interim) return
+  const last = exchange.findLast((m) => m.role === 'assistant' && !m.interim && m.text.includes(raw.quote.trim()))
+  if (!last) return
   // Code and quoted text are not the agent speaking to the owner.
   const text = last.text.replace(/```[\s\S]*?(```|$)/g, '\n').replace(/^\s*>.*$/gm, '')
   const quote = sentence(text, raw.quote.trim())
@@ -119,13 +123,13 @@ function focusOf(t: Task, s: Thread, raw: any, headline: string): Focus | undefi
   if (plain(stakes).split(' ').length < 4 || GENERIC.test(stakes) || !sourced(stakes)) return
   if (plain(quote).includes(plain(stakes)) || plain(stakes).includes(plain(quote))) return
   const title = headline.trim()
-  const usable = title.length <= 100 && !/^\p{Ll}|[:,…]$|\n/u.test(title) && plain(title) !== plain(quote) && sourced(title)
+  const usable = title.length <= 100 && !/^\p{Ll}|[:,…]$|\n/u.test(title) && !plain(quote).startsWith(plain(title)) && !title.endsWith('...') && sourced(title)
   const measurements = measured(text, raw.measurements)
   const images = [...text.matchAll(/!\[([^\]\n]*)\]\((https:\/\/(?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"\n]*")?\)/g)]
     .filter((m) => URL.canParse(m[2]))
     .map((m) => ({ label: m[1], url: m[2] }))
   return {
-    source: last.id, quote, stakes, title: usable ? title : '',
+    source: last.id, through: latest.id, quote, stakes, title: usable ? title : '',
     ...(measurements && { measurements }),
     ...(images.length && { images }),
   }

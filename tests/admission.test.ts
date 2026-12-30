@@ -45,8 +45,13 @@ test('a quoted owner choice with specific stakes is admitted', async () => {
   assert.equal((await admit('Should I delete the production archive?', { quote: 'Should I delete the production archive?', stakes }))?.kind, 'decision')
 })
 
-test('the quote must be in the latest assistant message, and the stakes must be specific', async () => {
+test('the quote must be in the current unanswered exchange, and the stakes must be specific', async () => {
   const ask = { quote: choice, stakes }
+  const waiting = await admit('', ask, {}, { messages: [
+    { id: 'm', role: 'assistant', text: choice, at },
+    { id: 'n', role: 'assistant', text: 'Standing by.', at: at.replace('00Z', '02Z') },
+  ] })
+  assert.equal(waiting?.quote, choice)
   for (const [name, args] of Object.entries<Parameters<typeof read>>({
     none: [choice, undefined], null: [choice, null], malformed: [choice, { quote: 3, stakes }],
     altered: [choice, { quote: 'Should exports drop the old format?', stakes }],
@@ -63,7 +68,7 @@ test('the quote must be in the latest assistant message, and the stakes must be 
 
 test('offers, reports and work for agents are not admitted', async () => {
   for (const [quote, state] of [
-    ['Should I continue?', 'decision'], ['Would you like me to add more tests?', 'decision'],
+    ['Should I proceed with the already approved deployment?', 'decision'], ['Should I continue?', 'decision'], ['Would you like me to add more tests?', 'decision'],
     ['If you’d like, I can also tidy the docs.', 'review'], ['Shall I continue or stop here?', 'decision'],
     ['Continue with the next phase?', 'decision'], ['Let me know if you want changes.', 'decision'],
     ['The importer now reads both formats.', 'decision'], ['All 40 tests pass.', 'review'],

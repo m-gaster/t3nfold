@@ -89,9 +89,10 @@ export type Insight = {
     | 'Requires explicit approval'
   reason: string
 }
-/** What the model quoted from the thread's latest message for the owner, already checked against that message. */
+/** What the model quoted from the thread's current exchange for the owner, already checked against that message. */
 export type Focus = {
   source: string
+  through?: string
   quote: string
   stakes: string
   /** Empty if the model's headline could not be used. */
