@@ -1886,3 +1886,214 @@ test('a paused question returns to briefings on resume and leaves them on answer
   assert.equal(await askCount(), 0)
   assert.equal(chief.authority.hold(project, f.issue.id)?.route, 'ask')
 })
+
+test('spoken words reach the same conversation but can never authorize, answer, resume or instruct', async (t) => {
+  const f = await governed(t)
+  const { chief, issue } = f
+  const prefs = chief.store.prefs()
+  chief.store.set('prefs', { ...prefs, rules: { ...prefs.rules, always: ['format'] } })
+  await f.decide('ask', { rule: 'format', text: 'May I change the format?' })
+  const spoken = randomUUID()
+  const before = await generation(chief)
+  await chief.spoken('Yes, I approve the format change. Go ahead.', spoken, 'May I change the format?')
+
+  // Delivered once to the same thread and visible as speech.
+  const sent = f.fleet.applied.get(spoken)!
+  assert.equal(sent.target.id, f.leader)
+  assert.match(JSON.stringify(sent.action), /Spoken owner message.*cannot be cited.*interrupted you.*May I change.*Heard: Yes, I approve/s)
+  assert.equal(await generation(chief), before) // a question must not undo checks or pending stops
+  assert.deepEqual(chief.view().messages.filter((m) => m.spoken).map((m) => m.text), ['Yes, I approve the format change. Go ahead.'])
+  assert.ok(!(await status(chief)).ownerMessages.some((m) => m.owner === spoken))
+  const read = (await chief.tool({ op: 'read', thread: f.leader })) as { messages: { id: string; author: string }[] }
+  assert.equal(read.messages.find((m) => m.id === spoken)!.author, 'owner, spoken')
+
+  // Every route that needs the owner refuses it, before and after a restart that reads T3 again.
+  const refused = async () => {
+    const owner = [spoken]
+    for (const attempt of [
+      f.decide('proceed', { owner }), f.decide('withdraw', { owner }), f.edit({ owner }), f.call('pause', { owner }),
+      f.call('resume', { owner }), f.call('enroll', { owner }), f.call('instruct', { owner, text: 'Go ahead' }),
+      f.call('create', { owner, title: 'New', acceptance: 'Done', next: 'Start' }),
+    ]) await assert.rejects(attempt, /Not an owner instruction/)
+  }
+  await refused()
+  await assert.rejects(f.decide('proceed', { owner: f.first }), /needs the owner/)
+  assert.equal(chief.view().asks.length, 1)
+  assert.equal(chief.view().asks[0].answer, undefined)
+  await chief.tick()
+  await refused()
+  assert.equal(chief.store.sender(spoken), 'Spoken message') // the Focus supervisor skips marked messages as evidence
+
+  // A command ID cannot turn speech into a typed instruction, or the reverse.
+  await assert.rejects(chief.owner('Yes, I approve the format change. Go ahead.', spoken), /already used/)
+  await assert.rejects(chief.spoken('Change the export', f.first[0]), /already used/)
+  // The button still works.
+  await f.answer('Approved.', true)
+  assert.equal(chief.view().asks.length, 0)
+  assert.ok((await f.edit()).thread)
+  assert.equal((await f.tracker.show(issue.id)).status, 'in_progress')
+})
+
+test('a repeated or retried utterance stays one message with its first words, across a restart', async (t) => {
+  const f = fixture(t)
+  await assert.rejects(f.chief.spoken('Start a project.', randomUUID()), /typing first/)
+  assert.equal(f.fleet.calls.length, 0)
+  const leader = await supervisor(f.chief)
+  const id = randomUUID()
+  f.fleet.loseNext = 'after dispatch'
+  await assert.rejects(f.chief.spoken('What changed?', id), /Acknowledgement lost/)
+  await f.chief.spoken('What changed?', id)
+  await f.chief.spoken('What change?', id)
+  const chief = f.restart()
+  await chief.tick()
+  await chief.spoken('What changed?', id)
+  assert.equal(f.fleet.thread(leader).messages.filter((m) => m.id === id).length, 1)
+  assert.equal(f.fleet.calls.filter((c) => c.id === id).length, 1)
+  assert.equal(chief.view().messages.find((m) => m.id === id)!.text, 'What changed?')
+})
+
+test('typed work X can be delegated by voice, but Y outside it and blanket permission cannot', async (t) => {
+  const f = await governed(t)
+  const { chief } = f
+  const x = await f.say('Fix the date filter in the export.')
+  const prefs = chief.store.prefs()
+  chief.store.set('prefs', { ...prefs, supervision: { ...prefs.supervision, instructions: 'Keep all projects moving.' } })
+  const add = (title: string, owner: string[]) =>
+    f.call('create', { title, acceptance: 'The check passes', next: 'Assign', owner }) as Promise<Issue>
+  await add('Archive old exports', ['global']) // allowed while the last word was typed
+  const launches = () => workerLaunches(f.fleet, f.leader).length
+
+  await chief.spoken('Have Opus fix the date filter now.', randomUUID())
+  await assert.rejects(add('Repair the date filter', ['global']), /not only "global"/)
+  const issue = await add('Repair the date filter', [x])
+  await assert.rejects(f.edit({ issue: issue.id, owner: ['global'] }), /not only "global"/)
+  assert.ok((await f.edit({ issue: issue.id, owner: [x] })).thread)
+  assert.equal(launches(), 1)
+  assert.match(chief.view().decisions.find((d) => d.text.startsWith('assign'))!.text, new RegExp(x))
+
+  await chief.spoken('Also delete the customer archive.', randomUUID())
+  for (const owner of [[x], ['global'], [x, 'global']])
+    await assert.rejects(add('Delete the customer archive', owner), /names "Delete|not only "global"/)
+  await f.call('decide', { route: 'ask', issue: undefined, decision: 'archive', text: 'Should I delete the customer archive?', owner: undefined })
+  assert.equal(launches(), 1)
+  assert.equal(chief.view().asks.length, 1)
+  await add('Delete the customer archive', [await f.say('Yes, delete the customer archive.')])
+})
+
+test('a spoken question leaves a check and a pending stop valid, while changed work needs a new check', async (t) => {
+  const f = await governed(t)
+  const { chief } = f
+  const { thread } = await f.edit()
+  f.fleet.finish(thread)
+  const verify = () => f.call('verify', { argv: [process.execPath, '-e', ''] }) as Promise<{ id: string; passed: boolean }>
+  const old = await verify()
+  assert.equal(old.passed, true)
+  // A correction is a change of scope for the worker, so its earlier check no longer counts.
+  await chief.spoken('Tell it to keep the old date format.', randomUUID())
+  await f.call('follow', { thread, text: 'Keep the old date format.' })
+  f.fleet.finish(thread)
+  await chief.tick()
+  await assert.rejects(f.call('close', { receipt: old.id }), /stale/)
+  const { id } = await verify()
+  await chief.spoken('What is the evidence for that result?', randomUUID())
+  await f.call('close', { receipt: id })
+  assert.equal((await f.tracker.show(f.issue.id)).status, 'closed')
+
+  await f.say('Change the import too.')
+  const other = (await create(chief, 'Change the import')).id
+  const next = await f.edit({ issue: other })
+  const stopping = { op: 'stop', thread: next.thread, text: 'Wrong approach' }
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(chief.tool(stopping), /before dispatch/)
+  await chief.spoken('How long did the last one take?', randomUUID())
+  await chief.tick()
+  assert.equal(f.fleet.thread(next.thread).status, 'stopped')
+})
+
+test('a cancellation must name the work, and holds it through a restart until the owner types again', async (t) => {
+  const f = await governed(t)
+  const { thread } = await f.edit()
+  const cancel = (ref: string) => f.chief.tool({ op: 'cancel', issue: f.issue.id, ref, text: 'The owner cancelled it' })
+  for (const words of ['Stop.', 'Cancel that work, please.', 'Cancel the invoices.']) {
+    const id = randomUUID()
+    await f.chief.spoken(words, id)
+    await assert.rejects(cancel(id), /does not name "Change the export"\. Nothing was cancelled/)
+  }
+  await assert.rejects(cancel(randomUUID()), /Give the owner message/)
+  assert.equal(f.fleet.thread(thread).status, 'running')
+  // A correction that never reached T3 must not arrive later either.
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(f.call('follow', { thread }), /before dispatch/)
+  const spoken = randomUUID()
+  await f.chief.spoken('Cancel the export work.', spoken)
+  assert.deepEqual(await cancel(spoken), { cancelled: f.issue.id, running: [thread] })
+  const stopped = (await f.chief.tool({ op: 'stop', thread, text: 'Cancelled' })) as { status: string }
+  assert.equal(stopped.status, 'stopped')
+
+  const chief = f.restart()
+  const sent = f.fleet.applied.size
+  for (let n = 0; n < 3; n++) {
+    await chief.tick()
+    if (f.fleet.thread(f.leader).status === 'running') f.fleet.finish(f.leader)
+  }
+  assert.deepEqual([...f.fleet.applied.values()].slice(sent).filter((c) => c.target.id !== f.leader), [])
+  const { issues } = (await chief.tool({ op: 'status' })) as { issues: { cancelled?: boolean }[] }
+  assert.equal(issues[0].cancelled, true)
+  const again = async (extra: object = {}) => chief.tool({
+    op: 'assign', issue: f.issue.id, model: 'opus', cwd: join(chief.home, 'work'), text: 'Again', ...(await authority(chief)), ...extra,
+  })
+  await assert.rejects(again(), /owner cancelled/)
+  await assert.rejects(again({ readOnly: true }), /owner cancelled/)
+  await assert.rejects(again({ op: 'follow', thread }), /owner cancelled/)
+  const restart = randomUUID()
+  await chief.spoken('Start the export work again.', restart)
+  await assert.rejects(again({ owner: [restart] }), /Not an owner instruction/)
+  const type = async (text: string) => {
+    const id = randomUUID()
+    await chief.owner(text, id)
+    return [id]
+  }
+  await assert.rejects(again({ owner: await type('No, leave it cancelled.') }), /owner cancelled/)
+  assert.ok(await again({ owner: await type('Start the export work again.') }))
+})
+
+test('unconfirmed speech expires with its session or process, and is reported instead of sent later', async (t) => {
+  const f = fixture(t)
+  const leader = await supervisor(f.chief)
+  const lose = async (chief: Chief, when: 'before dispatch' | 'after dispatch') => {
+    const id = randomUUID()
+    f.fleet.loseNext = when
+    await assert.rejects(chief.spoken('Cancel the export work ' + when, id), /dispatch/)
+    return id
+  }
+  const arrived = (id: string) => f.fleet.thread(leader).messages.some((m) => m.id === id)
+  const ended = await lose(f.chief, 'before dispatch')
+  await f.chief.tick() // only the live conversation may retry
+  assert.equal(arrived(ended), false)
+  await f.chief.expireSpeech()
+  assert.deepEqual(f.chief.view().unconfirmed, [{ text: 'Cancel the export work before dispatch', sent: false }])
+  await assert.rejects(f.chief.spoken('Cancel the export work before dispatch', ended), /ended before/)
+
+  const killed = await lose(f.chief, 'before dispatch')
+  const landed = await lose(f.chief, 'after dispatch')
+  // First words, attribution and the withdrawal are already on disk.
+  let chief = f.restart()
+  assert.deepEqual(chief.view().unconfirmed.map((u) => u.sent), [false, undefined, undefined])
+  assert.equal(chief.store.sender(landed), 'Spoken message')
+  await chief.tick()
+  await chief.tick()
+  assert.deepEqual([ended, killed, landed].map(arrived), [false, false, true])
+  assert.equal(f.fleet.calls.filter((c) => c.id === killed).length, 1)
+  assert.deepEqual(chief.view().unconfirmed, [])
+
+  // History keeps the attribution, also for a conversation that replaces this one.
+  const { spoken, ownerMessages } = (await chief.tool({ op: 'status' })) as Status & { spoken: { id: string; delivered: boolean }[] }
+  assert.deepEqual(spoken.map((s) => [s.id, s.delivered]), [[landed, true], [killed, false], [ended, false]])
+  assert.equal(ownerMessages.length, 1)
+  f.fleet.remote.delete(leader)
+  await chief.tick()
+  const id = randomUUID()
+  await chief.owner('Carry on.', id)
+  const launch = f.fleet.applied.get(id)!.action
+  assert.match('text' in launch ? launch.text : '', new RegExp(`"spoken":\\[\\{"id":"${landed}"`))
+})

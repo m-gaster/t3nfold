@@ -351,6 +351,7 @@ export class ChiefBriefings {
       return { kind: 'blocker', label: 'Recorded blocker' }
     if (row.kind === 'instruction' && row.key && row.key === row.ref && this.store.get('seen/' + row.key, false))
       return { kind: 'direction', label: 'Owner instruction' }
+    if (row.kind === 'spoken') return { kind: 'note', label: 'Spoken owner message' }
     if (row.kind === 'commitment' && row.key === 'commit/' + row.issue)
       return { kind: 'objective', label: 'Recorded objective' }
     if (['assignment', 'redirect', 'follow'].includes(row.kind))

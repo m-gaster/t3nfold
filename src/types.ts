@@ -1,4 +1,4 @@
-export type Message = { id: string; role: 'user' | 'assistant' | 'system'; text: string; at: string; run?: string }
+export type Message = { id: string; role: 'user' | 'assistant' | 'system'; text: string; at: string; run?: string; spoken?: boolean }
 export type Question = {
   id: string
   options: { label: string; description?: string; value?: string }[]
@@ -120,3 +120,11 @@ export type Snapshot = {
 }
 export type VoiceEvent = { sdp: string } | { role: string; delta: string } | { role: string; text: string } | { error: string }
 export type Chat = { draft: string; entries: { question: string; answer: string; at: string }[] }
+/** From the service to the page during a spoken conversation with Astra. */
+export type ChiefVoiceEvent =
+  | { session: string }
+  | { listening: true }
+  | { say: { id: number; text: string; wav: string } }
+  | { hush: true }
+  | { heard: { id: string; text: string; state: 'sending' | 'sent' | 'echo' | 'failed' | 'unclear' | 'playback' } }
+  | { error: string }

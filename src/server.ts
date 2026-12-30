@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { Fleet } from './fleet.js'
 import { Chief } from './chief.js'
 import { listen } from './chief-protocol.js'
+import { talkToAstra } from './chief-voice.js'
 import { join, delimiter } from 'node:path'
 import { MemorySearch } from './memory.js'
 import { Store } from './store.js'
@@ -21,6 +22,7 @@ const roots = process.env.T3NFOLD_ROOTS?.split(delimiter) ?? [process.cwd()]
 const source = new T3(home, process.env.T3NFOLD_ROOTS ? roots : undefined)
 const chief = new Chief(store, new Fleet(source, store, roots), home, process.cwd())
 await listen(chief.socket, (r) => chief.tool(r))
+let voice: ReturnType<typeof talkToAstra> | undefined
 const observer = new Observer(store, source)
 const memory = new MemorySearch(store, source, observer.tasks)
 const port = Number(process.env.RELAY_PORT || 4189)
@@ -31,6 +33,7 @@ const assets = new Map([
   ['/', ['build/page/index.html', 'text/html']],
   ['/app.js', ['build/page/app.js', 'text/javascript']],
   ['/index.css', ['build/page/index.css', 'text/css']],
+  ['/microphone.js', ['build/page/microphone.js', 'text/javascript']],
   ['/lake.png', ['build/page/lake.png', 'image/png']],
 ])
 createServer(async (req, res) => {
@@ -114,6 +117,21 @@ createServer(async (req, res) => {
         } catch (e) {
           return end(e instanceof Rejected ? 409 : 502, { error: (e as Error).message })
         }
+      }
+      if (path === '/api/chief/voice') {
+        if (data.session !== undefined) {
+          if (!voice || data.session !== voice.id) return end(404, null)
+          if (Number.isInteger(data.played)) voice.played(data.played)
+          else if (!Number.isInteger(data.seq) || typeof data.pcm !== 'string' || !voice.audio(data.seq, Buffer.from(data.pcm, 'base64')))
+            return end(400, null)
+          return end(200, null)
+        }
+        voice?.stop() // one microphone at a time
+        // The conversation lasts exactly as long as this response, so closing the page ends it too.
+        res.writeHead(200, { 'content-type': 'application/x-ndjson' })
+        const started = (voice = talkToAstra(chief, (event) => res.write(JSON.stringify(event) + '\n'), () => res.end()))
+        res.on('close', started.stop)
+        return
       }
       if (path === '/api/prefs') {
         const policy = () => {

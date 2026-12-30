@@ -13,6 +13,7 @@ import type { ChiefBriefingView } from '../src/chief-briefing.js'
 import type { Action, Chat, Decision, Message as Entry, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
 import { MemorySearch } from './MemorySearch.js'
 import { Rich } from './Rich.js'
+import { talkToAstra } from './chief-voice.js'
 import { converse, type Turn } from './voice.js'
 
 const stateNames: Record<State, string> = {
@@ -1004,11 +1005,11 @@ const stamp = (iso: string) =>
     ? clock(iso)
     : new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 
-function ChiefEntry({ entry: { role, text, at } }: { entry: Entry }) {
+function ChiefEntry({ entry: { role, text, at, spoken } }: { entry: Entry }) {
   const long = role === 'system' && (text.length > 240 || text.split('\n').length > 4)
   return (
     <article className={'chief-' + role}>
-      <strong>{role === 'user' ? 'You' : role === 'assistant' ? 'Astra' : 'Machine update'}</strong>{' '}
+      <strong>{role === 'user' ? (spoken ? 'You, spoken' : 'You') : role === 'assistant' ? 'Astra' : 'Machine update'}</strong>{' '}
       <time dateTime={at}>{stamp(at)}</time>
       {long ? (
         <details>
@@ -1232,6 +1233,45 @@ function useInterrupt() {
   return ask
 }
 
+const heardStates = {
+  sending: 'Sending', sent: 'Sent to Astra', echo: 'Ignored as an echo', failed: 'Not confirmed', unclear: 'Asked you to clarify', playback: 'Reading only',
+}
+/** Talks with Astra in the same conversation. Closing Astra ends it. */
+function ChiefTalk() {
+  const [state, setState] = useState<'off' | 'starting' | 'on'>('off')
+  const [note, setNote] = useState('')
+  const session = useRef<AbortController>(undefined)
+  useEffect(() => () => session.current?.abort(), [])
+  const start = async () => {
+    const mine = (session.current = new AbortController())
+    setState('starting')
+    setNote('Preparing local speech recognition…')
+    let unsent = ''
+    const why = await talkToAstra(mine.signal, (event) => {
+      if ('listening' in event) {
+        setState('on')
+        setNote('Listening')
+      } else if ('say' in event) setNote('Reading: ' + event.say.text)
+      else if ('hush' in event) setNote('Listening')
+      else if ('heard' in event) {
+        const { state, text } = event.heard
+        unsent = state === 'sending' ? text : ''
+        setNote(`${heardStates[state]}: “${text}”`)
+      }
+    }).catch((e: Error) => (mine.signal.aborted ? 'Conversation ended. It continues here in text.' : e.message))
+    setState('off')
+    setNote((why ?? '') + (unsent && ` “${unsent}” may not have reached Astra. It will not be sent again.`))
+  }
+  return (
+    <section className="chiefTalk" aria-label="Talk with Astra">
+      <button className="link" onClick={() => (state === 'off' ? void start() : session.current?.abort())}>
+        <Icon name={state === 'off' ? 'mic' : 'stop'} size={16} /> {state === 'off' ? 'Talk' : 'End conversation'}
+      </button>
+      <span role="status">{note || 'Audio stays on this Mac. Your words go to Astra. Approvals need the screen.'}</span>
+    </section>
+  )
+}
+
 function ChiefChat({ onClose }: { onClose: () => void }) {
   const [chief, put] = useState<Chief>()
   const [down, setDown] = useState('')
@@ -1304,6 +1344,7 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
           </a>
         )}
       </div>
+      {chief?.hasConversation && <ChiefTalk />}
       {chief && <ChiefSummary summary={chief.summary} put={put} />}
       {(chief?.hasConversation || chief?.url) && <ChiefBriefing
         briefing={chief.briefing}

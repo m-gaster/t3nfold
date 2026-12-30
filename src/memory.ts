@@ -45,7 +45,7 @@ export class MemorySearch {
     for (const hit of extra) {
       const t = tasks.find((t) => t.id === hit.thread)
       if (!t || !hit.text || (hit.ref && items.some((i) => i.thread === t.id && i.ref === hit.ref))) continue
-      const kind = hit.ref && this.store.get('automatic/' + hit.ref, false) ? 'Supervisor instruction' : hit.kind
+      const kind = (hit.ref && this.store.sender(hit.ref)) || hit.kind
       items.push({ ...hit, kind, title: redact(t.title), url: t.url, project: t.project })
     }
     return { items, notice }
@@ -90,9 +90,7 @@ export class MemorySearch {
           ? 'Agent message'
           : m.role === 'system'
             ? 'T3 request'
-            : this.store.get('automatic/' + m.id, false)
-              ? 'Supervisor instruction'
-              : 'User message',
+            : this.store.sender(m.id) || 'User message',
       title: redact(task.title),
       thread,
       url: task.url,
