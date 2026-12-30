@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -11,6 +13,7 @@ import {
 import { createRoot } from 'react-dom/client'
 import type { ChiefBriefingView } from '../src/chief-briefing.js'
 import type { Action, Chat, Decision, Message as Entry, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
+import { attention as standingOf, type Attention, type ChiefAsk, type Supervision as Supervising } from './attention.js'
 import { MemorySearch } from './MemorySearch.js'
 import { Rich } from './Rich.js'
 import { talkToAstra } from './chief-voice.js'
@@ -89,11 +92,23 @@ const chatApi = (id: string, body?: { draft: string } | { question: string }) =>
     body ? api<Chat>('/api/chat', { id, ...body }) : api<Chat>('/api/chat?id=' + encodeURIComponent(id)),
   )
 
+/** Counts an answer that hangs the same as one that fails. */
+function useSilence() {
+  const heard = useRef(Date.now())
+  const [silent, setSilent] = useState(false)
+  useEffect(() => {
+    const timer = window.setInterval(() => setSilent(Date.now() - heard.current > 15000), 2500)
+    return () => clearInterval(timer)
+  }, [])
+  return [silent, () => { heard.current = Date.now(); setSilent(false) }] as const
+}
+
 type Act = (task: Task, action: Action, done: string) => Promise<void>
 type SavePrefs = (patch: Partial<Preferences>) => void
 function useSnapshot() {
   const [snap, setSnap] = useState<Snapshot>()
   const [down, setDown] = useState(false)
+  const [silent, heard] = useSilence()
   const [unsaved, setUnsaved] = useState(false)
   const [done, setDone] = useState('')
   const doneTimer = useRef(0)
@@ -123,6 +138,7 @@ function useSnapshot() {
           return state as Snapshot | null
         })
         if (s && before === writes.current) put(s)
+        heard()
         setDown(false)
       } catch {
         setDown(true)
@@ -175,14 +191,14 @@ function useSnapshot() {
   // Returns the id of the thread it started.
   const launch = async ({ id, start }: Project, text: string) =>
     start!.environmentId + '/' + (await post('/api/new', { project: id, text }, 'Your chat has started.'))
-  const notice = down
+  const notice = down || silent
     ? 't3nfold is not responding.' + (snap ? ' Showing the last update.' : '')
     : unsaved
       ? 'That change was not saved. Try again.'
       : snap && !snap.online
         ? 'T3 is offline.' + (snap.lastSync ? ' Last synced ' + clock(snap.lastSync) + '.' : '')
         : done
-  return { snap, notice, savePrefs, act, launch }
+  return { snap, down: down || silent, notice, savePrefs, act, launch }
 }
 
 // Small helpers and shared parts
@@ -271,6 +287,9 @@ function pickNumber(e: KeyboardEvent) {
   option.click()
 }
 
+/** The banner for a question with a deadline. Dialogs repeat it, because they cover the page. */
+const Banner = createContext<ReactNode>(null)
+
 function Dialog({
   title,
   tools,
@@ -311,6 +330,7 @@ function Dialog({
           </button>
         </div>
       )}
+      {useContext(Banner)}
       {children}
     </dialog>
   )
@@ -485,6 +505,8 @@ function Inbox({
   workspace,
   shortcut,
   notice,
+  standing,
+  astra,
   onClose,
 }: {
   tab: Tab
@@ -497,6 +519,8 @@ function Inbox({
   workspace: (shown?: Task) => ReactNode
   shortcut: (e: KeyboardEvent, shown?: Task, reply?: SetReply) => void
   notice: string
+  standing: Attention
+  astra: () => void
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -626,6 +650,12 @@ function Inbox({
           </button>
         </div>
       )}
+      {tab === 'Inbox' && standing.astra && (
+        <button className="item astraRow" onClick={astra}>
+          <span><strong>Astra</strong><small>{standing.astra}</small></span>
+          <Icon name="right" />
+        </button>
+      )}
       <div className={'split' + (visible.length ? '' : ' emptyList')}>
         <div id="results">
           {visible.map((t, i) => (
@@ -667,13 +697,13 @@ function Inbox({
             </div>
           ))}
           {!visible.length && (
-            <p className="empty">
+            <div className="empty">
               {tab === 'Search'
                 ? 'No matching tasks.'
                 : tab === 'Inbox'
-                  ? 'Your inbox is clear.'
+                  ? <Standing standing={standing} />
                   : 'Nothing here yet.'}
-            </p>
+            </div>
           )}
         </div>
         <section id="preview" aria-label="Decision preview">
@@ -962,32 +992,16 @@ function Discussion({ task, context, onClose }: { task: Task; context: () => voi
 
 // Astra, the supervisor. One conversation, which T3 keeps running after this page closes.
 
-type Chief = {
-  online: boolean
-  status: string
-  url?: string
+type Chief = Supervising & {
   messages: Entry[]
   error?: string
-  pending?: string[] // requests from Astra that wait for your answer in T3
+  projects?: string[]
   summary: string
   briefing?: ChiefBriefingView
   feedback?: string
-  hasConversation?: boolean
-  asks?: ChiefAsk[]
   information?: ChiefAsk[]
   instructions?: { project: string; issue?: string; ref: string; text: string }[]
   decisions?: { id: number; at: string; issue?: string; text: string }[]
-}
-type ChiefAsk = {
-  id: string
-  issue?: string
-  text: string
-  reason: string
-  evidence: string[]
-  by?: string
-  cost?: string
-  rule?: string
-  urgent?: boolean
 }
 type ChiefPost = { text: string; command: string; ask?: string; approve?: boolean }
 const chiefApi = (body?: ChiefPost | { summary: string } | { feedback: string; command: string } |
@@ -1170,8 +1184,8 @@ function ChiefQuestion({ ask, put }: { ask: ChiefAsk; put: (c: Chief) => void })
       put(next)
     })
   return (
-    <article className="chief-ask">
-      <strong>{ask.urgent ? 'Needs your decision by ' + stamp(ask.by!) : 'For your decision'}</strong>
+    <article className="chief-ask" id={'ask-' + ask.id}>
+      <strong>{ask.urgent ? 'Needs your decision by ' + stamp(ask.by!) : ask.late ? 'Was needed by ' + stamp(ask.by!) + '. Still open.' : 'For your decision'}</strong>
       <p>{ask.text}</p>
       {ask.cost && <p>Cost of waiting: {ask.cost}</p>}
       <details>
@@ -1217,9 +1231,9 @@ function ChiefQuestion({ ask, put }: { ask: ChiefAsk; put: (c: Chief) => void })
   )
 }
 
-function ChiefDecisions({ chief, put }: { chief: Chief; put: (c: Chief) => void }) {
+function ChiefDecisions({ chief, put, shownAsk }: { chief: Chief; put: (c: Chief) => void; shownAsk?: string }) {
   const [shown, setShown] = useState(false)
-  const asks = (chief.asks ?? []).filter((a) => !a.urgent)
+  const asks = (chief.asks ?? []).filter((a) => a.id !== shownAsk)
   const { information = [], instructions = [], decisions = [] } = chief
   if (!asks.length && !information.length && !instructions.length && !decisions.length) return null
   const waiting = [
@@ -1233,7 +1247,7 @@ function ChiefDecisions({ chief, put }: { chief: Chief; put: (c: Chief) => void 
       </button>
       {shown && (
         <div className="chiefDecisions">
-          {!asks.length && <p>No questions are waiting for you.</p>}
+          {!asks.length && <p>{shownAsk ? 'No other questions are open.' : 'No questions are open.'}</p>}
           {asks.map((a) => (
             <ChiefQuestion key={a.id} ask={a} put={put} />
           ))}
@@ -1267,20 +1281,42 @@ function ChiefDecisions({ chief, put }: { chief: Chief; put: (c: Chief) => void 
   )
 }
 
-/** The question Astra cannot leave for the next briefing, if there is one. */
-function useInterrupt() {
-  const [ask, setAsk] = useState<ChiefAsk>()
+function useChief() {
+  const [chief, put] = useState<Chief>()
+  const [error, setError] = useState('')
+  const [silent, heard] = useSilence()
   useEffect(() => {
-    const poll = () =>
-      chiefApi().then(
-        (c) => setAsk(c.asks?.find((a) => a.urgent)),
-        () => {},
-      )
+    let timer = 0,
+      stopped = false
+    const poll = async () => {
+      try {
+        put(await chiefApi())
+        heard()
+        setError('')
+      } catch (e) {
+        setError((e as Error).cause ? (e as Error).message : 't3nfold is not responding.')
+      }
+      if (!stopped) timer = window.setTimeout(poll, 2000)
+    }
     poll()
-    const timer = window.setInterval(poll, 5000)
-    return () => clearInterval(timer)
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
   }, [])
-  return ask
+  return { chief, put, down: error || (silent ? 't3nfold is not responding.' : '') }
+}
+
+/** What waits for the owner, or why the page cannot say. */
+function Standing({ standing: { heading, more, outages, notes }, children }: { standing: Attention; children?: ReactNode }) {
+  return (
+    <div className="standing">
+      <strong role="status">{heading}.</strong>
+      {children}
+      {more > 0 && <p>{more} more after this.</p>}
+      {[...outages, ...notes].map((line) => <p key={line}>{line}</p>)}
+    </div>
+  )
 }
 
 const heardStates = {
@@ -1322,38 +1358,25 @@ function ChiefTalk() {
   )
 }
 
-function ChiefChat({ onClose }: { onClose: () => void }) {
-  const [chief, put] = useState<Chief>()
-  const [down, setDown] = useState('')
+function ChiefChat({ chief, put, down, standing, request, onClose }: {
+  chief?: Chief
+  put: (c: Chief) => void
+  down: string
+  standing: Attention
+  request: (task: Task) => ReactNode
+  onClose: () => void
+}) {
   const [text, setText] = useState(drafts.get('chief') ?? '')
   const { busy, run, alert } = useRequest()
   const log = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const atEnd = useRef(true)
   const asks = chief?.pending ?? []
-  const urgent = (chief?.asks ?? []).filter((a) => a.urgent)
-  useEffect(() => {
-    let timer = 0,
-      stopped = false
-    const poll = async () => {
-      try {
-        put(await chiefApi())
-        setDown('')
-      } catch (e) {
-        setDown((e as Error).cause ? (e as Error).message : 't3nfold is not responding.')
-      }
-      if (!stopped) timer = window.setTimeout(poll, 2000)
-    }
-    poll()
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-    }
-  }, [])
+  const { first } = standing
   // Follow new messages unless you have scrolled up to read.
   useLayoutEffect(() => {
     if (atEnd.current) log.current!.scrollTop = log.current!.scrollHeight
-  }, [chief?.messages.length, chief?.messages.at(-1)?.text, asks.length, urgent.length])
+  }, [chief?.messages.length, chief?.messages.at(-1)?.text, asks.length])
   useEffect(() => {
     const messages = log.current!
     const resize = new ResizeObserver(() => {
@@ -1395,6 +1418,26 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
         )}
       </div>
       {chief?.hasConversation && <ChiefTalk />}
+      <div className="chiefPanels">
+      <Standing standing={standing}>
+        {first?.kind === 'ask' && <ChiefQuestion key={first.ask.id} ask={first.ask} put={put} />}
+        {first?.kind === 'astra' && <p>Astra waits for your answer below.</p>}
+        {first?.kind === 'unsent' && <p>“{first.text}” will not be sent again.</p>}
+        {first?.kind === 'task' && (
+          <article className="standingTask">
+            <small>{first.task.project} · {first.issue ? 'Astra’s worker on ' + first.issue : first.task.title}</small>
+            <p><strong>{first.task.headline}</strong></p>
+            <p>{first.task.brief}</p>
+            {request(first.task)}
+          </article>
+        )}
+      </Standing>
+      {chief?.check?.at && (
+        <p className="covers">
+          Checked {stamp(chief.check.at)}{chief.projects?.length ? ' · ' + chief.projects.join(', ') : ''}
+          {chief.check.fresh > 0 && ` · ${chief.check.fresh} new ${chief.check.fresh === 1 ? 'record' : 'records'} since your last review`}
+        </p>
+      )}
       {chief && <ChiefSummary summary={chief.summary} put={put} />}
       {(chief?.hasConversation || chief?.url) && <ChiefBriefing
         feedback={chief.feedback}
@@ -1410,7 +1453,8 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
           composer.current?.focus()
         }}
       />}
-      {chief && <ChiefDecisions chief={chief} put={put} />}
+      {chief && <ChiefDecisions chief={chief} put={put} shownAsk={first?.kind === 'ask' ? first.ask.id : undefined} />}
+      </div>
       <div
         className="messages"
         ref={log}
@@ -1422,7 +1466,7 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
           atEnd.current = scrollHeight - scrollTop - clientHeight < 40
         }}
       >
-        {chief && !chief.messages.length && !asks.length && !urgent.length && (
+        {chief && !chief.messages.length && !asks.length && (
           <div className="chiefEmpty">
             {chief.status === 'connecting' ? (
               <p>Your conversation appears here as soon as T3 lists it.</p>
@@ -1435,9 +1479,6 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
           </div>
         )}
         {chief?.messages.map((m) => <ChiefEntry key={m.id} entry={m} />)}
-        {urgent.map((a) => (
-          <ChiefQuestion key={a.id} ask={a} put={put} />
-        ))}
         {asks.map((ask, i) => (
           <article key={i} className="chief-ask">
             <strong>Astra is waiting for you</strong>
@@ -1539,10 +1580,10 @@ function ChiefBriefing({ briefing, feedback, online, put, discuss }: {
           <div className="briefingSources" tabIndex={0} aria-label="Captured sources">
             <p>Captured {stamp(briefing.at)} · {briefing.projects.join(', ') || 'No visible projects'}</p>
             <p>Recorded Astra activity. Unavailable conversations and closures with unknown ancestry may be missing.</p>
-            {briefing.scopeChanged && <p>Some captured sources are outside the currently visible scope.</p>}
+            {briefing.scopeChanged && <p>This briefing is out of date. Get a fresh briefing.</p>}
             {briefing.offline && <p>T3 was offline at capture. Only eligible local evidence is shown.</p>}
             {briefing.partial && <p>Coverage was partial at capture.</p>}
-            {!briefing.groups.length && <p>No new evidence in this briefing’s visible scope.</p>}
+            {!briefing.groups.length && <p>No new evidence in visible work.</p>}
             {briefing.groups.map((group) => (
               <details className="briefingGroup" key={group.id}>
                 <summary>
@@ -2188,6 +2229,10 @@ function Scope({ snap, savePrefs, onClose }: { snap: Snapshot; savePrefs: SavePr
             ? 'Priority projects move up your inbox.'
             : 'Priority threads move up your inbox. Switched-off threads stay out of every list.'}
         </p>
+        <p className="muted">
+          Astra cannot see or continue work in projects and threads that are switched off. Work already assigned there
+          may wait until you switch it on again.
+        </p>
         <input
           className="query"
           type="search"
@@ -2727,8 +2772,8 @@ function Briefing({ task }: { task: Task }) {
 }
 
 function App() {
-  const { snap, notice, savePrefs, act, launch } = useSnapshot()
-  const interrupt = useInterrupt()
+  const { snap, down: inboxDown, notice, savePrefs, act, launch } = useSnapshot()
+  const { chief, put, down } = useChief()
   const [panel, setPanel] = useState<Panel>()
   const [paused, setPaused] = useState<Task>()
   // `open` marks a pick from the queue. It gives way to the next one once T3 resolves it.
@@ -2749,10 +2794,27 @@ function App() {
   const projectOrder = new Map(snap?.projects.map((p, i) => [p.id, i]))
   const projectRank = (t: Task) => projectOrder.get(t.projectId) ?? projectOrder.size
   const pinned = (t: Task) => !!prefs && [t.id, t.projectId].some((id) => prefs.priority.includes(id))
-  const analyzing = tasks.filter((t) => t.analysis === 'pending').length
   const failed = tasks.some((t) => t.analysis === 'failed')
   const agents = tasks.filter((t) => t.judgment?.agent && !isLater(t)).length
   const queue = tasks.filter(isOpen)
+  const unread = (t: Task) => t.state === 'uncertain' && !t.settled && !isLater(t) && t.analysis !== 'failed'
+  // Without a judgment, a configured reader has not reached the conversation yet.
+  const reading = tasks.filter((t) => t.analysis === 'pending' || (unread(t) && !t.judgment && !!snap?.model))
+  const standing = standingOf(
+    chief && { ...chief, down: !!down },
+    snap && {
+      down: inboxDown,
+      online: snap.online,
+      open: queue,
+      later: tasks.filter((t) => isLater(t) && !t.settled),
+      agents,
+      reading: reading.length,
+      failed,
+      unclear: tasks.filter((t) => unread(t) && !reading.includes(t) && prefs?.reviewed?.[t.id] !== t.revision).length,
+    },
+  )
+  const dated = chief?.asks?.filter((a) => a.urgent || a.late) ?? []
+  const [interrupt] = dated
   const want = picked ?? { id: prefs?.selected ?? '', open: true }
   const found = tasks.find((t) => t.id === want.id)
   // A chat that just started can take a moment to reach t3nfold. Nothing else takes its place meanwhile.
@@ -2878,6 +2940,30 @@ function App() {
   }, [])
 
   const laterTasks = tasks.filter(isLater)
+  const banner = interrupt && (
+    <div className="interrupt" role="alert">
+      <p>
+        <strong>
+          {interrupt.urgent ? `Astra needs you by ${stamp(interrupt.by!)}.` : `Astra needed you by ${stamp(interrupt.by!)}. Still open.`}
+        </strong>{' '}
+        {interrupt.text}{dated.length > 1 && ` ${dated.length - 1} more with a deadline.`}
+      </p>
+      <button
+        className="primary"
+        onClick={() => {
+          setPanel((now) => (now?.kind === 'chief' ? now : { kind: 'chief', over: inboxTab }))
+          // The question is on screen once Astra has opened.
+          setTimeout(() => {
+            const field = document.querySelector<HTMLElement>(`[id="ask-${interrupt.id}"] textarea`)
+            field?.scrollIntoView({ block: 'center' })
+            field?.focus()
+          })
+        }}
+      >
+        Answer
+      </button>
+    </div>
+  )
   const row = (name: string, next: Panel) => (
     <button className="item" onClick={() => setPanel(next.kind === 'inbox' ? next : { ...next, over: inboxTab })}>
       {name}
@@ -2952,8 +3038,18 @@ function App() {
       </button>
     </nav>
   )
+  const [answering, setAnswering] = useState('') // the thread being replied to from Astra
+  const request = (t: Task) => (
+    <TaskControls
+      {...shared(t)}
+      open={(kind) => setPanel({ kind, task: t, over: inboxTab })}
+      replying={answering === t.id}
+      reply={(open) => setAnswering(open ? t.id : '')}
+      bringBack={() => bringBack(t)}
+    />
+  )
   return (
-    <>
+    <Banner value={banner}>
       <header>
         <div className="wordmark">
           <svg width="35" height="35" aria-hidden="true" viewBox="0 0 42 42" fill="currentColor">
@@ -2967,16 +3063,7 @@ function App() {
         </div>
         {workspace()}
       </header>
-      {interrupt && (
-        <div className="interrupt" role="alert">
-          <p>
-            <strong>Astra needs you by {stamp(interrupt.by!)}.</strong> {interrupt.text}
-          </p>
-          <button className="primary" onClick={() => setPanel({ kind: 'chief' })}>
-            Answer
-          </button>
-        </div>
-      )}
+      {!panel && banner}
       <main aria-label="Focus mode">
         {!snap ? (
           <Message head={notice ? 't3nfold is unavailable.' : 'Catching up…'} />
@@ -3003,25 +3090,14 @@ function App() {
             <p>It opens here as soon as T3 lists it.</p>
           </Message>
         ) : !task ? (
-          <Message
-            head={
-              failed
-                ? 'Some work still needs review.'
-                : analyzing
-                  ? 'Catching up on your work…'
-                  : 'Your inbox is clear.'
-            }
-          >
-            <p>
-              {failed
-                ? 'The AI could not read every project. See Updates for affected threads.'
-                : analyzing
-                  ? 'Checking what changed and what still needs you.'
-                  : laterTasks.length
-                    ? 'Your remaining tasks are in Later.'
-                    : 't3nfold will show the next decision here.'}
-            </p>
+          <Message head={standing.heading + '.'}>
+            {[...standing.outages, ...standing.notes].map((line) => <p key={line}>{line}</p>)}
             <div className="actions">
+              {standing.state === 'needs' && (
+                <button className="primary" onClick={() => setPanel({ kind: 'chief' })}>
+                  Open Astra
+                </button>
+              )}
               {!!agents && (
                 <button className="primary" onClick={() => setPanel({ kind: 'inbox', tab: 'Agents' })}>
                   Agent work ({agents})
@@ -3130,7 +3206,9 @@ function App() {
               </TaskControls>
             )
           }}
-          notice={interrupt ? 'Astra needs you by ' + stamp(interrupt.by!) + ': ' + interrupt.text : notice}
+          notice={notice}
+          standing={standing}
+          astra={() => setPanel({ kind: 'chief', over: inboxTab })}
           onClose={() => setPanel(undefined)}
         />
       )}
@@ -3151,7 +3229,9 @@ function App() {
           onClose={close}
         />
       )}
-      {panel?.kind === 'chief' && <ChiefChat onClose={close} />}
+      {panel?.kind === 'chief' && (
+        <ChiefChat chief={chief} put={put} down={down} standing={standing} request={request} onClose={close} />
+      )}
       {panel?.kind === 'answer' && <Answer task={panel.task} act={act} onClose={close} />}
       {(panel?.kind === 'delegate' || panel?.kind === 'proposal') && (
         <Compose task={panel.kind === 'proposal' ? panel.task : live(panel.task)}
@@ -3218,7 +3298,7 @@ function App() {
           ))}
         </Dialog>
       )}
-    </>
+    </Banner>
   )
 }
 

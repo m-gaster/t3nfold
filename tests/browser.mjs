@@ -16,14 +16,15 @@ const home = mkdtempSync(join(tmpdir(), 'relay-qa-'))
 writeFileSync(join(home, 'session'), 'fixture')
 const shots = process.env.RELAY_SHOTS
 if (shots) mkdirSync(shots, { recursive: true })
-const base = 'http://127.0.0.1:4197'
+const port = process.env.RELAY_TEST_PORT || '4197' // another checkout may be testing on 4197
+const base = 'http://127.0.0.1:' + port
 const t3 = await startT3(home)
 const codex = await startCodex(home)
 let server, browser
 async function start() {
   // HOME points at the fixture, so this Relay cannot find the real T3.
   server = spawn(process.execPath, ['--experimental-sqlite', 'build/src/server.js'], {
-    env: { ...process.env, ...codex.env, HOME: home, RELAY_MODEL: '', RELAY_SUPERVISOR: '', RELAY_HOME: home, RELAY_PORT: '4197' },
+    env: { ...process.env, ...codex.env, HOME: home, RELAY_MODEL: '', RELAY_SUPERVISOR: '', RELAY_HOME: home, RELAY_PORT: port },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   await Promise.race([
@@ -512,7 +513,7 @@ try {
   assert.notEqual(refused.commandId, sent.commandId)
 
   // Redirect, delegate and stop running work
-  await head.filter({ hasText: 'inbox is clear' }).waitFor()
+  await head.filter({ hasText: 'No requests in visible work' }).waitFor()
   await key('i')
   await press('Running')
   await inbox.locator('.row', { hasText: 'Update the import guide' }).first().focus()
@@ -586,7 +587,7 @@ try {
   assert.equal(t3.calls.at(-1).type, 'thread.settle')
   assert.equal(t3.calls.at(-1).threadId, 'run')
   assert.equal((await state()).tasks.find((t) => t.id === 'fixture/run').settled, true)
-  await shows('inbox is clear')
+  await shows('No requests in visible work')
   await key('Meta+k')
   await p.locator('#query').fill('Update the import guide')
   await p.locator('.row', { hasText: 'Settled:' }).waitFor()
@@ -633,7 +634,7 @@ try {
   await p.locator('main', { hasText: 'Review the setup guide' }).waitFor()
 
   // Exercise the real development proxy with both loopback addresses and the isolated T3.
-  process.env.RELAY_PORT = '4197'
+  process.env.RELAY_PORT = port
   const dev = await createServer({ server: { port: 0, hmr: false } })
   try {
     await dev.listen()
@@ -683,7 +684,8 @@ try {
   await stop()
   await start()
   await p.reload()
-  await shows('inbox is clear')
+  await shows('Cannot confirm requests in visible work') // Astra needs operate access
+  await p.locator('main', { hasText: 'Astra cannot reach T3.' }).waitFor()
   await key('i')
   await press('Running')
   await p.locator('.row', { hasText: 'Update the import guide' }).first().click()

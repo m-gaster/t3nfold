@@ -22,6 +22,11 @@ const state = {
 }
 const url = 'https://app.t3.codes/threads/fixture/astra'
 let chief = { online: true, status: 'idle', messages: [], pending: [], summary: '' }
+// The service adds the age of its last checks.
+const fresh = () => {
+  const now = new Date().toISOString()
+  return { check: { at: now, gaps: [], incomplete: false, fresh: 0 }, now, inbox: now, ...chief }
+}
 let respond // overrides the next POST: { status, body }, or 'drop' to lose the response
 const posts = []
 // The first message starts the conversation, which T3 lists a moment later. Later ones join it.
@@ -56,7 +61,7 @@ try {
       if (now) return route.fulfill({ status: now.status, json: now.body })
       chief = 'summary' in body ? { ...chief, summary: body.summary } : { ...chief, ...deliver(body) }
     }
-    return route.fulfill({ json: chief })
+    return route.fulfill({ json: fresh() })
   })
   const shot = async (name) => {
     if (!shots) return
@@ -72,7 +77,7 @@ try {
 
   // Reachable with no tasks, by button and by key.
   await page.goto(base)
-  await page.getByText('Your inbox is clear.').waitFor()
+  await page.getByRole('main').getByText('No requests in visible work.').waitFor()
   await shot('chief-clear')
   await page.getByRole('button', { name: 'Give Astra an objective' }).click()
   await panel.getByText('What should Astra take on?').waitFor()
@@ -278,7 +283,7 @@ try {
   assert.deepEqual({ ...posts.at(-1), command: '' }, { text: 'Approved.', command: '', ask: 'a1', approve: true })
   chief = { ...chief, asks: [later] }
   await question.waitFor({ state: 'detached' })
-  await panel.getByRole('button', { name: 'Questions and decisions · 1 question, 1 to read' }).click()
+  await panel.getByRole('button', { name: 'Questions and decisions · 1 to read' }).click()
   await panel.getByText('The old API leaks memory.').waitFor()
   await panel.getByText('“Keep the 30-day default.”').waitFor()
   await shot('chief-briefing')

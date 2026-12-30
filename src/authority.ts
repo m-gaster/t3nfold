@@ -108,6 +108,10 @@ export class Authority {
   get asks() {
     return this.open.filter((c) => c.route === 'ask' && !c.answer && !this.idle(c))
   }
+  /** Unsettled, but with nothing for the owner to answer now. */
+  get held() {
+    return this.open.filter((c) => c.route === 'review' || (c.route === 'ask' && (!!c.answer || !!this.idle(c))))
+  }
   private idle({ project, issue }: Choice) {
     return issue ? this.store.get('idle/' + project + '/' + issue, '') : ''
   }

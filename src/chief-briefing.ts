@@ -164,12 +164,34 @@ export class ChiefBriefings {
     }
     const view = this.project(packet)
     view.offline = !this.online()
-    view.partial = view.offline || this.memory.hasUncapturedBriefingEntries(projects, packet.changes)
+    view.partial = view.offline || this.missing(scope, projects, packet.changes)
     for (const group of view.groups) group.verification = statuses.get(group.id) ?? group.verification
     packet.frozen = view
     this.store.set('chief/briefing/' + id, packet)
     this.store.set('chief/latest-briefing/' + session, id)
     return view
+  }
+
+  /** Records that cannot be opened for a reason other than the owner's exclusions. */
+  private missing(scope: ReturnType<ChiefBriefings['scope']>, projects: string[], found: number[]) {
+    const excluded = this.memory.briefingEntries(projects, scope.threadProjects)
+      .filter((row) => this.closedElsewhere(scope, row)).map((row) => row.id)
+    return this.memory.hasUncapturedBriefingEntries(projects, [...found, ...excluded])
+  }
+
+  /** A closure is hidden with the conversation that started its worker. */
+  private closedElsewhere(scope: ReturnType<ChiefBriefings['scope']>, row: Entry) {
+    const checked = row.kind === 'verified' ? this.receipt(row) : undefined
+    return !!checked?.closed && !!checked.details?.ancestors.some((id) => scope.excludedThreads.has(id))
+  }
+
+  /** What the page says about records without capturing a briefing. */
+  survey() {
+    const scope = this.scope()
+    const projects = [...scope.projects.keys()]
+    const found = this.sources(scope, projects).filter(({ row }) => !row.reviewed).map(({ row }) => row.id)
+    // Every conversation is missing while T3 is offline, which the page reports by itself.
+    return { fresh: found.length, incomplete: this.online() && this.missing(scope, projects, found) }
   }
 
   private saved(id: string, session: string) {
@@ -365,7 +387,7 @@ export class ChiefBriefings {
 
   forDelivery(id: string, session: string) {
     const visible = this.open(id, session)
-    if (visible.scopeChanged || !this.saved(id, session)?.frozen) throw Error('Briefing coverage changed. Request a fresh briefing.')
+    if (visible.scopeChanged || !this.saved(id, session)?.frozen) throw Error('This briefing is out of date. Request a fresh briefing.')
     return visible
   }
 

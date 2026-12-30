@@ -1843,7 +1843,7 @@ test('manual mode and exclusion refuse decisions, pauses and instructions before
     { excludedThreads: [f.leader] },
   ]) {
     f.chief.store.set('prefs', { ...original, ...change })
-    await refused(/Manual or excluded/)
+    await refused(/Not permitted here/)
   }
   f.chief.store.set('prefs', original)
   assert.deepEqual(written(), before)
@@ -2311,4 +2311,125 @@ test('unconfirmed speech expires with its session or process, and is reported in
   await chief.owner('Carry on.', id)
   const launch = f.fleet.applied.get(id)!.action
   assert.match('text' in launch ? launch.text : '', new RegExp(`"spoken":\\[\\{"id":"${landed}"`))
+})
+
+const gapsOf = (chief: Chief) => [...chief.view().check.gaps].sort()
+
+test('each gap in active coverage is reported by itself and clears when that part is read again', async (t) => {
+  const f = await governed(t)
+  const { thread } = await f.edit()
+  const saved = structuredClone(f.fleet.thread(thread))
+  assert.equal(f.chief.view().check.at, undefined, 'nothing is claimed before the first check')
+  await f.chief.tick()
+  assert.deepEqual(gapsOf(f.chief), [])
+  assert.ok(f.chief.view().check.at)
+
+  // Losing the worker and the tracker are two separate outages.
+  f.fleet.remote.delete(thread)
+  await f.chief.tick()
+  assert.deepEqual(gapsOf(f.chief), ['worker'])
+  const issue = f.tracker.issues.get(f.issue.id)!
+  f.tracker.issues.delete(issue.id)
+  f.fleet.remote.set(thread, saved)
+  await f.chief.tick()
+  assert.deepEqual(gapsOf(f.chief), ['tracker'])
+  f.tracker.issues.set(issue.id, issue)
+  f.fleet.thread(thread).status = 'unknown'
+  await f.chief.tick()
+  assert.deepEqual(gapsOf(f.chief), ['worker'])
+  f.fleet.thread(thread).status = 'running'
+  await f.chief.tick()
+  assert.deepEqual(gapsOf(f.chief), [])
+
+  const down = t.mock.method(Beads.prototype, 'ready', async () => { throw Error('/private/path: tracker secret') })
+  await f.chief.tick()
+  assert.deepEqual(gapsOf(f.chief), ['tracker'])
+  assert.ok(!JSON.stringify(f.chief.view().check).includes('secret'))
+  // A tracker that was not read again stays an outage while Astra's own conversation is missing too.
+  const leader = structuredClone(f.fleet.thread(f.leader))
+  f.fleet.remote.delete(f.leader)
+  await f.chief.tick()
+  assert.deepEqual(gapsOf(f.chief), ['conversation', 'tracker'])
+  down.mock.restore()
+  f.fleet.remote.set(f.leader, leader)
+  await f.chief.tick()
+  assert.deepEqual(gapsOf(f.chief), [])
+})
+
+test('excluded work gives no sign of itself in what the page reads', async (t) => {
+  const f = await governed(t)
+  const { thread } = await f.edit()
+  await f.chief.tick()
+  const { store } = f.chief
+  const original = store.prefs()
+  f.fleet.remote.delete(thread)
+  store.set('prefs', { ...original, excludedThreads: [thread] })
+  await f.chief.tick()
+  assert.deepEqual(gapsOf(f.chief), [], 'an excluded worker is not reported as lost')
+
+  store.set('prefs', original)
+  await f.decide('ask', { decision: 'later' })
+  t.mock.method(Beads.prototype, 'ready', async () => { throw Error('down') })
+  await f.chief.tick()
+  assert.ok(gapsOf(f.chief).includes('tracker'))
+  store.set('prefs', { ...original, excludedProjects: [project] })
+  const view = f.chief.view()
+  assert.deepEqual([view.asks, view.held, gapsOf(f.chief)], [[], [], []], 'an exclusion applies before the next check')
+  await f.chief.tick()
+  assert.deepEqual(gapsOf(f.chief), [])
+  for (const word of ['excluded', 'Excluded', f.issue.id, f.issue.title])
+    assert.ok(!JSON.stringify({ ...f.chief.view(), messages: [] }).includes(word), word)
+})
+
+test('missing history stays reported through review and restart, apart from active coverage', async (t) => {
+  const f = await governed(t)
+  await f.edit()
+  await f.chief.tick()
+  assert.equal(f.chief.view().check.incomplete, false)
+  const gone = environment + '/gone'
+  f.chief.memory.record({ project, issue: f.issue.id, thread: gone, kind: 'note', text: 'Earlier work.' })
+  await f.chief.tick()
+  assert.deepEqual([f.chief.view().check.incomplete, gapsOf(f.chief)], [true, []])
+  const { briefing } = await f.chief.requestBriefing(randomUUID())
+  await f.chief.reviewBriefing(briefing!.id, briefing!.evidence.map((e) => e.id))
+  assert.equal(f.chief.view().check.incomplete, true)
+  const chief = f.restart()
+  await chief.tick()
+  assert.equal(chief.view().check.incomplete, true)
+
+  // The conversation is listed again, so its record can be read.
+  f.fleet.remote.set(gone, { ...structuredClone(f.fleet.thread(f.leader)), id: gone, messages: [] })
+  await chief.tick()
+  assert.equal(chief.view().check.incomplete, false)
+  // Hidden by the owner is not lost.
+  f.fleet.remote.delete(gone)
+  chief.store.set('prefs', { ...chief.store.prefs(), excludedThreads: [gone] })
+  await chief.tick()
+  assert.equal(chief.view().check.incomplete, false)
+})
+
+test('the page learns of overdue questions, held work, refused messages and whose worker waits', async (t) => {
+  const f = await governed(t)
+  const { thread } = await f.edit()
+  const now = Date.now()
+  await f.decide('ask', interrupting())
+  const [ask] = f.chief.view().asks
+  assert.deepEqual([ask.urgent, ask.late], [true, false])
+  const clock = t.mock.method(Date, 'now', () => now + 7200000)
+  assert.deepEqual(f.chief.view().asks.map((a) => [a.urgent, a.late]), [[false, true]])
+  clock.mock.restore()
+  await f.answer('Use the old format.')
+  assert.deepEqual(f.chief.view().asks, [])
+  assert.deepEqual(f.chief.view().held.map((h) => h.why), ['answered'])
+
+  f.fleet.thread(thread).pending = [{ id: 'r', kind: 'approval', text: 'Run the export?' }] as unknown as Thread['pending']
+  await f.fleet.refresh()
+  assert.deepEqual(f.chief.view().workers, { [thread]: f.issue.id })
+
+  assert.deepEqual(f.chief.view().sends, [])
+  f.fleet.loseNext = 'before dispatch'
+  await f.say('Keep the header row.').catch(() => {})
+  assert.deepEqual(f.chief.view().sends, [{ text: 'Keep the header row.', refused: false }])
+  await f.chief.tick()
+  assert.deepEqual(f.chief.view().sends, [])
 })

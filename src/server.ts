@@ -48,6 +48,9 @@ createServer(async (req, res) => {
     res.writeHead(status, { 'content-type': 'application/json' })
     res.end(JSON.stringify(data))
   }
+  // The page learns the age of both checks here, because /api/state sends nothing when nothing changed.
+  const page = (view: ReturnType<Chief['view']>) =>
+    end(200, { ...view, now: new Date().toISOString(), inbox: observer.index.lastSync })
   const origin = 'http://' + host
   if (
     req.headers.host !== host ||
@@ -61,7 +64,7 @@ createServer(async (req, res) => {
     if (path === '/') res.setHeader('Set-Cookie', cookie + '; HttpOnly; SameSite=Strict; Path=/api')
     if (path.startsWith('/api/') && !req.headers.cookie?.split('; ').includes(cookie)) return end(401, null)
     if (req.method === 'GET') {
-      if (path === '/api/chief') return end(200, chief.view())
+      if (path === '/api/chief') return page(chief.view())
       const asset = assets.get(path)
       if (asset) {
         res.setHeader('content-type', asset[1])
@@ -100,21 +103,20 @@ createServer(async (req, res) => {
       const data = JSON.parse(body)
       if (path === '/api/chief') {
         try {
-          if (typeof data.briefing === 'string') return end(200, await chief.requestBriefing(data.briefing))
+          if (typeof data.briefing === 'string') return page(await chief.requestBriefing(data.briefing))
           if (typeof data.reviewBriefing === 'string')
-            return end(200, await chief.reviewBriefing(data.reviewBriefing, data.sources))
-          if (typeof data.feedback === 'string') return end(200, await chief.feedback(data.feedback, data.command))
+            return page(await chief.reviewBriefing(data.reviewBriefing, data.sources))
+          if (typeof data.feedback === 'string') return page(await chief.feedback(data.feedback, data.command))
           if (typeof data.summary === 'string') await chief.editSummary(data.summary)
           else
-            return end(
-              200,
+            return page(
               await chief.owner(
                 data.text,
                 data.command,
                 typeof data.ask === 'string' ? { ask: data.ask, approve: data.approve === true } : undefined,
               ),
             )
-          return end(200, chief.view())
+          return page(chief.view())
         } catch (e) {
           return end(e instanceof Rejected ? 409 : 502, { error: (e as Error).message })
         }

@@ -1,6 +1,14 @@
-# Returning to Astra: design proposal (t3nfold-o1u.15)
+# Returning to Astra (t3nfold-o1u.15)
 
-Status: final design revision, for fresh independent review, 2026-12-30. It replaces the version at `bbcf987`, and the page it describes is the one at `bff539c`, which includes Talk. Nothing here is built.
+Status, 2026-12-30: the design is accepted and is being built in stages on `chief/experience`. The faults and measurements below describe the page at `bff539c`, before any stage.
+
+| Stage | State |
+| --- | --- |
+| 1. State | Built. See [What each stage showed](#what-each-stage-showed) |
+| 2. Pages and layout | Not started |
+| 3. Evidence | Not started |
+| 4. Redirect | Not started |
+| 5. Grouping | Not started |
 
 **Settled since the first review**
 
@@ -9,13 +17,18 @@ Status: final design revision, for fresh independent review, 2026-12-30. It repl
 3. "Return to experiment" means both: reopening a test setup at the same place, and a reviewed setup returning with new work on its issue.
 4. A question past its deadline keeps its banner everywhere.
 5. The page speaks only for visible work and never hints that something is excluded.
-6. There is no way to waive a coverage gap. Missing coverage stays on the page.
+6. There is no way to waive a coverage gap. Lost history and lost coverage of active work are different things, and each stays on the page until it is restored.
 7. Leaving Astra ends Talk. A notice about unsent words stays.
 8. Work is built in five stages, with grouping last.
 
 ## What is wrong now
 
-The return to design for is about 150 mechanical records, dozens of automated turns and no decision waiting. I measured it with mocked data in Chromium. Heights are in pixels. The page code is the same at `4d8d8b1` and `bff539c`.
+The return to design for is about 150 mechanical records, dozens of automated turns and no decision waiting. It has two sources, and neither is the mock:
+
+- The overseeing Astra supplied record R291 from the real session. Its text is not in the evidence I was given, so I cite it without describing it.
+- [SUPERVISION-EVALUATION.md](SUPERVISION-EVALUATION.md) studies the same supervision against primary records.
+
+Everything measured below uses invented data of that size. I measured it with mocked data in Chromium. Heights are in pixels. The page code is the same at `4d8d8b1` and `bff539c`.
 
 | Open | Phone 390 × 844: conversation | Phone: bottom of Send | Desktop 1360 × 850: conversation | Desktop: bottom of Send |
 | --- | --- | --- | --- | --- |
@@ -45,7 +58,7 @@ One function decides this for Astra, Focus and Inbox. The first matching state w
 | **Needs you** | An unanswered question, late or not. A request in Astra's own thread. Anything open in the Inbox, including a waiting worker. A spoken message that did not reach Astra | The first item, then "2 more" |
 | **Cannot confirm** | See the list below | "Cannot confirm requests in visible work" and the cause |
 | **On hold** | A question on paused work, an answer Astra has not yet recorded, a choice awaiting review, or a live request the owner put in Later | "No requests to answer in visible work. 1 question is on hold." |
-| **Quiet** | None of the above | "No requests in visible work." |
+| **Quiet** | None of the above | "No requests in visible work." If history is incomplete: "No requests in visible work, but its history is incomplete." |
 
 Order within **Needs you**: question before its deadline, late question, Astra's own request, unsent message, then the Inbox in its present order. One thread is counted once.
 
@@ -57,7 +70,11 @@ Order within **Needs you**: question before its deadline, late question, Astra's
 - Astra's thread is missing, unknown or stopped by an error.
 - A message to Astra or to one of its workers is unconfirmed. The card says whether it will be retried. Typed ones are. Spoken ones are not.
 - The Inbox is still being read, could not be read, or contains an unclear conversation.
-- Some recorded activity is missing, so coverage is partial. This lasts as long as the gap does. The owner cannot dismiss it.
+- An active assignment has no readable worker: its thread is missing, its state is unknown, or it no longer matches the assignment.
+
+Each cause is a line of its own. It goes when that thing is next read successfully, and the others stay.
+
+**Incomplete history is separate.** An old record whose conversation is gone says nothing about whether active work is waiting, so it does not cause **Cannot confirm**. It does stop the page from giving an unqualified quiet: the heading says that the history is incomplete, and the fixed sentence below stays under every state. Review, restart and time do not clear it. Only restoring the conversation does. The owner cannot dismiss it.
 
 If something needs the owner and coverage is also incomplete, the item shows with the cause beneath it. Agent suggestions, information, Later items without a request, and objectives not verified at capture never block Quiet. Each adds one line with a count.
 
@@ -172,7 +189,8 @@ Expected heights on a phone, to be measured when built:
 | --- | --- | --- | --- | --- | --- | --- |
 | 360 × 640 | 44 | 100 | 60 | 44 | 56 | 336 |
 | 390 × 500 | 44 | 44 | 60 | 44 | 56 | 252 |
-| 844 × 390 | 44 | 44 | 20 | 44 | 56 | 182 |
+| 844 × 390 | 44 | 44 | 60 | 44 | 56 | 142 |
+| 360 × 380, keyboard open | 44 | 44 | 60 | 44 | 56 | 132 |
 
 Resizing changes only the layout. It must not reset the panel, draft, focus, scroll position or Talk.
 
@@ -186,7 +204,7 @@ Each stage is its own reviewed commit series, with its cases passing before the 
 | --- | --- | --- | --- |
 | 1. State | State rules, card, banner, worker waits, wording, exclusions. The card starts in the present side panel. Focus and Inbox get the corrected empty text | `src/chief.ts`, `src/chief-briefing.ts`, `src/chief-memory.ts`, `src/server.ts`, `web/attention.ts` (new, with a table test), `web/main.tsx` | 2 to 7 |
 | 2. Pages and layout | Astra first, card moved to the page, last exchange, panels, phone layout, Talk, drafts | `web/main.tsx`, `web/style.css`, `web/index.html` | 1, 19 to 25 |
-| 3. Evidence | Comparison, review scope, addresses, whole setups | `src/server.ts`, `src/chief-briefing-synthesis.ts`, `web/main.tsx` | 10 to 16 |
+| 3. Evidence | Comparison, review scope, addresses. Whole setups on the page. Sending them whole belongs to t3nfold-xhh, which owns `src/chief-briefing-synthesis.ts` | `src/server.ts`, `web/main.tsx` | 10 to 16 |
 | 4. Redirect | Label, own draft, recorded result | `web/main.tsx`, `src/chief.ts` | 17, 18 |
 | 5. Grouping | Fixed line, stored record number, groups | `src/chief-protocol.ts`, `src/chief.ts`, `src/chief-memory.ts`, `web/main.tsx` | 8, 9 |
 
@@ -196,11 +214,24 @@ Grouping is measured by itself: rows and screens of conversation before and afte
 
 No new dependency or table. Links, authority, review and dispatch rules do not change.
 
-**t3nfold-xhh** owns the backend causes and `web/verification-label.ts`. This work imports the helper, and adds no wording. Present labels stay until xhh is integrated.
+**t3nfold-xhh** owns the backend causes, the cleaning of tracker error text, the briefing synthesis and `web/verification-label.ts`. This work imports the helper, and adds no wording. Present labels stay until xhh is integrated.
+
+## What each stage showed
+
+All figures here come from mocked or isolated runs on 2026-12-30.
+
+### Stage 1: state
+
+- `tests/attention.test.ts` covers the state table. Four tests in `tests/chief.test.ts` cover the service: separate outages that clear one at a time, exclusion without a trace, history that stays incomplete through review and restart, and late, held and unconfirmed items.
+- `tests/experience-browser.mjs` covers the page: each state on Astra, Focus and Inbox, a service that stops answering, approval of a waiting worker from the card, and a missed deadline on every page and in a dialog.
+- With a late banner, a question and Talk's longest notice, **Answer**, **End conversation**, the composer and Send are all in reach at the seven sizes. The conversation is only 88 pixels high in that case. Stage 2 has to fix that.
+- Talk's notice wraps to three lines and then scrolls.
+- With a read-only T3 grant the page says "Astra cannot reach T3", because Astra needs permission to act.
+- Exclusion wording was removed from five messages in `src/chief.ts` and `src/chief-briefing.ts` and one on the page. A briefing whose scope changed is still refused.
 
 ## Acceptance criteria
 
-All use mocked responses, or the isolated service with the stand-in T3. None uses live data. Sizes are 1360 × 850, 1024 × 768, 390 × 844, 360 × 640, 390 × 500 and 844 × 390.
+All use mocked responses, or the isolated service with the stand-in T3. None uses live data. Sizes are 1360 × 850, 1024 × 768, 390 × 844, 360 × 640, 390 × 500, 844 × 390 and 360 × 380. The last stands for a small phone with its keyboard open. From stage 1 on, the composer and Send must be in reach at all of them with a late banner and Talk on.
 
 | # | Case | Must hold |
 | --- | --- | --- |
@@ -208,7 +239,7 @@ All use mocked responses, or the isolated service with the stand-in T3. None use
 | 2 | Each condition in the state table, alone and with 150 records | The stated heading. The quiet heading appears nowhere on Astra, Focus or Inbox except in Quiet |
 | 3 | Going stale: stop T3, break the tracker, stop only the Inbox's reads, stop answering the page, then restore each | Quiet disappears once the matching limit passes: 60 seconds, 90 for the Inbox, 15 for the page. The page may take one more poll. It returns only after the failed read succeeds |
 | 4 | Excluded project and thread, each with a request, a failed check and an unread tracker. Also a thread excluded after assignment and after capture | Page and `/api/chief` match a run without them, apart from text already in the conversation. No wording hints at exclusion. The settings line is present with and without exclusions |
-| 5 | Records in a missing thread | **Cannot confirm** and the fixed sentence, still there after review and restart, with nothing to dismiss it. The page and `/api/chief` contain neither the thread ID nor its text |
+| 5 | Records in a missing thread, then the thread restored | The qualified quiet heading and the fixed sentence, still there after review and restart, with nothing to dismiss them, and gone once restored. An active worker that is missing gives **Cannot confirm** instead. The page and `/api/chief` contain neither the thread ID nor its text |
 | 6 | A question passes its deadline | The banner stays on Astra, Focus, Inbox and in an open dialog, and after a restart. It ends on answer |
 | 7 | Worker waits before Astra has asked | On the card and in Inbox once each, with its issue ID. Approving reaches that thread |
 | 8 | Mixed turns: routine, failed check, blocker, refusal, setup, direct reply, acknowledgement, spoken, interrupted by the owner, missing provenance, copied fixed line, altered start | Only the fully routine ones are grouped. Each other text is visible without a click |
@@ -225,7 +256,7 @@ All use mocked responses, or the isolated service with the stand-in T3. None use
 | 19 | Reload with a message, an answer, feedback and an unconfirmed send | All drafts return. The retry uses the same command ID |
 | 20 | Every size, every panel, with a late banner, a **Needs you** card with its answer form, Talk on with its longest notice, feedback open and the summary editor open | Banner, **Answer**, composer, Send, End and the whole Talk notice can be reached without page scroll. The question can be read in full and answered. No sideways scroll |
 | 21 | Narrow, 750 high or more, panel open, everything in case 20 | Conversation at least 160 pixels high |
-| 22 | Under 750 high, everything in case 20 | Status, Conversation and the panel are each one tap away, and whichever is shown is at least 150 pixels high |
+| 22 | Under 750 high, everything in case 20 | Status, Conversation and the panel are each one tap away, and whichever is shown is at least 130 pixels high |
 | 23 | Resize 390 × 844 to 390 × 500 to 844 × 390 and back, while typing, with a panel open and Talk on | Same text, cursor, panel, record and reading position. Talk is still the same session |
 | 24 | Longest Talk notices: a long sentence, a failed message, an ending with unsent words | Full text can be read. The unsent warning is still there after visiting Focus and reloading |
 | 25 | Feedback | Closed at first, saved or dismissed once, sends no message |

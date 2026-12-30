@@ -72,7 +72,7 @@ try {
   const composer = dialog.getByLabel('Message to Astra')
   await composer.fill('Make the CSV export match the documented filter.')
   await composer.press('Enter')
-  await dialog.getByRole('link', { name: 'Open in T3' }).waitFor()
+  await dialog.locator('.subnav').getByRole('link', { name: 'Open in T3' }).waitFor()
   const session = fixture.calls.find((call) => call.tag === 'orchestration.launchThread').threadId
   const get = async () => (await page.request.get(base + '/api/chief')).json()
   const post = (data) => page.request.post(base + '/api/chief', { data, headers: { origin: base } })
@@ -325,7 +325,7 @@ try {
   await start()
   await page.reload()
   await page.getByRole('button', { name: 'Talk to Astra' }).first().click()
-  await dialog.getByRole('link', { name: 'Open in T3' }).waitFor()
+  await dialog.locator('.subnav').getByRole('link', { name: 'Open in T3' }).waitFor()
   await dialog.getByRole('button', { name: /Briefing sources/ }).click()
   await collapsedVerification()
   assert.equal((await get()).briefing.id, stale.id)
