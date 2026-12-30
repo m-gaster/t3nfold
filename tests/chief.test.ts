@@ -2055,10 +2055,22 @@ test('agent evidence is delivered once, keeps its ID to itself and expires inste
   assert.equal(sent(late), 0)
   assert.equal(chief.memory.recent([project], 99, 'delivery refused').filter((e) => e.ref === late).length, 0)
 
+  // Manual mode settles an unsent message once. It is not retried, and the page shows no error about it on each check.
+  const held = randomUUID()
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(chief.agent('Held report', held), /Connection lost/)
   const prefs = chief.store.prefs()
   chief.store.set('prefs', { ...prefs, supervision: { ...prefs.supervision, mode: 'manual' } })
-  await assert.rejects(chief.agent('Report', randomUUID()), /Manual/)
-  assert.equal(chief.memory.recent([project], 9, 'agent message').length, 2)
+  for (let check = 0; check < 2; check++) {
+    await chief.tick()
+    assert.equal(chief.view().error, '')
+  }
+  for (const again of [held, held, randomUUID()]) await assert.rejects(chief.agent('Held report', again), /Manual/)
+  assert.deepEqual([chief.view().error, sent(held)], ['', 0])
+  chief.store.set('prefs', prefs)
+  await chief.tick()
+  assert.equal(sent(held), 0, 'leaving manual mode does not send it late')
+  assert.equal(chief.memory.recent([project], 9, 'agent message').length, 3)
 })
 
 test('an agent cannot start or replace the conversation, or use an ID that feedback already has', async (t) => {

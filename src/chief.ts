@@ -257,7 +257,12 @@ export class Chief {
         this.reject(d, 'New owner instructions superseded this update')
         return
       }
-      this.permitted(t, '')
+      try {
+        this.permitted(t, '')
+      } catch (e) {
+        if (d.origin === 'event') throw e
+        return this.reject(d, error(e)) // Settled once, so later checks do not repeat it on the page.
+      }
     }
     let action = a
     if (d.origin === 'briefing' && a.type === 'reply') {
