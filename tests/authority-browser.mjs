@@ -69,7 +69,10 @@ try {
   })
   await page.locator('.interrupt').getByRole('button', { name: 'Answer' }).click()
   await panel.getByText('The nightly export fails.').waitFor()
-  if (process.env.RELAY_SHOTS) await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'authority.png') })
+  if (process.env.RELAY_SHOTS) {
+    await page.waitForTimeout(400) // let the entrance animation finish
+    await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'authority.png') })
+  }
   await panel.getByRole('button', { name: /^Approve “schema”/ }).click()
   await panel.locator('.chief-user', { hasText: 'Approved.' }).waitFor()
   await panel.locator('.chief-ask').waitFor({ state: 'detached' })

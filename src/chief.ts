@@ -28,6 +28,8 @@ type Delivery = {
   request?: string
   sent?: boolean
   rejected?: string
+  /** Why this must not be sent any more. Kept until T3 shows whether it had already arrived. */
+  superseded?: string
 }
 const criteria = (i: Issue) => [i.title, i.description, i.acceptance_criteria].join('\n')
 const required = (s?: string) => {
@@ -188,6 +190,23 @@ export class Chief {
       })
     })
   }
+  /** Decided by the original assignment, so a correction cannot widen or hide what the worker may change. */
+  private writable(d: Delivery) {
+    const launch = this.deliveries.find((x) => x.action.type === 'delegate' && x.target.id === d.target.id)
+    return !(launch ?? d).readOnly
+  }
+  /** Marks unconfirmed messages so that no later retry sends them, even once a hold or pause has ended. */
+  private supersede(reason: string, match: (d: Delivery) => boolean) {
+    const old = this.deliveries.filter(
+      (d) => d.origin === 'worker' && d.action.type !== 'stop' && !d.sent && !d.rejected && match(d),
+    )
+    for (const d of old) this.save(Object.assign(d, { superseded: reason }))
+    return old
+  }
+  /** Settles them now if T3 can be read. Otherwise the next check does. Nothing is sent either way. */
+  private async retire(old: Delivery[]) {
+    for (const d of old) await this.deliver(d).catch(() => {})
+  }
   /** Sends for a waiting caller, who sees a refusal directly and needs no wake about it. */
   private async dispatch(d: Delivery) {
     try {
@@ -225,6 +244,11 @@ export class Chief {
         return
       }
     }
+    if (d.superseded) {
+      this.reject(d, d.superseded)
+      this.settle('refused/' + d.id, 'superseded')
+      return
+    }
     if (d.origin === 'event') {
       if (d.generation !== this.generation) {
         this.reject(d, 'New owner instructions superseded this update')
@@ -259,7 +283,7 @@ export class Chief {
       const subject = await this.subject(link.project, i)
       try {
         if (subject.status === 'deferred') throw Error(paused(subject))
-        if (a.type === 'delegate' && !d.readOnly) this.unheld(link.project, i.id)
+        if (this.writable(d)) this.unheld(link.project, i.id)
         this.permitted(t, criteria(subject) + '\n' + (d.request ?? ('text' in a ? a.text : '')), subject)
       } catch (e) {
         this.reject(d, error(e))
@@ -688,7 +712,7 @@ export class Chief {
           (d) =>
             d.origin === 'worker' &&
             d.action.type === 'delegate' &&
-            d.sent &&
+            (d.sent || this.fleet.threads.some((t) => t.id === d.target.id)) &&
             d.target.id === required(r.thread) &&
             d.target.projectId === project,
         )
@@ -702,10 +726,15 @@ export class Chief {
           },
           id,
           action: { type: 'stop' },
+          // The launch may have been withdrawn after it reached T3. That must not affect its stop.
           sent: false,
+          rejected: undefined,
+          superseded: undefined,
           generation: this.generation,
         }
+        let old: Delivery[] = []
         this.transaction(() => {
+          old = this.supersede('A later stop replaced it', (x) => x.target.id === d.target.id)
           this.save(d)
           this.memory.record({
             project,
@@ -716,6 +745,7 @@ export class Chief {
             text: r.text || op,
           })
         })
+        await this.retire(old)
         await this.dispatch(d)
         if (d.target.runId) this.settle('obsolete/' + d.target.id + '/' + d.target.runId, id)
         return { result: { thread: r.thread, id } }
@@ -885,6 +915,7 @@ export class Chief {
       this.permitted(row, criteria(subject) + '\n' + wanted, subject)
       if (['follow', 'redirect'].includes(op)) {
         if (row.id !== r.thread) throw Error('Use the current assignment thread')
+        if (this.writable(latest)) this.unheld(project, issue)
         const id = randomUUID()
         const action: Action = {
           type: 'reply',
@@ -1022,7 +1053,7 @@ export class Chief {
     const ask = route === 'ask' ? { by: r.by && new Date(r.by).toISOString(), cost: r.cost, rule: r.rule } : {}
     // Withdrawing or raising the question again also ends an earlier approval.
     if (old?.rule && route !== 'proceed') this.authority.approve(old, false)
-    return this.authority.record({
+    const next = {
       project, issue: i?.id, decision, route, text, reason, owner, evidence: evidence.map(required), ...ask,
       irreversible: r.irreversible === true || (old?.route === 'review' && old.irreversible) || undefined,
       disagreement: r.disagreement,
@@ -1031,7 +1062,19 @@ export class Chief {
       criteria: i && criteria(i),
       generation: this.generation,
       answer: route === 'proceed' || route === 'withdraw' ? answer : undefined,
+    }
+    let result: Choice
+    let unsent: Delivery[] = []
+    this.transaction(() => {
+      result = this.authority.record(next)
+      if (i && ['ask', 'review'].includes(route))
+        unsent = this.supersede(
+          `"${decision}" was raised first`,
+          (d) => d.target.projectId === project && d.issue === i.id && this.writable(d),
+        )
     })
+    await this.retire(unsent)
+    return result!
   }
   /** Beads holds the pause, so queued messages and reassignment stay blocked across restarts. Runs are stopped separately. */
   private async pause(project: string, r: Request) {
@@ -1045,14 +1088,8 @@ export class Chief {
     if (i.assignee && i.assignee !== link.actor) throw Error(issue + ' is assigned to another actor')
     if (i.status !== 'deferred') await this.tracker(project).move(i, 'deferred', text)
     const family = [issue, ...this.reviews(project).filter((x) => x.body.subject === issue).map((x) => x.issue)]
-    const sends = this.deliveries.filter(
-      (d) => d.origin === 'worker' && d.target.projectId === project && family.includes(d.issue!),
-    )
-    for (const d of sends)
-      if (!d.sent && !d.rejected && d.action.type !== 'stop') {
-        this.reject(d, 'Paused by the owner')
-        this.settle('refused/' + d.id, 'paused')
-      }
+    const mine = (d: Delivery) => d.target.projectId === project && family.includes(d.issue!)
+    await this.retire(this.supersede('Paused by the owner', mine))
     const entry = this.memory.record({ project, issue, thread: this.session, ref: owner[0], kind: 'paused', text })
     this.store.set('paused/' + project + '/' + issue, entry)
     for (const c of this.authority.open)
@@ -1060,7 +1097,7 @@ export class Chief {
         this.authority.record({ ...c, route: 'withdraw', reason: 'The owner paused this work', generation: this.generation })
     for (const id of family) this.consume(project, id, 'paused')
     const running = this.fleet.threads.filter(
-      (t) => t.status === 'running' && sends.some((d) => d.sent && d.target.id === t.id),
+      (t) => t.status === 'running' && this.deliveries.some((d) => d.origin === 'worker' && mine(d) && d.target.id === t.id),
     )
     return { paused: issue, running: running.map((t) => t.id) }
   }
@@ -1263,15 +1300,18 @@ export class Chief {
   /** Runs that no longer belong to current work. Reported once per run and cause, never stopped automatically. */
   private obsolete({ project, issue }: Link, i: Issue) {
     const sent = this.deliveries.filter(
-      (d) => d.origin === 'worker' && d.sent && d.target.projectId === project && d.issue === issue,
+      (d) =>
+        d.origin === 'worker' && (d.sent || d.action.type === 'delegate') &&
+        d.target.projectId === project && d.issue === issue,
     )
-    const latest = sent.filter((d) => d.action.type === 'delegate').at(-1)
+    // A launch that was withdrawn can still have reached T3.
+    const latest = sent.filter((d) => d.action.type === 'delegate' && !d.rejected).at(-1)
     for (const t of this.fleet.threads) {
       const last = sent.filter((d) => d.target.id === t.id).at(-1)
       if (!last || t.status !== 'running') continue
       const why =
         i.status !== 'in_progress' ? `while the issue is ${i.status === 'deferred' ? 'paused' : i.status}`
-        : t.id !== latest?.target.id ? 'after it was replaced'
+        : t.id !== latest?.target.id ? 'after it was replaced or withdrawn'
         : last.action.type === 'stop' && last.target.runId !== t.runId && 'after it was stopped'
       // The key leaves out the issue prefix, so closing or reassigning the issue does not hide this.
       if (why)
