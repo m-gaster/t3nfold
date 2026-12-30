@@ -60,7 +60,18 @@ Astra can inspect the repository, run checks and use the local command service. 
 4. At completion, ask for the supporting evidence. A worker report is a lead. The command service records command arguments, the working tree, results and exit code. A failed or superseded verification cannot authorize closure. Astra still needs to judge whether the command actually proves your criteria.
 
 5. Questions that can wait are under **Decisions** on the Astra page, with findings outside the current work, your saved instructions and recent decisions with their reasons. A banner appears only when waiting has a stated cost and deadline. It stays after the deadline until the question is settled. **Approve** lifts one always-ask rule for one task.
-6. Tell Astra to cancel or hold work and it pauses the task. Queued messages and reassignment stay blocked until you ask to resume. Stopping a worker ends only that run. See [authority and cancellation](CHIEF.md#authority-decisions-and-cancellation).
+6. Type to Astra to cancel or hold work and it pauses the task. Queued messages and reassignment stay blocked until you ask to resume. Stopping a worker ends only that run. See [authority and cancellation](CHIEF.md#authority-decisions-and-cancellation).
+
+### Talk with Astra
+
+Run `npm run speech:models` once (482 MB), then press **Talk** on the Astra page after starting the conversation by typing. Speech is recognized and read aloud on this Mac. The words go to Astra as part of the same conversation.
+
+- **Speech asks, typing decides.** Astra can start work by voice only if you asked for it in a typed message. It cannot take approvals, new scope, a pause or a resumption from speech.
+- **Speak over it.** Any speech pauses the reading. Ask "What's the evidence?" or say what you want. "Go on" resumes an interrupted reading. "Brief me" starts a briefing. Words that match what is being read are ignored as an echo, so use headphones if it stops hearing you.
+- **"Stop" alone stops only the reading.** To call off work, name it: "Cancel the import guide work." t3nfold then sends no more of that work until you type a request for it, and Astra stops its workers. The issue stays open in Beads. Type if you want it paused there too.
+- **You hear answers, verified results, blockers and refusals.** Progress notes and routine updates stay on screen. Three falling tones mean that listening has stopped.
+
+[VOICE.md](VOICE.md) has the full rules and known limits.
 
 ### Models and privacy
 
@@ -85,4 +96,4 @@ Typed commands and prompts work during a conversation, but are shown and not rea
 
 t3nfold uses a private directory at `~/.relay`. The session and SQLite file are sensitive and are not encrypted by t3nfold. Do not share that directory or forward the port. Any local process able to browse the site can access its summaries and, with an operate grant, act on your agents. `RELAY_HOME` overrides the private directory and `RELAY_PORT` changes the local listening port.
 
-Run `npm test` for unit tests and integration tests with temporary Beads repositories. Run `node tests/chief-browser.mjs` for the isolated Astra conversation test and `node tests/experience-browser.mjs` for returning to Astra after a long absence. Run `npm run build && node --experimental-sqlite tests/authority-browser.mjs` for an owner decision through the page, service and a temporary Beads tracker. `npm run test:browser` runs t3nfold on port 4197 (`RELAY_TEST_PORT` changes it) against a stand-in T3 server with sample threads, so it never reads or messages real agents. It uses a stand-in Codex too. Run `npm run speech:models` and then `node --experimental-sqlite tests/chief-voice-browser.mjs` for the synthetic speech exercise. `tests/voice-live.mjs` optionally checks a real spoken conversation with a WAV recording and uses your Codex allowance. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).
+Run `npm test` for unit tests and integration tests with temporary Beads repositories. Run `node tests/chief-browser.mjs` for the isolated Astra conversation test and `node tests/experience-browser.mjs` for returning to Astra after a long absence. Run `npm run build && node --experimental-sqlite tests/authority-browser.mjs` for an owner decision through the page, service and a temporary Beads tracker. `npm run test:browser` runs t3nfold on port 4197 (`RELAY_TEST_PORT` changes it) against a stand-in T3 server with sample threads, so it never reads or messages real agents. It uses a stand-in Codex too. Run `npm run speech:models` once and then `npm run build && node --experimental-sqlite tests/chief-voice-browser.mjs` for a spoken conversation with Astra. The page, service, recognizer and Beads are real. The audio is synthetic, and T3, Astra's words and the worker are scripted, so it does not show how the real Astra behaves. `tests/voice-live.mjs` optionally checks a real spoken conversation with a WAV recording and uses your Codex allowance. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).

@@ -1975,6 +1975,7 @@ test('declared agent evidence reaches Astra without authority, and leaves curren
   const { action } = f.fleet.calls.at(-1)!
   assert.ok(action.type === 'reply' && action.when === 'next', 'it does not interrupt')
   assert.match(action.text, /^Agent evidence .*not the owner/)
+  assert.match(action.text, /Start it with "Routine:" only if/)
   assert.doesNotMatch(action.text, /^Owner instruction/m, 'quoted text cannot start a heading')
 
   const after = await status(chief)

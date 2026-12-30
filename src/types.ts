@@ -1,4 +1,4 @@
-export type Message = { id: string; role: 'user' | 'assistant' | 'system'; text: string; at: string; run?: string; spoken?: boolean; from?: 'agent' }
+export type Message = { id: string; role: 'user' | 'assistant' | 'system'; text: string; at: string; run?: string; spoken?: boolean; interim?: boolean; from?: 'agent' }
 export type Question = {
   id: string
   options: { label: string; description?: string; value?: string }[]

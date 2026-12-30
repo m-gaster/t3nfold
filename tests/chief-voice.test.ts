@@ -236,31 +236,115 @@ test('a longer request to stop the reading stays with the reading, also when not
   assert.equal(f.sent.length, 1)
 })
 
-test('a late reply is introduced as such, and worker results are not', async () => {
+/** A conversation where each message says which turn it belongs to, as T3 does. */
+async function turns() {
   const f = await start()
-  await f.hear('Why did the export fail?')
+  const add = async (role: Message['role'], run: string | undefined, text: string, extra: Partial<Message> = {}) => {
+    f.messages.push({ id: 'm' + f.messages.length, role, text, at: '', ...(run && { run }), ...extra })
+    f.talk.poll()
+    await settle()
+  }
+  const note = (run: string, text: string) => add('assistant', run, text, { interim: true })
+  /** Everything read aloud since the start. */
+  const read = async () => {
+    f.talk.poll()
+    await settle()
+    for (let n = -1; n !== f.said().length; ) {
+      n = f.said().length
+      await f.play()
+    }
+    return f.said().slice(1).map((s) => s.text)
+  }
+  return { ...f, add, note, read }
+}
+
+test('a late answer names its question only when its turn holds one owner message', async () => {
+  const f = await turns()
+  await f.add('user', 'a', 'Get a briefing since my last review.')
   f.chief.status = 'running'
-  await f.reply('It failed on dates.', 'first')
-  assert.notEqual(f.last(), 'It failed on dates.') // still being written
-  f.messages.push({ id: 'typed', role: 'user', text: 'What about the import?', at: '' })
-  await f.reply('The import is fine.', 'second')
-  assert.equal(f.last(), 'About your earlier message, Why did the export fail?. It failed on dates.')
-  await f.play()
+  await f.add('user', 'b', 'What about the import?')
+  await f.add('assistant', 'a', 'One export is open.')
+  await f.add('assistant', 'b', 'The import is fine.')
   f.chief.status = 'idle'
-  f.talk.poll()
-  await settle()
-  assert.equal(f.last(), 'The import is fine.')
-  await f.play()
-  f.messages.push({ id: 'event', role: 'system', text: 'Worker activity received', at: '' })
-  await f.reply('The fix is verified.')
-  assert.equal(f.last(), 'The fix is verified.')
-  await f.play()
-  // A finished reply is not held back because the next update has already started a new turn.
+  assert.deepEqual(await f.read(), ['About your earlier message, "Get a briefing since my last review". One export is open.', 'The import is fine.'])
+  // Two questions in one turn, no turn at all, and a turn begun by a machine: the topic would be a guess.
+  for (const [run, first] of [['c', 'user'], [undefined, 'user'], ['c', 'system']] as const) {
+    const g = await turns()
+    await g.add(first, run, 'First')
+    await g.add('user', run, 'Why did the export fail?')
+    await g.add('user', 'd', 'And the import?')
+    await g.add('assistant', run, 'It failed on dates.')
+    assert.deepEqual(await g.read(), ['It failed on dates.'])
+  }
+})
+
+test('progress notes are not read, and the answers around them are', async () => {
+  const f = await turns()
+  await f.add('user', 'a', 'Get a briefing since my last review.')
   f.chief.status = 'running'
-  f.messages.push({ id: 'done', role: 'assistant', text: 'All closed.', at: '' }, { id: 'event2', role: 'system', text: 'Update', at: '' })
-  f.talk.poll()
-  await settle()
-  assert.equal(f.last(), 'All closed.')
+  await f.note('a', 'The baseline completed with the shared simulator.')
+  await f.add('user', 'a', 'Why did the export fail?')
+  await f.note('a', 'I am reading the log.')
+  await f.add('assistant', 'a', 'It failed on dates.') // stable, and more follows
+  await f.note('a', 'Now the briefing.')
+  assert.deepEqual(await f.read(), ['It failed on dates.'])
+  await f.add('assistant', 'a', 'One export is open.')
+  f.chief.status = 'idle'
+  assert.deepEqual(await f.read(), ['It failed on dates.', 'One export is open.'])
+  // A turn that waits for a permission has not ended.
+  f.chief.status = 'running'
+  await f.add('user', 'b', 'Check the import.')
+  await f.note('b', 'I am checking.')
+  assert.equal((await f.read()).length, 2)
+  f.chief.status = 'unknown'
+  assert.equal((await f.read()).length, 2)
+})
+
+test('a turn that ends without an answer gives its last note, said to be one', async () => {
+  const f = await turns()
+  f.chief.status = 'running'
+  await f.add('user', 'a', 'Check the import.')
+  await f.note('a', 'I am checking.')
+  await f.note('a', 'The tracker refuses me.')
+  assert.deepEqual(await f.read(), [])
+  f.chief.status = 'stopped'
+  assert.deepEqual(await f.read(), ['Astra ended without a final answer.', 'The last note was: The tracker refuses me.'])
+})
+
+test('after a machine update only a reply Astra calls routine stays silent', async () => {
+  const f = await turns()
+  const wake = async (run: string, text: string) => {
+    f.chief.status = 'running'
+    await f.add('system', run, 'Worker activity received')
+    await f.note(run, 'Checking the worker.')
+    await f.add('assistant', run, text)
+    f.chief.status = 'idle'
+  }
+  await wake('a', 'Routine: the worker is still running.')
+  await wake('b', '**Routine:** nothing changed.')
+  await wake('c', 'The fix is verified.')
+  await wake('d', 'Blocked: the worker needs a permission.')
+  await wake('e', 'I refused to delete the archive.')
+  // The owner joined this turn, so its reply may answer them.
+  await f.add('system', 'g', 'Worker activity received')
+  await f.add('user', 'g', 'Is it done?')
+  await f.add('assistant', 'g', 'Routine: not yet.')
+  await f.add('user', 'h', 'Is this routine?')
+  await f.add('assistant', 'h', 'Routine: yes.')
+  assert.deepEqual(await f.read(), [
+    'The fix is verified.', 'Blocked: the worker needs a permission.', 'I refused to delete the archive.', 'Routine: not yet.', 'Routine: yes.',
+  ])
+  assert.equal(f.messages.filter((m) => m.role === 'assistant').length, 12) // all of it stays on screen
+})
+
+test('a reply waits until it is finished, and the next update does not hold it back', async () => {
+  const f = await turns()
+  f.chief.status = 'running'
+  await f.add('user', 'a', 'Why did the export fail?')
+  await f.add('assistant', 'a', 'It failed on dates.')
+  assert.deepEqual(await f.read(), []) // still being written
+  await f.add('system', 'b', 'Worker activity received')
+  assert.deepEqual(await f.read(), ['It failed on dates.'])
 })
 
 test('a spoken briefing request uses the briefing capture, not a message', async () => {

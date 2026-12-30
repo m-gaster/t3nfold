@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { asks } from './authority.js'
 import type { Chief } from './chief.js'
 import { Rejected } from './t3.js'
-import type { ChiefVoiceEvent, Message } from './types.js'
+import type { ChiefVoiceEvent } from './types.js'
 
 type Line = { id: number; text: string; message: string; first?: boolean }
 export type Heard = { ready: true } | { speech: true } | { at: number; text: string }
@@ -57,6 +57,8 @@ function stop(w: string[]) {
  */
 const unclear = (w: string[], interrupting: boolean, question: boolean) =>
   stop(w) === 'unclear' || (!question && (interrupting ? w.length <= 3 : w.length === 1 && !/^(?:yes|no)$/.test(w[0])))
+/** Astra's own label, asked for in every machine update. */
+const routine = /^\W*routine:/i
 const service = (l?: Line) => !!l?.message.startsWith('service/')
 
 /** Turns recognized speech into messages to Astra, and Astra's replies into sentences to play. */
@@ -74,7 +76,7 @@ export class Conversation {
   private echoey = false
   private sending = 0
   private chain = Promise.resolve()
-  private known: Set<string> // messages and requests already read, or from before this conversation
+  private known?: Set<string> // messages and requests already read, or from before this conversation
   private finals = new Set<string>()
   private lines = 0
   private over = false
@@ -196,10 +198,20 @@ export class Conversation {
   /** Finished replies and new requests for the owner, in order. */
   private news() {
     const { messages, status, pending = [], asks } = this.chief.view()
+    const turns = Map.groupBy(messages, (m) => m.run)
     const replies = messages.flatMap((m, i) => {
+      if (m.role !== 'assistant' || this.known?.has(m.id)) return []
+      const later = messages.slice(i + 1)
+      const turn = m.run ? turns.get(m.run)! : []
+      if (m.interim) {
+        // Progress notes stay on screen, unless the turn ended with nothing else.
+        const ended = /^(?:idle|stopped|error)$/.test(status) || later.some((x) => x.role !== 'user' && x.run !== m.run)
+        const last = turn.findLast((x) => x.role === 'assistant') === m && turn.every((x) => x.role !== 'assistant' || x.interim)
+        return ended && last ? [{ id: m.id, text: 'Astra ended without a final answer. The last note was: ' + m.text }] : []
+      }
+      if (routine.test(m.text) && turn.some((x) => x.role === 'system') && !turn.some((x) => x.role === 'user')) return []
       // An owner message can join a reply still being written. A worker update waits for the turn to end.
-      const done = status !== 'running' || messages.slice(i + 1).some((x) => x.role !== 'user')
-      return m.role === 'assistant' && done ? [{ id: m.id, text: m.text }] : []
+      return status !== 'running' || later.some((x) => x.role !== 'user') ? [{ id: m.id, text: m.text }] : []
     })
     return [
       ...replies,
@@ -211,8 +223,8 @@ export class Conversation {
   poll() {
     if (this.over) return
     for (const { id, text } of this.news()) {
-      if (this.known.has(id)) continue
-      this.known.add(id)
+      if (this.known!.has(id)) continue
+      this.known!.add(id)
       sentences(text).forEach((s, i) => this.queue.push({ id: ++this.lines, text: s, message: id, first: !i }))
     }
     void this.next()
@@ -221,14 +233,14 @@ export class Conversation {
     this.queue.unshift({ id: ++this.lines, text, message: 'service/' + this.lines })
     void this.next()
   }
-  /** "About your earlier message", when the owner has said something else since. */
+  /** "About your earlier message", when the owner has started another turn since. Silent unless only one message can be meant. */
   private about(message: string) {
     const { messages } = this.chief.view()
-    const at = messages.findIndex((m) => m.id === message)
-    const isOwner = (m: Message) => m.role === 'user'
-    const asked = messages.slice(0, Math.max(0, at)).findLast((m) => m.role !== 'assistant')
-    if (!asked || !isOwner(asked) || !messages.slice(at).some(isOwner)) return ''
-    return `About your earlier message, ${asked.text.replace(/\s+/g, ' ').slice(0, 80)}. `
+    const run = messages.find((m) => m.id === message)?.run
+    const [asked, ...others] = messages.filter((m) => run && m.run === run && m.role !== 'assistant')
+    if (asked?.role !== 'user' || others.length) return ''
+    if (!messages.slice(messages.indexOf(asked)).some((m) => m.role === 'user' && m.run && m.run !== run)) return ''
+    return `About your earlier message, "${asked.text.replace(/\s+/g, ' ').slice(0, 80).replace(/\W+$/, '')}". `
   }
   played(id: number) {
     if (this.playing?.id !== id) return

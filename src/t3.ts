@@ -96,6 +96,8 @@ type Projection = {
   })[]
   turnItems: {
     type?: string
+    phase?: string
+    messageId?: string
     id?: string
     childThreadId?: string
     status?: string
@@ -237,10 +239,12 @@ export function redact(text: string) {
     )
 }
 export function hydrate(t: Thread, p: Projection): Thread {
+  // T3 labels progress notes. No label means the provider did not say, which T3 also reads as an answer.
+  const interim = new Set(p.turnItems?.flatMap((i) => (i.type === 'assistant_message' && i.phase === 'commentary' ? [i.messageId] : [])))
   const messages: Message[] = p.messages
     .filter((m) => m.text && m.createdBy !== 'system' && !(m.role === 'user' && m.createdBy === 'agent'))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map((m) => ({ id: m.id, role: m.role, at: m.createdAt, text: redact(m.text), ...(m.runId && { run: m.runId }) }))
+    .map((m) => ({ id: m.id, role: m.role, at: m.createdAt, text: redact(m.text), ...(m.runId && { run: m.runId }), ...(interim.has(m.id) && { interim: true }) }))
   const requests = p.runtimeRequests
     .filter((r) => !r.resolvedAt && r.status === 'pending')
     .flatMap((r) => pending(r, p))

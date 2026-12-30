@@ -200,11 +200,11 @@ try {
 
   // 3. Typed work can be delegated by voice. Other work and blanket permission cannot.
   await say('Have Opus fix the date filter now.', /Heard: Have Opus fix/)
-  const prefs = await page.evaluate(async () => {
-    const supervision = { mode: 'supervised', projects: {}, sessions: {}, instructions: 'Keep all projects moving.' }
+  const instruct = (instructions) => page.evaluate(async (instructions) => {
+    const supervision = { mode: 'supervised', projects: {}, sessions: {}, instructions }
     return (await fetch('/api/prefs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ supervision }) })).status
-  })
-  assert.equal(prefs, 200)
+  }, instructions)
+  assert.equal(await instruct('Keep all projects moving.'), 200)
   const assign = async (extra) => astra({ op: 'assign', issue: issue.id, model: 'opus', cwd: work, text: 'Fix filter.txt', ...(await typed()), ...extra })
   await assert.rejects(assign({ owner: ['global'] }), /alone is not enough/)
   const { thread } = await assign()
@@ -254,7 +254,9 @@ try {
   writeFileSync(join(work, 'filter.txt'), 'fixed\n')
   git(work, 'commit', '-qam', 'Fix the filter')
   t3.assistantReply(worker, 'The filter is fixed.')
-  await until('the wake', () => toAstra().find((c) => /worker finished/.test(c.text)))
+  const wake = await until('the wake', () => toAstra().find((c) => /worker finished/.test(c.text)))
+  assert.match(wake.text, /Start it with "Routine:" only if/)
+  t3.assistantReply(leader, 'The baseline completed with the shared simulator.', 'commentary')
   const receipt = await astra({ op: 'verify', issue: issue.id, argv: ['grep', '-qx', 'fixed', 'filter.txt'], ...(await typed()) })
   assert.equal(receipt.passed, true)
   await reply('The worker is done and my check passed. I am about to close it.')
@@ -265,6 +267,13 @@ try {
   await hears('the verified outcome', /verified and closed/)
   await silent()
   await shot('voice-astra')
+  // A machine update with nothing for the owner stays on screen, like the progress note before it.
+  assert.equal(await instruct('Keep all projects moving. Prefer small changes.'), 200)
+  await until('the routine wake', () => toAstra().at(-1).text.includes('changed the standing instructions'))
+  await reply('Routine: I read the new instructions.')
+  for (const text of ['The baseline completed', 'Routine: I read the new']) await panel.getByText(text).waitFor()
+  await silent()
+  assert.ok(!(await spokenLines()).some((s) => /baseline|Routine|earlier message/.test(s)))
 
   // 6. Named work is cancelled for good.
   const guide = await create('Update the import guide')
