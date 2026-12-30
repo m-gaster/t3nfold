@@ -16,11 +16,14 @@ type Packet = {
   context: number[]
   asks?: CapturedAsk[]
   more?: boolean // Earlier captures could cover a partial period.
+  frozen?: ChiefBriefingView
 }
 
 type CapturedAsk = Pick<Pending, 'id' | 'kind' | 'text'> & { project: string; thread: string; issue?: string }
 type BriefingAsk = Pick<Pending, 'id' | 'kind' | 'text'> & { thread: string; url: string }
-type EvidenceKind = 'objective' | 'direction' | 'report' | 'failed' | 'passed' | 'closure' | 'note'
+type EvidenceKind = 'objective' | 'direction' | 'report' | 'failed' | 'passed' | 'closure' | 'note' |
+  'interruption' | 'refusal' | 'blocker'
+export type VerificationAtCapture = { state: 'unverified' | 'unavailable' | 'passed' | 'failed' | 'closed'; source?: number }
 export type BriefingEvidence = {
   id: number
   at: string
@@ -43,6 +46,7 @@ type BriefingGroup = {
   objective: string
   sources: number[]
   asks: BriefingAsk[]
+  verification: VerificationAtCapture
 }
 
 export type ChiefBriefingView = {
@@ -52,6 +56,7 @@ export type ChiefBriefingView = {
   evidence: BriefingEvidence[]
   groups: BriefingGroup[]
   partial: boolean
+  offline?: boolean
   scopeChanged: boolean
 }
 
@@ -81,22 +86,29 @@ export class ChiefBriefings {
     }
   }
 
-  capture(id: string, session: string) {
+  capture(id: string, session: string, verify: (project: string, issue: string, evidence: Map<string, number>) => VerificationAtCapture) {
     const scope = this.scope()
     const projects = [...scope.projects.keys()]
     const sources = this.sources(scope, projects)
     const changes = sources.filter(({ row }) => !row.reviewed)
     const objectives = new Set(changes.filter(({ row }) => row.issue || (row.thread && row.thread !== session))
       .map(({ row }) => objectiveKey(row.project, row.issue, row.thread)))
-    const background = new Map<string, { goal?: number; latest?: number }>()
+    const background = new Map<string, { goal?: number; check?: number; latest?: number }>()
+    const checksByGroup = new Map<string, Map<string, number>>()
     const knownThreads = new Map<string, Entry>()
     for (const { row, kind } of sources) {
       if (row.thread && (row.issue || !knownThreads.has(row.thread))) knownThreads.set(row.thread, row)
-      if (!row.reviewed) continue
       const key = objectiveKey(row.project, row.issue, row.thread)
+      if (row.ref && (kind === 'failed' || kind === 'passed')) {
+        const checks = checksByGroup.get(key) ?? new Map<string, number>()
+        checks.set(row.ref, row.id)
+        checksByGroup.set(key, checks)
+      }
+      if (!row.reviewed) continue
       if (!objectives.has(key)) continue
       const context = background.get(key) ?? {}
       if (kind === 'objective') context.goal = row.id
+      else if (kind === 'failed' || kind === 'passed') context.check = row.id
       else context.latest = row.id
       background.set(key, context)
     }
@@ -112,9 +124,27 @@ export class ChiefBriefings {
       id, session, at: new Date().toISOString(), projects, changes: changes.map(({ row }) => row.id),
       context: [...background.values()].flatMap((context) => Object.values(context)), asks,
     }
+    const statuses = new Map<string, VerificationAtCapture>()
+    const captured = new Set([...packet.changes, ...packet.context])
+    const closures = new Map(changes.filter(({ kind }) => kind === 'closure')
+      .map(({ row }) => [objectiveKey(row.project, row.issue, row.thread), row.id]))
+    for (const group of this.project(packet).groups) {
+      const [project, [kind, issue]] = JSON.parse(group.id) as [string, [string, string]]
+      if (kind !== 'issue') continue
+      const result = verify(project, issue, checksByGroup.get(group.id) ?? new Map())
+      if (result.source !== undefined && !captured.has(result.source)) packet.context.push(result.source)
+      const closure = closures.get(group.id)
+      statuses.set(group.id, result.state !== 'closed' ? result :
+        closure === undefined ? { state: 'unavailable' } : { state: 'closed', source: closure })
+    }
+    const view = this.project(packet)
+    view.offline = !this.online()
+    view.partial = view.offline || this.memory.hasUncapturedBriefingEntries(projects, packet.changes)
+    for (const group of view.groups) group.verification = statuses.get(group.id) ?? group.verification
+    packet.frozen = view
     this.store.set('chief/briefing/' + id, packet)
     this.store.set('chief/latest-briefing/' + session, id)
-    return this.project(packet)
+    return view
   }
 
   private saved(id: string, session: string) {
@@ -151,7 +181,7 @@ export class ChiefBriefings {
         const title = thread && scope.threads.get(thread)?.title
         group = { id, project: scope.projects.get(project)!,
           objective: issue ?? (thread === packet.session ? 'Astra conversation' : title ? redact(title) : 'Project activity'),
-          sources: [], asks: [] }
+          sources: [], asks: [], verification: { state: 'unavailable' } }
         groups.set(id, group)
       }
       return group
@@ -174,7 +204,7 @@ export class ChiefBriefings {
       }
       groupFor(project, issue, thread).asks.push({ ...ask, thread, url: original.url })
     }
-    return {
+    const visible: ChiefBriefingView = {
       id: packet.id, at: packet.at, projects: projects.map((id) => scope.projects.get(id)!),
       evidence,
       groups: [...groups.values()].sort((a, b) => a.project.localeCompare(b.project) ||
@@ -182,6 +212,29 @@ export class ChiefBriefings {
       partial: packet.more === true,
       scopeChanged: hiddenAsks || projects.length !== packet.projects.length ||
         sources.length !== packet.changes.length + packet.context.length,
+    }
+    if (!packet.frozen) return visible
+    const allowed = new Map(evidence.map((entry) => [entry.id, entry]))
+    const groupsNow = new Map(visible.groups.map((group) => [group.id, group]))
+    return {
+      ...packet.frozen, projects: packet.frozen.projects.filter((_, index) => scope.projects.has(packet.projects[index])),
+      scopeChanged: visible.scopeChanged ||
+        packet.frozen.evidence.some((entry) => entry.url && !allowed.get(entry.id)?.url),
+      evidence: packet.frozen.evidence.flatMap((entry) => {
+        const current = allowed.get(entry.id)
+        if (!current) return []
+        return [{ ...entry, reviewed: current.reviewed, explanation: current.url ? entry.explanation : undefined,
+          thread: current.url ? entry.thread : undefined, url: current.url ? entry.url : undefined,
+          label: entry.kind === 'closure' && (!entry.url || !current.url) ? current.url ? entry.label : current.label : entry.label }]
+      }),
+      groups: packet.frozen.groups.flatMap((group) => {
+        const current = groupsNow.get(group.id)
+        if (!current) return []
+        const verification = group.verification.source !== undefined && !allowed.has(group.verification.source)
+          ? { state: 'unavailable' as const } : group.verification
+        return [{ ...group, sources: current.sources, asks: group.asks.filter((ask) =>
+          current.asks.some((item) => item.id === ask.id && item.thread === ask.thread)), verification }]
+      }),
     }
   }
 
@@ -235,9 +288,14 @@ export class ChiefBriefings {
   }
 
   private noteKind(row: Entry): { kind: EvidenceKind; label: string } {
+    if (row.kind === 'delivery refused') return { kind: 'refusal', label: 'Delivery refusal' }
     if (row.kind === 'event' && row.key?.startsWith(row.project + '/' + row.issue + '/result/')) {
+      if (/^\S+ worker (stopped|error)\./.test(row.text))
+        return { kind: 'interruption', label: 'Worker interruption' }
       return { kind: 'report', label: 'Worker outcome report' }
     }
+    if (row.kind === 'event' && row.key && /\b(Blocked on T3 request|worker is missing|has a claim without a recorded dispatch|worker destination changed|has no confirmed run)\b/.test(row.text))
+      return { kind: 'blocker', label: 'Recorded blocker' }
     if (row.kind === 'instruction' && row.key && row.key === row.ref && this.store.get('seen/' + row.key, false))
       return { kind: 'direction', label: 'Owner instruction' }
     if (row.kind === 'commitment' && row.key === 'commit/' + row.issue)
@@ -249,7 +307,7 @@ export class ChiefBriefings {
 
   forDelivery(id: string, session: string) {
     const visible = this.open(id, session)
-    if (visible.scopeChanged || visible.partial) throw Error('Briefing coverage changed. Request a fresh briefing.')
+    if (visible.scopeChanged || !this.saved(id, session)?.frozen) throw Error('Briefing coverage changed. Request a fresh briefing.')
     return visible
   }
 

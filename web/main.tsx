@@ -970,6 +970,7 @@ type Chief = {
   pending?: string[] // requests from Astra that wait for your answer in T3
   summary: string
   briefing?: ChiefBriefingView
+  hasConversation?: boolean
 }
 const chiefApi = (body?: { text: string; command: string } | { summary: string } |
   { briefing: string } | { reviewBriefing: string; sources: number[] }) =>
@@ -1157,7 +1158,7 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
         )}
       </div>
       {chief && <ChiefSummary summary={chief.summary} put={put} />}
-      {chief?.url && <ChiefBriefing
+      {(chief?.hasConversation || chief?.url) && <ChiefBriefing
         briefing={chief.briefing}
         online={chief.online && !down}
         put={put}
@@ -1283,7 +1284,7 @@ function ChiefBriefing({ briefing, online, put, discuss }: {
   return (
     <section className="chiefBriefing" aria-label="Since-last-review briefing">
       <div className="briefingActions">
-        <button className="link" disabled={busy || !online} onClick={request}>Get briefing</button>
+        <button className="link" disabled={busy} onClick={request}>Get briefing</button>
         {briefing && <button className="link" aria-expanded={shown} onClick={() => show(!shown)}>
           Briefing sources {unreviewed.length > 0 && `(${unreviewed.length} new)`}
         </button>}
@@ -1295,14 +1296,25 @@ function ChiefBriefing({ briefing, online, put, discuss }: {
             <p>Captured {stamp(briefing.at)} · {briefing.projects.join(', ') || 'No visible projects'}</p>
             <p>Recorded Astra activity. Unavailable conversations and closures with unknown ancestry may be missing.</p>
             {briefing.scopeChanged && <p>Some captured sources are outside the currently visible scope.</p>}
-            {briefing.partial && <p>This earlier capture covered part of the period. Get a new briefing to cover the whole period.</p>}
+            {briefing.offline && <p>T3 was offline at capture. Only eligible local evidence is shown.</p>}
+            {briefing.partial && <p>Coverage was partial at capture.</p>}
             {!briefing.groups.length && <p>No new evidence in this briefing’s visible scope.</p>}
             {briefing.groups.map((group) => (
               <details className="briefingGroup" key={group.id}>
                 <summary>
                   {group.project} · {group.objective} · {group.sources.length} {group.sources.length === 1 ? 'source' : 'sources'}
                   {group.asks.length > 0 && ` · ${group.asks.length} awaiting input at capture`}
+                  {' · '}{group.sources.filter((id) => sources.get(id)?.kind === 'failed').length} failed
+                  {' · '}{group.sources.filter((id) => sources.get(id)?.kind === 'passed').length} passed
+                  {' · '}{group.sources.filter((id) => sources.get(id)?.kind === 'closure').length} closures
                 </summary>
+                <p>{{
+                  unavailable: 'Verification at capture: unavailable.',
+                  unverified: 'Open work at capture: unverified.',
+                  passed: 'Matching check passed at capture.',
+                  failed: 'Matching check failed at capture.',
+                  closed: 'Closure recorded at the receipt revision.',
+                }[group.verification.state]}</p>
                 {group.asks.map((ask) => <p key={ask.thread + '/' + ask.id}>
                   {ask.text} <a className="threadOpen" href={ask.url} target="_blank" rel="noopener noreferrer">Open request in T3</a>
                 </p>)}

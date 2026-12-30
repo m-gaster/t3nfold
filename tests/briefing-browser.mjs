@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve, delimiter } from 'node:path'
 import { promisify } from 'node:util'
@@ -30,10 +32,19 @@ const fixture = await startT3(home, [
 const store = new Store(join(home, 'relay.sqlite'))
 const memory = new ChiefMemory(store)
 const verification = new Verification(store)
+const trackerFixture = join(sandbox, 'tracker.mjs')
+writeFileSync(trackerFixture, `
+  import { Beads } from ${JSON.stringify(pathToFileURL(resolve('build/src/beads.js')).href)}
+  const issue = { id: 'open-check', title: 'Open check', description: 'Export objective',
+    acceptance_criteria: 'Check export', status: 'in_progress', assignee: 'fixture-worker' }
+  Beads.prototype.snapshot = async () => new Map([[issue.id, issue]])
+  Beads.prototype.ready = async () => []
+  Beads.prototype.heartbeat = async () => {}
+`)
 let server, browser
 
 async function start() {
-  server = spawn(process.execPath, ['--experimental-sqlite', resolve('build/src/server.js')], {
+  server = spawn(process.execPath, ['--experimental-sqlite', '--import', trackerFixture, resolve('build/src/server.js')], {
     cwd: repo,
     env: { ...process.env, HOME: home, RELAY_HOME: home, RELAY_PORT: port,
       RELAY_MODEL: '', T3NFOLD_ROOTS: [repo, docs].join(delimiter) },
@@ -153,6 +164,8 @@ try {
   await dialog.getByText('Owner input: choose the default date range in T3.', { exact: false }).waitFor()
 
   const csvGroup = dialog.getByText(/^Sample app · csv · .+ sources/)
+  assert.equal(await csvGroup.locator('..').getAttribute('open'), null)
+  assert.match(await csvGroup.innerText(), /1 failed · 0 passed · 1 closures/)
   await csvGroup.click()
   const closureSource = dialog.getByText(`Source ${closed} · Verified outcome and closure`)
   await closureSource.click()
@@ -217,7 +230,13 @@ try {
   await page.getByRole('button', { name: 'Talk to Astra' }).first().click()
   await dialog.getByRole('button', { name: 'Briefing sources', exact: true }).waitFor()
   assert.equal((await get()).briefing.id, first.id)
+  const claim = memory.record({ project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'event',
+    key: 'p/csv/result/later', text: 'A later worker claims the new fixture passes.' })
   const second = await getBriefing()
+  assert.ok(second.evidence.some((source) => source.id === claim))
+  assert.ok(second.evidence.some((source) => source.id === checked && source.context))
+  const secondInput = fixture.calls.find((call) => call.messageId === second.id).text
+  assert.match(secondInput, /reviewed check for context/)
   assert.notEqual(second.id, first.id)
   assert.ok(second.evidence.some((source) => source.id === late && !source.reviewed))
   assert.ok(second.evidence.filter((source) => !source.context).every((source) => source.id !== report))
@@ -230,8 +249,62 @@ try {
   const empty = await getBriefing()
   assert.deepEqual(empty.evidence, [])
   assert.ok(!fixture.calls.some((call) => call.messageId === empty.id))
+  const launch = randomUUID()
+  const issue = 'open-check'
+  const subject = { project: 'p', issue, criteria: 'Open check\nExport objective\nCheck export',
+    generation: store.get('chief/generation', 0), attempt: launch + '/run-text', cwd: repo }
+  store.db.prepare('insert into links values (?, ?, ?)').run('p', issue, 'fixture-worker')
+  store.db.prepare('insert into deliveries values (?, ?)').run(launch, JSON.stringify({
+    id: launch, target: { id: 'fixture/text', environmentId: 'fixture', projectId: 'p', cwd: repo,
+      launch: { modelSelection: { instanceId: 'fixture', model: 'fixture-model' } } },
+    origin: 'worker', issue, action: { type: 'delegate' }, sent: true, criteria: subject.criteria,
+  }))
+  const openCheck = async () => {
+    const result = await verification.run(subject, [process.execPath, '-e', 'process.exitCode = 0'], 'fixture/text')
+    memory.record({ project: 'p', issue, thread: 'fixture/text', kind: 'check', ref: result.id, text: result.text })
+  }
+  const status = (packet) => packet.groups.find((group) => group.objective === issue).verification.state
+  await openCheck()
+  const matching = await getBriefing()
+  assert.equal(status(matching), 'passed', JSON.stringify(matching.groups.find((g) => g.objective === issue)))
+  const pendingId = randomUUID()
+  store.db.prepare('insert into verification_runs(id, project, issue) values (?, ?, ?)').run(pendingId, 'p', issue)
+  const pending = await getBriefing()
+  assert.equal(status(pending), 'unavailable')
+  assert.doesNotMatch(JSON.stringify(pending), new RegExp(pendingId))
+  const originalCapture = await promisify(execFile)(process.execPath, [
+    resolve('build/src/chief-tool.js'), join(home, 'chief.sock'),
+    JSON.stringify({ op: 'briefing', ref: matching.id }),
+  ], { encoding: 'utf8' })
+  assert.equal(status(JSON.parse(originalCapture.stdout)), 'passed')
+  const hidden = await verification.run(subject, [process.execPath, '-e', 'console.log("hidden fixture result")'], 'fixture/hidden')
+  memory.record({ project: 'p', issue, thread: 'fixture/hidden', kind: 'check', ref: hidden.id, text: hidden.text })
+  const hiddenPacket = await getBriefing()
+  assert.equal(status(hiddenPacket), 'unavailable')
+  assert.ok(hiddenPacket.partial)
+  assert.doesNotMatch(JSON.stringify(hiddenPacket), /hidden fixture result|fixture\/hidden/)
+  await openCheck()
+  writeFileSync(range, 'new working revision')
+  const stale = await getBriefing()
+  assert.equal(status(stale), 'unverified')
+  await stop()
+  await start()
+  await page.reload()
+  await page.getByRole('button', { name: 'Talk to Astra' }).first().click()
+  await dialog.getByRole('button', { name: /Briefing sources/ }).click()
+  const staleGroup = dialog.getByText(/^Sample app · open-check · .* passed/)
+  await staleGroup.click()
+  await dialog.getByText('Open work at capture: unverified.', { exact: true }).waitFor()
+  assert.equal((await get()).briefing.id, stale.id)
+  if (process.env.RELAY_SHOTS) await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-as-of-restart.png') })
+  fixture.scopes = ['orchestration:read']
+  const offline = await getBriefing()
+  assert.equal(offline.offline, true)
+  assert.equal(offline.partial, true)
+  assert.ok(!fixture.calls.some((call) => call.messageId === offline.id))
+  await dialog.getByText('T3 was offline at capture.', { exact: false }).waitFor()
   assert.deepEqual(errors, [])
-  console.log('Astra briefing passed through Chromium, the local service, SQLite and the T3 stand-in. Whole-period grouping, correction, owner ask, explicit review and restart verified.')
+  console.log('Astra briefing passed through Chromium, including frozen verification, hidden and pending checks, stale work, reviewed background, collapsed counts, offline coverage and restart.')
 } finally {
   await browser?.close()
   await stop()
