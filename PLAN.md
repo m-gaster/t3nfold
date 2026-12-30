@@ -23,3 +23,8 @@ The workspace started empty with no Git remote. Keep local evidence and screensh
 - [x] Replaced the read-only limit with explicit approve, reject, answer, reply, redirect, stop and delegate. Kept separate from any Git automation.
 - [x] Moved the browser test to a stand-in T3 server. Checked the commands against a throwaway T3 0.1.15 server.
 - [ ] Owner replaces the read-only grant (README, “Connect or renew access”).
+
+## Voice
+- [x] Added a private spoken conversation with Codex to the Voice dialog. Typed commands and action boundaries are unchanged.
+- [x] Tested in the browser against a stand-in Codex and live with synthetic speech.
+- [ ] Try it with a real microphone.

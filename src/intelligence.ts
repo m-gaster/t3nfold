@@ -511,6 +511,13 @@ const facts = (task: Task) =>
     },
   })
 const wrap = (data: string) => `<data>\n${data.replaceAll('<', '‹')}\n</data>`
+/** Task notes for a voice session. Codex accepts about 32 KB of opening text. */
+export const notes = (task: Task) =>
+  wrap(
+    Buffer.from(JSON.stringify({ waitingForYou: task.pending.map((p) => p.detail ?? p.text) }) + '\n' + facts(task))
+      .subarray(0, 24_000)
+      .toString(),
+  )
 
 /** Rejects text with numbers, paths, code names or check results that the source does not contain. */
 function grounded(text: string, source: string) {

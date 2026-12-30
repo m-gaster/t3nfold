@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { startT3 } from './t3-fixture.mjs'
+import { startCodex } from './codex-fixture.mjs'
 
 // Set RELAY_SHOTS to a folder to keep screenshots.
 const home = mkdtempSync(join(tmpdir(), 'relay-qa-'))
@@ -14,11 +15,12 @@ const shots = process.env.RELAY_SHOTS
 if (shots) mkdirSync(shots, { recursive: true })
 const base = 'http://127.0.0.1:4197'
 const t3 = await startT3(home)
+const codex = await startCodex(home)
 let server, browser
 async function start() {
   // HOME points at the fixture, so this Relay cannot find the real T3.
   server = spawn(process.execPath, ['--experimental-sqlite', 'build/src/server.js'], {
-    env: { ...process.env, HOME: home, RELAY_MODEL: '', RELAY_SUPERVISOR: '', RELAY_HOME: home, RELAY_PORT: '4197' },
+    env: { ...process.env, ...codex.env, HOME: home, RELAY_MODEL: '', RELAY_SUPERVISOR: '', RELAY_HOME: home, RELAY_PORT: '4197' },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   await Promise.race([
@@ -38,7 +40,13 @@ try {
   await start()
   assert.equal((await fetch(base + '/api/state')).status, 401)
   assert.equal((await fetch(base + '/api/state', { headers: { origin: 'https://example.org' } })).status, 403)
-  browser = await chromium.launch()
+  browser = await chromium.launch({
+    args: [
+      '--use-fake-ui-for-media-stream',
+      '--use-fake-device-for-media-stream',
+      '--disable-features=WebRtcHideLocalIpsWithMdns', // lets two test pages connect without network name lookup
+    ],
+  })
   const p = await browser.newPage({ viewport: { width: 1360, height: 850 } })
   const errors = []
   p.on('pageerror', (e) => errors.push(e.message))
@@ -107,6 +115,61 @@ try {
   await p.getByLabel('Type a voice command').fill('approve')
   await key('Enter')
   await p.getByText('I haven’t taken any action').waitFor()
+  // Talking: a real WebRTC call to a stand-in Codex. It knows this task, cannot act, and ends with the dialog.
+  const asked = (method) => codex.calls.filter((c) => c.method === method)
+  const over = async (count) => {
+    for (let n = 0; n < 50 && codex.exits < count; n++) await p.waitForTimeout(100)
+    assert.equal(codex.exits, count)
+  }
+  await codex.peer(await browser.newPage(), base)
+  await shot('voice')
+  await press('Talk with Codex')
+  await p.getByText('Codex is listening').waitFor()
+  await p.locator('#vSaid', { hasText: 'You What is waiting?' }).waitFor()
+  await p.locator('#vSaid', { hasText: 'Codex Deleting old builds.' }).waitFor()
+  await shot('voice-live')
+  const { config, sandbox, approvalPolicy } = asked('thread/start')[0].params
+  assert.deepEqual([sandbox, approvalPolicy], ['read-only', 'never'])
+  assert.deepEqual(config.mcp_servers, { mail: { enabled: false } })
+  assert.equal(config.features.apps, false)
+  const [rules, notes] = asked('thread/realtime/start')[0].params.initialItems
+  assert.match(rules.text, /cannot approve/)
+  assert.match(notes.text, /rm -rf \.\/old-builds/)
+  assert.ok(!notes.text.includes('csv-export'))
+  // The stand-in also tried to hand the request to a full agent, which must be stopped.
+  assert.equal(asked('turn/interrupt')[0].params.turnId, 'handoff')
+  assert.match(asked('thread/realtime/appendSpeech')[0].params.text, /Nothing was done/)
+  await p.getByLabel('Mute').click()
+  await p.getByText('Codex can still hear you').waitFor()
+  await p.getByLabel('Mute').click()
+  await p.getByLabel('Type a voice command').fill('risks')
+  await key('Enter')
+  await p.getByText('Codex is listening').waitFor()
+  await p.setViewportSize({ width: 390, height: 844 })
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await shot('voice-mobile')
+  await p.setViewportSize({ width: 1360, height: 850 })
+  await press('End conversation')
+  await p.getByText('Conversation ended').waitFor()
+  await over(1)
+  await press('Talk with Codex')
+  await p.getByText('Codex is listening').waitFor()
+  await press('Next task')
+  await p.getByRole('button', { name: 'Talk with Codex' }).waitFor()
+  await over(2)
+  codex.fail = 'Sign in first.'
+  await press('Talk with Codex')
+  await p.locator('#voiceStatus', { hasText: 'Codex voice: Sign in first.' }).waitFor()
+  await over(3)
+  codex.fail = ''
+  await press('Talk with Codex')
+  await p.getByText('Codex is listening').waitFor()
+  await key('Escape')
+  await over(4)
+  assert.ok(asked('thread/realtime/stop').length >= 3)
+  assert.equal((await post('/api/voice', { id: 'fixture/none', sdp: 'x' })).status(), 404)
+  assert.equal((await post('/api/voice', { id: 'fixture/reject' })).status(), 400)
+  await key('v')
   await key('Escape')
   await p.waitForTimeout(500)
   await stop()
@@ -339,11 +402,12 @@ try {
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   assert.deepEqual(errors, [])
   console.log(
-    'PASS navigation, origin checks, private chat, supervision settings and history, approve, reject, answer, reply, safe retry, redirect, delegate, stop, restart, read-only grant, mobile',
+    'PASS navigation, origin checks, private chat, spoken conversation, supervision settings and history, approve, reject, answer, reply, safe retry, redirect, delegate, stop, restart, read-only grant, mobile',
   )
 } finally {
   await browser?.close()
   await stop()
   t3.stop()
+  codex.stop()
   rmSync(home, { recursive: true })
 }

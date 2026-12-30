@@ -1,6 +1,6 @@
 # t3nfold
 
-A companion to the local T3 Code desktop app. Open [t3nfold](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to an agent.
+A companion to the local T3 Code desktop app. Open [t3nfold](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to a coding agent.
 
 ## Start
 
@@ -28,7 +28,7 @@ t3nfold reads the file on each request and shows the action buttons within 30 se
 3. **Approve** and **Reject** decide the one request on screen. The headline summarizes what it allows and the box shows the exact text. **Answer** opens the agent's questions. **Reply** sends an instruction and starts an idle agent. For a running task, **Redirect** delivers it now or after the current turn, and **Stop** ends the run and holds queued messages. **Delegate** starts a new T3 thread with the same model, permissions and folder. It does not inherit the conversation. Replies appear in the new thread.
 4. **Context** opens the suggested next step, thread mode and latest decision. **See details and evidence** shows the source excerpts, branch and working directory. **Discuss privately** keeps a separate conversation and draft for each task. Opening a discussion fetches available context for older settled work.
 5. **… → Projects, threads and priority** controls what appears. Turning an item off drops its t3nfold summary and copied source. Titles remain in preferences so you can switch it back on. Local discussions and drafts are retained.
-6. **Autonomy** controls supervision and shows decision history. **Voice** uses an independent cursor, typed commands and a local browser voice if available. There is no microphone or remote speech service.
+6. **Autonomy** controls supervision and shows decision history. **Voice** uses an independent cursor, typed commands and a local browser voice if available. **Talk with Codex** there starts a spoken conversation about the task on screen. See below.
 
 Press **I** for Inbox, **J/K** for next or previous, **R** to reply or answer, **C** for Discuss, **D** for details, **L** for Later, **V** for Voice, **T** for the original thread, and **?** for help. Command-K searches.
 
@@ -52,8 +52,19 @@ Set `RELAY_MODEL=claude` for Claude Opus 5.6 through the installed Claude comman
 
 The service reconciles changed conversations within a T3 project. It receives the message history available in T3's bounded response and can miss older context. It cannot verify files or test results independently. Failed analysis appears in Updates for retry. Inspect consequential decisions against the source.
 
+### Talk with Codex
+
+In **Voice**, press **Talk with Codex** and allow the microphone. Ask about the task on screen and Codex answers aloud, with the last exchange shown as text. This needs the `codex` command (tested with 0.180.0) signed in with a ChatGPT account. Run `codex login` if it is not. It uses that account's Codex allowance and no API key.
+
+- **It only talks.** t3nfold gives the voice no way to approve, reply or delegate in T3. Saying “approve” does nothing. Use **Review in Focus** to act. The voice can still misstate what it did or what the notes say, so trust the screen.
+- **What leaves this machine.** While a conversation is open, your microphone audio and the task's notes go to OpenAI. The notes hold its title, project, branch, summary, pending requests and recent message excerpts. Nothing is sent before you press the button. t3nfold does not save the audio or the words.
+- **When it ends.** Press **End conversation**, exit Voice, move to another task or close the page. The microphone and the Codex process stop. **Mute** silences the reply, not your microphone.
+
+Typed commands and prompts work during a conversation, but are shown and not read aloud.
+
+
 ### Privacy and verification
 
 t3nfold uses a private directory at `~/.relay`. The session and SQLite file are sensitive and are not encrypted by t3nfold. Do not share that directory or forward the port. Any local process able to browse the site can access its summaries and, with an operate grant, act on your agents. `RELAY_HOME` overrides the private directory and `RELAY_PORT` changes the local listening port.
 
-Run `npm test` for deterministic tests. `npm run test:browser` runs t3nfold on port 4197 against a stand-in T3 server with sample threads, so it never reads or messages real agents. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).
+Run `npm test` for deterministic tests. `npm run test:browser` runs t3nfold on port 4197 against a stand-in T3 server with sample threads, so it never reads or messages real agents. It uses a stand-in Codex too. `tests/voice-live.mjs` optionally checks a real spoken conversation with a WAV recording and uses your Codex allowance. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).

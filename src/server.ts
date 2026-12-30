@@ -7,6 +7,7 @@ import { Store } from './store.js'
 import { check, Observer } from './sync.js'
 import { answer } from './intelligence.js'
 import { Rejected, T3 } from './t3.js'
+import { talk } from './voice.js'
 
 process.umask(0o077)
 const home = process.env.RELAY_HOME || join(homedir(), '.relay')
@@ -89,6 +90,24 @@ createServer(async (req, res) => {
           return end(e instanceof Rejected ? 409 : 502, { error: (e as Error).message })
         }
         return end(200, observer.snapshot())
+      }
+      if (path === '/api/voice') {
+        if (typeof data.sdp !== 'string') return end(400, null)
+        await observer.expand(data.id).catch(() => {})
+        const task = observer.tasks.get(data.id)
+        if (!task) return end(404, null)
+        if (res.closed) return
+        // The session lasts exactly as long as this response, so closing the page ends it too.
+        res.writeHead(200, { 'content-type': 'application/x-ndjson' })
+        const stop = talk(
+          task,
+          data.sdp,
+          home,
+          (event) => res.write(JSON.stringify(event) + '\n'),
+          () => res.end(),
+        )
+        res.on('close', stop)
+        return
       }
       if (path === '/api/chat') {
         const { id, draft, question } = data

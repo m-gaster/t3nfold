@@ -9,18 +9,8 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
-import type {
-  Action,
-  Chat,
-  Decision,
-  Mode,
-  Pending,
-  Preferences,
-  Snapshot,
-  State,
-  Supervision,
-  Task,
-} from '../src/types.js'
+import type { Action, Chat, Decision, Mode, Pending, Preferences, Snapshot, State, Supervision, Task } from '../src/types.js'
+import { converse, type Turn } from './voice.js'
 
 const stateNames: Record<State, string> = {
   approval: 'Needs approval',
@@ -203,6 +193,7 @@ const icons = {
     'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0m7 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
   thread:
     'M6 7h8a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-8a3 3 0 0 1 3-3M8 7V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2',
+  mic: 'M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3M5 11a7 7 0 0 0 14 0M12 18v3',
   play: 'M7 4l13 8L7 20z',
   stop: 'M6 6h12v12H6z',
   audio: 'M3 9h4l5-4v14l-5-4H3z M16 9q3 3 0 6m3-9q6 6 0 12',
@@ -1411,7 +1402,8 @@ const shortcuts = [
   ['Keyboard shortcuts', '?'],
 ]
 
-// Voice. Reads aloud with on-device voices only, and never treats a command as permission to act.
+// Voice. Commands are read aloud with on-device voices only. Talking is a separate, private Codex session.
+// Neither is ever treated as permission to act.
 
 function localVoice() {
   const local = ('speechSynthesis' in window ? speechSynthesis.getVoices() : []).filter((v) => v.localService)
@@ -1445,6 +1437,32 @@ function Voice({
   const [muted, setMuted] = useState(false)
   const [text, setText] = useState('')
   const turn = useRef<SpeechSynthesisUtterance>(undefined)
+  const [call, setCall] = useState<'' | 'connecting' | 'live'>('')
+  const [said, setSaid] = useState<Turn[]>([])
+  const speaker = useRef<HTMLAudioElement>(null)
+  const session = useRef<AbortController>(undefined)
+  const hangUp = (why: string) => {
+    if (!session.current) return
+    session.current.abort(Error(why))
+    session.current = undefined
+    setCall('')
+    setNote(why)
+  }
+  const talk = (id: string) => {
+    stop()
+    const mine = (session.current = new AbortController())
+    const ended = (why: string) => {
+      if (session.current === mine) hangUp(why)
+    }
+    setCall('connecting')
+    setSaid([])
+    converse(id, mine.signal, ended, speaker.current!, {
+      connected: () => setCall('live'),
+      turns: setSaid,
+    }).catch((e: Error) => ended(e.message))
+  }
+  // A conversation knows one task, so moving to another ends it. So does closing Voice.
+  useEffect(() => () => hangUp('Conversation ended'), [task?.id])
   const stop = (why = 'Ready') => {
     if (turn.current) {
       turn.current = undefined
@@ -1485,6 +1503,7 @@ function Voice({
   }
   const say = (words: string) => {
     setCopy(words)
+    if (session.current) return // reading aloud would be heard by the microphone
     if (muted) stop('Muted')
     else speak(words)
   }
@@ -1532,7 +1551,7 @@ function Voice({
     say('I understand recap, progress, goal, risks, tradeoff, autonomy, inbox, previous and next task.')
   }
   return (
-    <Dialog id="voice" aria-label="Voice mode" data-phase={speaking ? 'speaking' : 'idle'} onClose={onClose}>
+    <Dialog id="voice" aria-label="Voice mode" data-phase={speaking || call === 'live' ? 'speaking' : 'idle'} onClose={onClose}>
       <div className="voiceBar">
         <span>
           <Icon name="wave" size={20} /> Voice
@@ -1550,13 +1569,40 @@ function Voice({
           </div>
         </div>
         <div id="voiceStatus" role="status">
-          {note}
+          {call === 'connecting'
+            ? 'Connecting to Codex…'
+            : call
+              ? muted
+                ? 'Sound is off. Codex can still hear you.'
+                : 'Codex is listening'
+              : note}
         </div>
         <div id="vProject">{task && task.project + ' · ' + stateNames[task.state]}</div>
         <h2 id="vQuestion">{task?.headline ?? 'Nothing needs you right now.'}</h2>
         <p id="vTranscript" aria-live="polite">
           {copy}
         </p>
+        <audio ref={speaker} autoPlay muted={muted} />
+        {said.length > 0 && (
+          <div id="vSaid" role="group" aria-label="Conversation">
+            {said.slice(-2).map((s, n) => (
+              <p key={n}>
+                <strong>{s.role === 'user' ? 'You' : 'Codex'}</strong> {s.text}
+              </p>
+            ))}
+          </div>
+        )}
+        {task && (
+          <div className="voiceTalk">
+            <button className="primary" onClick={() => (call ? hangUp('Conversation ended') : talk(task.id))}>
+              <Icon name={call ? 'stop' : 'mic'} /> {call ? 'End conversation' : 'Talk with Codex'}
+            </button>
+            <small>
+              t3nfold sends your voice and this task’s notes to OpenAI through your Codex account. Nothing goes to the
+              coding agent.
+            </small>
+          </div>
+        )}
         <div id="vPrompts">
           {['Recap', 'Risks', 'Autonomy', 'Next task'].map((x) => (
             <button key={x} className="voicePrompt" onClick={() => command(x)}>
@@ -1567,6 +1613,7 @@ function Voice({
         <div className="voiceControls">
           <button
             aria-label={speaking ? 'Stop playback' : 'Read aloud'}
+            disabled={!!call}
             onClick={() => {
               if (speaking) stop()
               else {

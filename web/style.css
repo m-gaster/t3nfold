@@ -188,7 +188,7 @@ form.act{display:grid;gap:14px;padding:0;background:none;border:0}
 .choice input{margin:3px 0 0;accent-color:var(--green)}
 .choice small{display:block;color:var(--sub);font-size:.88rem}
 
-/* Voice keeps its own cursor and never sends a command to T3. */
+/* Voice keeps its own cursor and never sends anything to T3. */
 .voiceNav{min-height:40px}
 .voiceNav:hover,.threadOpen:hover{text-decoration:underline;text-underline-offset:4px}
 .threadOpen,.voiceBar,.voiceBar span,.voiceLinks,.voiceControls,.voiceType,#vPrompts{display:flex;align-items:center}
@@ -212,6 +212,10 @@ form.act{display:grid;gap:14px;padding:0;background:none;border:0}
 #vProject{margin:25px 0 9px}
 #vQuestion{font-size:clamp(1.95rem,3.55vw,2.95rem);line-height:1.1}
 #vTranscript{margin:15px auto 23px;font-size:clamp(1rem,1.4vw,1.15rem);line-height:1.55;max-width:530px;text-wrap:pretty;color:#44574b}
+#vSaid{margin:0 auto 20px;max-width:530px;text-align:left;line-height:1.45}#vSaid p{margin:0 0 8px}
+.voiceTalk{margin:0 auto 24px;max-width:400px}.voiceTalk .primary{display:inline-flex;align-items:center;gap:9px}
+.voiceTalk small{display:block;margin-top:9px;color:var(--sub);line-height:1.4}
+.voiceControls button:disabled{opacity:.4}
 #vPrompts,.voiceControls,.voiceLinks{justify-content:center;gap:10px;flex-wrap:wrap}
 .voicePrompt{border:1px solid #324c3829;border-radius:40px;padding:8px 14px;font-size:.89rem;background:#fffdf855}
 .voicePrompt:hover,.voiceControls button:hover{background:#ebeee4}
