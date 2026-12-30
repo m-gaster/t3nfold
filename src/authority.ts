@@ -56,6 +56,10 @@ export function requests(text: string, rule: string) {
   return false
 }
 
+/** Whether an owner's answer opens with a refusal. A misread one can still be recorded with withdraw. */
+export const declines = (text: string) =>
+  /^\W*(?:no|nope|nah|not|don['’]?t|do not|never|stop|cancel|wait|hold|declined?|reject(?:ed)?|denied)\b/i.test(text)
+
 /** What Astra decided, on whose authority, and what still needs the owner. Beads keeps task status. */
 export class Authority {
   constructor(private store: Store, private memory: ChiefMemory) {
@@ -74,17 +78,28 @@ export class Authority {
   find(project: string, issue: string | undefined, decision: string) {
     return this.choices.find((c) => c.project === project && c.issue === issue && c.decision === decision)
   }
-  /** Asks, reviews and information that nothing has settled yet. */
+  /** Everything unsettled. An answered ask stays here until Astra records what the answer means. */
   get open() {
-    return this.choices.filter((c) => !c.answer && ['ask', 'review', 'information'].includes(c.route))
+    return this.choices.filter(
+      (c) => c.route === 'information' || (['ask', 'review'].includes(c.route) && this.idle(c) !== 'closed'),
+    )
+  }
+  /** Questions the owner should see now. Those on paused or closed work wait. */
+  get asks() {
+    return this.open.filter((c) => c.route === 'ask' && !c.answer && !this.idle(c))
+  }
+  private idle({ project, issue }: Choice) {
+    return issue ? this.store.get('idle/' + project + '/' + issue, '') : ''
+  }
+  /** Copies the state seen in Beads, so that questions can be hidden and return without losing their hold. */
+  rest(project: string, issue: string, status: string) {
+    const state = status === 'deferred' ? 'paused' : status === 'closed' ? 'closed' : ''
+    const key = 'idle/' + project + '/' + issue
+    if (this.store.get(key, '') !== state) this.store.set(key, state)
   }
   /** What must be settled before this issue is changed or closed. */
   hold(project: string, issue: string) {
-    return this.open.find((c) => c.project === project && c.issue === issue && c.route !== 'information')
-  }
-  /** The ask that an owner message settled. */
-  answered(ref: string) {
-    return this.choices.find((c) => c.route === 'ask' && c.answer === ref)
+    return this.choices.find((c) => c.project === project && c.issue === issue && ['ask', 'review'].includes(c.route))
   }
   save(c: Choice) {
     this.store.db
@@ -132,9 +147,12 @@ export class Authority {
         throw Error('Not an owner instruction: ' + ref)
     return refs
   }
-  /** The first cited owner message that came after an entry. */
-  since(refs: string[] | undefined, entry: number) {
-    return refs?.find((ref) => (this.memory.instruction(ref)?.id ?? 0) > entry)
+  /** The latest cited owner message that came after an entry. */
+  since(refs: string[], entry: number) {
+    return refs
+      .flatMap((ref) => this.memory.instruction(ref) ?? [])
+      .filter((e) => e.id > entry)
+      .sort((a, b) => b.id - a.id)[0]
   }
 
   private approval(project: string, issue: string, rule: string) {
@@ -143,6 +161,9 @@ export class Authority {
   /** Only the owner's own button press reaches this. It covers one rule on one issue as it stands. */
   approve({ project, issue, rule, criteria }: Choice, granted: boolean) {
     this.store.set(this.approval(project, issue!, rule!), granted ? criteria : null)
+  }
+  approved({ project, issue, rule, criteria }: Choice) {
+    return this.store.get(this.approval(project, issue!, rule!), null) === criteria
   }
   /** The first always-ask rule that this work needs an approval for. */
   rule(project: string, text: string, issue?: { id: string; criteria: string }) {

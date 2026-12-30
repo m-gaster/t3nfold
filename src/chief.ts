@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
-import { Authority, routes, type Choice } from './authority.js'
+import { Authority, declines, routes, type Choice } from './authority.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
 import type { Fleet } from './fleet.js'
@@ -28,6 +28,8 @@ type Delivery = {
   rejected?: string
   /** Why this must not be sent any more. Kept until T3 shows whether it had already arrived. */
   superseded?: string
+  /** The question an owner message answers, as it stood before. */
+  ask?: Choice
 }
 const criteria = (i: Issue) => [i.title, i.description, i.acceptance_criteria].join('\n')
 const required = (s?: string) => {
@@ -170,9 +172,9 @@ export class Chief {
         )
       if (d.origin === 'owner') this.store.set('chief/mission', '')
       // The owner's answer never arrived, so the question is open again.
-      const ask = d.origin === 'owner' && this.authority.answered(d.id)
-      if (ask) {
-        this.authority.save({ ...ask, answer: undefined })
+      const { ask } = d
+      if (ask && this.authority.find(ask.project, ask.issue, ask.decision)?.answer === d.id) {
+        this.authority.save(ask)
         if (ask.rule) this.authority.approve(ask, false)
       }
       this.memory.record({
@@ -343,8 +345,7 @@ export class Chief {
   view() {
     const project = this.store.get('chief/project', '')
     const now = Date.now()
-    const asks = this.authority.open
-      .filter((c) => c.route === 'ask')
+    const asks = this.authority.asks
       .map((c) => ({ ...c, urgent: !!c.by && Date.parse(c.by) > now }))
       .sort((a, b) => Number(b.urgent) - Number(a.urgent))
     const messages: Message[] = (this.live?.messages ?? []).map((m) => {
@@ -401,9 +402,15 @@ export class Chief {
         if (previous.rejected) throw Error(previous.rejected)
         return this.view()
       }
-      const ask = answer && this.authority.open.find((c) => c.route === 'ask' && c.id === answer.ask)
+      const ask = answer && this.authority.asks.find((c) => c.id === answer.ask)
       if (answer && !ask) throw new Rejected('This question has changed or was already settled.')
       if (answer?.approve && !ask!.rule) throw new Rejected('This question does not take an approval.')
+      if (answer?.approve && declines(text)) throw new Rejected('Your answer declines this. Send it without approving.')
+      if (ask?.issue && criteria(await this.tracker(ask.project).show(ask.issue)) !== ask.criteria) {
+        const body = `The criteria changed after "${ask.decision}" was asked. Ask again for the current version.`
+        this.event('outdated/' + ask.id, ask.project, body, ask.issue)
+        throw new Rejected('The task changed after this question was asked. Astra will ask again.')
+      }
       const project = this.project
       const t = this.fleet.target(project, this.cwd, 'astra')
       const launch = !this.session || !this.live
@@ -433,6 +440,7 @@ export class Chief {
         target: t,
         origin: 'owner',
         generation: this.generation + 1,
+        ask,
         action: launch ? { type: 'delegate', text: body } : { type: 'reply', text: body, when: 'now' },
       }
       this.transaction(() => {
@@ -443,8 +451,15 @@ export class Chief {
         this.store.set('owner/' + id, redact(text))
         this.store.set('seen/' + id, true)
         this.memory.record({ project, thread: t.id, ref: id, key: id, issue: ask?.issue, kind: 'instruction', text })
-        if (ask) this.authority.save({ ...ask, answer: id })
-        if (answer?.approve) this.authority.approve(ask!, true)
+        // An approval is explicit. Any other answer keeps its hold until Astra records what it means.
+        if (ask) this.authority.save({ ...ask, answer: id, route: answer!.approve ? 'proceed' : 'ask' })
+        if (answer?.approve) {
+          this.authority.approve(ask!, true)
+          this.memory.record({
+            project: ask!.project, issue: ask!.issue, ref: id, kind: 'decision',
+            text: `approved: ${ask!.rule} for ${ask!.issue} with its current criteria.\nOwner: ${this.authority.quote([id])}`,
+          })
+        }
         this.save(d)
       })
       await this.deliver(d)
@@ -617,19 +632,20 @@ export class Chief {
         return { result: { thread: r.thread, id } }
       }
       if (['decide', 'pause', 'resume', 'instruct', 'create', 'enroll'].includes(op)) this.current(r)
+      // Tracking work is not doing it, so the always-ask rules apply at dispatch, where an approval can cover them.
+      const reviewed = op === 'create' && r.review ? await bd.show(r.review) : undefined
+      this.permitted({ ...source, id: this.session }, reviewed ? r.text ?? '' : '', reviewed)
       if (op === 'decide') return { result: await this.decide(project, r) }
       if (op === 'pause') return { result: await this.pause(project, r) }
       if (op === 'instruct') {
         const [ref] = this.authority.cite(r.owner)
         if (ref === 'global') throw Error('Cite the owner message you are quoting')
         if (r.issue) await bd.show(r.issue)
+        this.current(r)
         const result = this.authority.instruct({ project, issue: r.issue, ref, text: r.text ?? '' }, r.replaces)
         this.memory.record({ project, issue: r.issue, ref, kind: 'standing instruction', text: JSON.stringify(result) })
         return { result }
       }
-      // Tracking work is not doing it, so the always-ask rules apply at dispatch, where an approval can cover them.
-      const reviewed = op === 'create' && r.review ? await bd.show(r.review) : undefined
-      this.permitted({ ...source, id: this.session }, reviewed ? r.text ?? '' : '', reviewed)
       if (op === 'resume') return { result: await this.resume(project, r) }
       if (op === 'create' || op === 'enroll') {
         const owner = this.authority.cite(r.owner)
@@ -875,7 +891,10 @@ export class Chief {
   }
   private unheld(project: string, issue: string) {
     const c = this.authority.hold(project, issue)
-    if (c) throw Error(`Settle "${c.decision}" first. It is waiting for ${c.route === 'ask' ? 'the owner' : 'review'}.`)
+    if (c) throw Error(`Settle "${c.decision}" first. ${
+        c.route === 'review' ? 'It is waiting for review.'
+        : c.answer ? 'The owner answered. Record proceed or withdraw for it.' : 'It is waiting for the owner.'
+      }`)
   }
   /** Records one decision and its route. Only the owner can clear a question of authority. */
   private async decide(project: string, r: Request) {
@@ -891,13 +910,27 @@ export class Chief {
       if (i.status === 'deferred') throw Error(paused(i))
     }
     const old = this.authority.find(project, i?.id, decision)
-    const answer = old?.answer ?? (old && this.authority.since(owner, old.entry))
     if (route === 'withdraw' && !old) throw Error('No such decision')
-    if (route === 'ask' && old?.answer && old.route !== 'withdraw' && old.criteria === (i && criteria(i)))
-      throw Error('The owner already answered this in ' + old.answer)
-    if (act && old && ['ask', 'information'].includes(old.route) && !answer)
-      throw Error('This needs the owner. Cite a message sent after it was raised. A review cannot grant authority.')
-    if (route === 'proceed' && old?.route === 'review' && !answer) {
+    const same = old?.criteria === (i && criteria(i))
+    const reply = old && this.authority.since(old.route === 'ask' && old.answer ? [...owner, old.answer] : owner, old.entry)
+    const consent = reply && !declines(reply.text)
+    // A rule that was answered in words still needs the button, so it can be asked again unless the owner refused.
+    if (route === 'ask' && old?.answer && same) {
+      const refused = declines((reply ?? this.memory.instruction(old.answer))!.text)
+      if (!r.rule || refused || this.authority.approved({ ...old, rule: r.rule }))
+        throw Error('The owner already answered this in ' + old.answer)
+    }
+    if (act && reply && !consent)
+      throw Error('The owner declined this. Record withdraw, and name any different choice separately.')
+    if (act && old && ['ask', 'information', 'withdraw'].includes(old.route)) {
+      if (!consent)
+        throw Error('This needs the owner. Cite a message sent after it was raised or withdrawn. A review cannot grant authority.')
+      if (old.route === 'ask' && !same) throw Error('The criteria changed after this was asked. Ask again.')
+    }
+    // Neither can be dropped or relabelled without the owner. A pause or a different name does not lift them.
+    if (['withdraw', 'information'].includes(route) && !reply && (old?.route === 'ask' || (old?.route === 'review' && old.irreversible)))
+      throw Error('Only the owner can end this. Cite a message sent after it was raised.')
+    if (route === 'proceed' && old?.route === 'review' && !consent) {
       const round = (await this.rounds(project, i!))
         .filter((x) => x.decision === decision && x.round > old.rounds!)
         .at(-1)
@@ -913,18 +946,19 @@ export class Chief {
       if (!r.by !== !r.cost?.trim() || (r.by && (!evidence.length || !(Date.parse(r.by) > Date.now()))))
         throw Error('To interrupt the owner, give a future time in by, the cost of waiting, and evidence')
     }
-    const ask = route === 'ask' ? { by: r.by && new Date(r.by).toISOString(), cost: r.cost, rule: r.rule } : {}
+    this.current(r) // The owner can change settings while Beads is read.
+    const ask = route === 'ask' ? { by: r.by && new Date(r.by).toISOString(), cost: r.cost, rule: r.rule } : { rule: old?.rule }
     // Withdrawing or raising the question again also ends an earlier approval.
     if (old?.rule && route !== 'proceed') this.authority.approve(old, false)
     const next = {
       project, issue: i?.id, decision, route, text, reason, owner, evidence: evidence.map(required), ...ask,
-      irreversible: r.irreversible === true || (old?.route === 'review' && old.irreversible) || undefined,
+      irreversible: r.irreversible === true || old?.irreversible || undefined,
       disagreement: r.disagreement,
       rounds: route !== 'review' ? undefined
         : old?.route === 'review' ? old.rounds : this.reviews(project).filter((x) => x.body.subject === i!.id).length,
       criteria: i && criteria(i),
       generation: this.generation,
-      answer: route === 'proceed' || route === 'withdraw' ? answer : undefined,
+      answer: route === 'proceed' || route === 'withdraw' ? (reply?.ref ?? old?.answer) : undefined,
     }
     let result: Choice
     let unsent: Delivery[] = []
@@ -943,37 +977,54 @@ export class Chief {
   private async pause(project: string, r: Request) {
     const issue = required(r.issue)
     const owner = this.authority.cite(r.owner)
-    const text = `Paused: ${required(r.text)}\nOwner: ${this.authority.quote(owner)}`
+    const id = randomUUID()
+    const text = `Paused (${id}): ${required(r.text)}\nOwner: ${this.authority.quote(owner)}`
     const link = this.links.find((l) => l.issue === issue && l.project === project)
     if (!link) throw Error('Enroll this issue first')
     const i = await this.tracker(project).show(issue)
     if (i.status === 'closed') throw Error(issue + ' is closed')
     if (i.assignee && i.assignee !== link.actor) throw Error(issue + ' is assigned to another actor')
-    if (i.status !== 'deferred') await this.tracker(project).move(i, 'deferred', text)
+    const key = 'paused/' + project + '/' + issue
+    const marker = this.pauseOf(project, i)
+    if (i.status === 'deferred' && !marker) throw Error(issue + ' was deferred outside t3nfold. Leave it to the owner.')
+    this.current(r)
+    // Written first, so an interrupted pause can be repeated. The ID in Beads shows that the move happened.
+    const entry = this.memory.record({ project, issue, thread: this.session, ref: owner[0], kind: 'paused', text })
+    this.store.set(key, { entry, id: marker?.id ?? id })
+    if (!marker) await this.tracker(project).move(i, 'deferred', text)
+    this.authority.rest(project, issue, 'deferred')
     const family = [issue, ...this.reviews(project).filter((x) => x.body.subject === issue).map((x) => x.issue)]
     const mine = (d: Delivery) => d.target.projectId === project && family.includes(d.issue!)
     await this.retire(this.supersede('Paused by the owner', mine))
-    const entry = this.memory.record({ project, issue, thread: this.session, ref: owner[0], kind: 'paused', text })
-    this.store.set('paused/' + project + '/' + issue, entry)
-    for (const c of this.authority.open)
-      if (c.project === project && c.issue === issue && c.route === 'ask')
-        this.authority.record({ ...c, route: 'withdraw', reason: 'The owner paused this work', generation: this.generation })
     for (const id of family) this.consume(project, id, 'paused')
     const running = this.fleet.threads.filter(
       (t) => t.status === 'running' && this.deliveries.some((d) => d.origin === 'worker' && mine(d) && d.target.id === t.id),
     )
     return { paused: issue, running: running.map((t) => t.id) }
   }
+  /** The pause this service made, if it is still the one in force. */
+  private pauseOf(project: string, i: Issue) {
+    const marker = this.store.get<{ entry: number; id: string } | null>('paused/' + project + '/' + i.id, null)
+    return i.status === 'deferred' && marker && i.notes?.includes(`Paused (${marker.id})`) ? marker : undefined
+  }
   private async resume(project: string, r: Request) {
     const issue = required(r.issue)
     const owner = this.authority.cite(r.owner)
+    const link = this.links.find((l) => l.issue === issue && l.project === project)
+    if (!link) throw Error('Enroll this issue first')
     const i = await this.tracker(project).show(issue)
     if (i.status !== 'deferred') throw Error(issue + ' is not paused')
-    if (!this.authority.since(owner, this.store.get('paused/' + project + '/' + issue, 0)))
+    if (i.assignee && i.assignee !== link.actor) throw Error(issue + ' is assigned to another actor')
+    const marker = this.pauseOf(project, i)
+    if (!marker) throw Error(issue + ' was deferred outside t3nfold. Leave it to the owner.')
+    if (!this.authority.since(owner, marker.entry))
       throw Error('Cite an owner message sent after the pause')
     const text = `Resumed: ${required(r.text)}\nOwner: ${this.authority.quote(owner)}`
     const status = i.assignee ? 'in_progress' : 'open'
+    this.current(r)
     await this.tracker(project).move(i, status, text)
+    this.store.set('paused/' + project + '/' + issue, null)
+    this.authority.rest(project, issue, status)
     this.memory.record({ project, issue, thread: this.session, ref: owner[0], kind: 'resumed', text })
     return { resumed: issue, status }
   }
@@ -1195,11 +1246,12 @@ export class Chief {
     const notice = (why: string, body: string, ref?: string) =>
       this.event(key + why, project, issue + ' ' + body, issue, last?.target.id, ref)
     this.obsolete(link, i)
+    this.authority.rest(project, issue, i.status)
+    // Someone resumed it in Beads. A later deferral there must not match this pause.
+    const pause = 'paused/' + project + '/' + issue
+    if (i.status !== 'deferred' && this.store.get(pause, null)) this.store.set(pause, null)
     if (i.status === 'closed') {
       this.consume(project, issue, 'closed')
-      for (const c of this.authority.open)
-        if (c.project === project && c.issue === issue && c.route !== 'information')
-          this.authority.record({ ...c, route: 'withdraw', reason: 'The issue closed', generation: this.generation })
       return
     }
     if (i.status === 'deferred') return
@@ -1334,7 +1386,7 @@ export class Chief {
                 else failures.push('Tracker unavailable for ' + l.issue)
               }
             })
-          for (const c of this.authority.open)
+          for (const c of this.authority.asks)
             if (c.by && Date.parse(c.by) <= Date.now())
               this.event(
                 'expired/' + c.id, c.project,

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { requests } from '../src/authority.js'
+import { declines, requests } from '../src/authority.js'
 import { Beads, type Issue, type NewIssue } from '../src/beads.js'
 import { Chief } from '../src/chief.js'
 import { listen } from '../src/chief-protocol.js'
@@ -1199,6 +1199,7 @@ for (const route of ['ask', 'review'] as const) {
       settle: async (chief: Chief) => {
         if (route === 'review') return decide(chief, 'proceed', { disagreement: 'No review was possible' })
         await chief.owner('Parquet.', randomUUID(), { ask: chief.view().asks[0].id })
+        await decide(chief, 'proceed')
       },
       send: async (chief: Chief, op: string, thread: string, text = 'Correct it') =>
         chief.tool({ op, thread, issue: issue.id, text, generation: await generation(chief) }),
@@ -1303,4 +1304,274 @@ test('a stop withdraws an unsent correction, so a retry cannot restart the worke
   await f.restart().tick()
   assert.equal(f.fleet.applied.has(lost), false)
   assert.equal(f.fleet.thread(thread).status, 'stopped')
+})
+
+/** One issue with a worktree, and short calls that cite the latest or a given owner message. */
+async function governed(t: TestContext) {
+  const f = fixture(t)
+  const { chief } = f
+  const leader = await supervisor(chief)
+  execFileSync('git', ['-C', chief.cwd, '-c', 'user.name=F', '-c', 'user.email=f@example.test', 'commit', '-qm', 'x', '--allow-empty'])
+  const cwd = join(chief.home, 'work')
+  execFileSync('git', ['-C', chief.cwd, 'worktree', 'add', '-q', '-b', 'work', cwd])
+  const issue = await create(chief, 'Change the export')
+  const call = async (op: string, extra: object = {}) =>
+    chief.tool({ op, issue: issue.id, text: 'Text', ...(await authority(chief)), ...extra })
+  return {
+    ...f, leader, issue, call,
+    first: (await authority(chief)).owner,
+    decide: (route: string, extra: object = {}) => call('decide', { route, decision: 'format', ...extra }),
+    edit: (extra: object = {}) => call('assign', { model: 'opus', cwd, ...extra }) as Promise<{ thread: string }>,
+    say: async (text: string) => {
+      const id = randomUUID()
+      await chief.owner(text, id)
+      return id
+    },
+    answer: async (text: string, approve = false) => {
+      const id = randomUUID()
+      await chief.owner(text, id, { ask: chief.view().asks[0].id, approve })
+      return id
+    },
+  }
+}
+const interrupting = () => ({
+  by: new Date(Date.now() + 3600000).toISOString(), cost: 'Exports stop', evidence: ['Expiry notice'],
+})
+
+for (const raised of [{ route: 'ask' }, { route: 'review', irreversible: true }])
+  test(`an unsettled ${raised.route} cannot be withdrawn, relabelled or followed by fresh work without the owner`, async (t) => {
+    const f = await governed(t)
+    await f.decide(raised.route, raised)
+    for (const route of ['withdraw', 'information'])
+      for (const owner of [undefined, f.first, ['global']]) {
+        const prefs = f.chief.store.prefs()
+        f.chief.store.set('prefs', { ...prefs, supervision: { ...prefs.supervision, instructions: 'Work on exports' } })
+        await assert.rejects(f.decide(route, { owner }), /Only the owner can end this/)
+      }
+    await assert.rejects(f.decide('proceed', { disagreement: 'None' }), /needs the owner|cannot be undone/)
+    await assert.rejects(f.edit(), /Settle "format"/)
+    // Turning a review into an ask leaves only the owner to settle it.
+    if (raised.route === 'review') {
+      await f.decide('ask')
+      await assert.rejects(f.decide('review'), /cannot grant authority/)
+    }
+    const dropped = await f.say('Drop that question.')
+    await f.decide('withdraw', { owner: [dropped] })
+    await assert.rejects(f.decide('proceed', { owner: [dropped] }), /needs the owner/)
+    await assert.rejects(f.decide('proceed', { owner: f.first }), /needs the owner/)
+    await f.decide('proceed', { owner: [await f.say('Go ahead with the format after all.')] })
+    assert.ok((await f.edit()).thread)
+  })
+
+test('information cannot become authorized work by being withdrawn first', async (t) => {
+  const f = await governed(t)
+  await f.decide('information')
+  await f.decide('withdraw', { owner: undefined })
+  for (const route of ['proceed', 'review']) await assert.rejects(f.decide(route), /needs the owner/)
+})
+
+test('a reversible review that no longer applies can still be withdrawn', async (t) => {
+  const f = await governed(t)
+  await f.decide('review')
+  await f.decide('withdraw')
+  assert.ok((await f.edit()).thread)
+})
+
+test('a negative answer keeps the hold and cannot be recorded as agreement', async (t) => {
+  for (const text of ['No.', 'no, use CSV', 'Not yet', "Don't", 'Do not do that', 'Wait until Monday', 'Never', '“No”'])
+    assert.equal(declines(text), true, text)
+  for (const text of ['Yes', 'Parquet', 'Go ahead', 'Nothing blocks this, proceed', 'Note the default and proceed'])
+    assert.equal(declines(text), false, text)
+
+  const f = await governed(t)
+  await f.decide('ask')
+  const no = await f.answer('No, use CSV.')
+  assert.deepEqual(f.chief.view().asks, [], 'the owner is not asked twice')
+  await assert.rejects(f.edit(), /owner answered. Record proceed or withdraw/)
+  for (const owner of [[no], f.first]) await assert.rejects(f.decide('proceed', { owner }), /declined/)
+  await assert.rejects(f.decide('ask'), /already answered/)
+  await f.decide('withdraw', { owner: [no] })
+  await assert.rejects(f.decide('proceed', { owner: [no] }), /needs the owner/)
+  await assert.rejects(f.decide('ask'), /already answered/)
+  // The latest cited message counts, in whichever order they are given.
+  const yes = await f.say('Yes, go ahead.')
+  const never = await f.say('No, stop.')
+  await assert.rejects(f.decide('proceed', { owner: [yes, never] }), /declined/)
+  assert.ok((await f.edit()).thread)
+})
+
+test('an approval ends with its criteria, refusal or withdrawal and never comes from a declining answer', async (t) => {
+  const f = await governed(t)
+  always(f.chief, 'export')
+  const raise = () => f.decide('ask', { rule: 'export' })
+  await raise()
+  await assert.rejects(f.answer('No', true), /declines/)
+  assert.equal(f.chief.view().asks.length, 1)
+
+  // The task changes while the question is on screen. Neither an answer nor an approval applies to the new version.
+  const tracked = await f.tracker.show(f.issue.id)
+  f.tracker.issues.set(f.issue.id, { ...tracked, acceptance_criteria: 'Also delete old exports' })
+  for (const approve of [true, false]) await assert.rejects(f.answer('Yes', approve), /changed after this question/)
+  f.fleet.finish(f.leader)
+  await f.chief.tick()
+  assert.match(wakes(f, f.leader).join(), /Ask again for the current version/)
+  await raise()
+
+  // Agreement in words settles the question, but only the button lifts the rule. It can be asked for again.
+  const words = await f.answer('Yes, do it')
+  await f.decide('proceed', { owner: [words] })
+  await assert.rejects(f.edit(), /Always ask/)
+  await raise()
+  await f.answer('Approved.', true)
+  assert.match(f.chief.view().decisions[0].text, /approved: export/)
+  const { thread } = await f.edit()
+  await assert.rejects(raise(), /already answered/)
+  f.fleet.finish(thread, 'stopped')
+  await f.decide('proceed', { owner: [await f.say('Carry on.')] })
+  await f.decide('withdraw')
+  await assert.rejects(f.edit(), /Always ask/)
+})
+
+test('an answer given for earlier criteria cannot support proceeding', async (t) => {
+  const f = await governed(t)
+  await f.decide('ask')
+  const yes = await f.answer('Yes')
+  const tracked = await f.tracker.show(f.issue.id)
+  f.tracker.issues.set(f.issue.id, { ...tracked, acceptance_criteria: 'Also delete old exports' })
+  await assert.rejects(f.decide('proceed', { owner: [yes] }), /criteria changed/)
+  await f.decide('ask')
+  assert.equal(f.chief.view().asks.length, 1)
+})
+
+test('open questions keep their hold through a pause, without interrupting until the work resumes', async (t) => {
+  const f = await governed(t)
+  const now = Date.now()
+  await f.decide('ask', interrupting())
+  await f.decide('review', { decision: 'layout', irreversible: true })
+  await f.say('Pause this.')
+  await f.call('pause')
+  assert.deepEqual(f.chief.view().asks, [])
+  let chief = f.restart()
+  assert.deepEqual(chief.view().asks, [])
+  // The deadline passes while paused, which is not worth a wake.
+  const clock = t.mock.method(Date, 'now', () => now + 7200000)
+  f.fleet.finish(f.leader)
+  await chief.tick()
+  assert.equal(wakes(f, f.leader).length, 0)
+  clock.mock.restore()
+
+  await chief.owner('Resume it.', randomUUID())
+  const cited = { issue: f.issue.id, text: 'Resume', ...(await authority(chief)) }
+  await chief.tool({ op: 'resume', ...cited })
+  assert.deepEqual(chief.view().asks.map((a) => [a.decision, a.urgent]), [['format', true]])
+  chief = f.restart()
+  const edit = { op: 'assign', model: 'opus', cwd: join(chief.home, 'work'), ...cited }
+  await assert.rejects(chief.tool(edit), /Settle "format"/)
+  const research = (await chief.tool({ ...edit, cwd: undefined, readOnly: true })) as { thread: string }
+  await chief.tool({ op: 'stop', thread: research.thread })
+  await chief.owner('Yes', randomUUID(), { ask: chief.view().asks[0].id })
+  const now2 = await authority(chief)
+  await chief.tool({ op: 'decide', route: 'proceed', decision: 'format', ...cited, ...now2 })
+  await assert.rejects(chief.tool({ ...edit, ...now2 }), /Settle "layout"/)
+})
+
+test('a question on an issue closed elsewhere is hidden and holds again if the issue reopens', async (t) => {
+  const f = await governed(t)
+  await f.decide('ask')
+  const tracked = await f.tracker.show(f.issue.id)
+  f.tracker.issues.set(f.issue.id, { ...tracked, status: 'closed' })
+  await f.chief.tick()
+  assert.deepEqual(f.chief.view().asks, [])
+  f.tracker.issues.set(f.issue.id, tracked)
+  await assert.rejects(f.edit(), /Settle "format"/)
+  await f.chief.tick()
+  assert.equal(f.chief.view().asks.length, 1)
+})
+
+test('only the pause in force can be resumed, once, on an enrolled issue', async (t) => {
+  const f = await governed(t)
+  const deferred = async (status = 'deferred') =>
+    f.tracker.issues.set(f.issue.id, { ...(await f.tracker.show(f.issue.id)), status })
+  // Deferred by hand, with no pause and with an owner message to cite.
+  await deferred()
+  await assert.rejects(f.call('resume'), /outside t3nfold/)
+  await assert.rejects(f.call('pause'), /outside t3nfold/)
+  await deferred('open')
+
+  await f.call('pause')
+  await f.call('pause') // A repeat keeps the same pause but needs a message after it.
+  await assert.rejects(f.call('resume'), /after the pause/)
+  const resume = await f.say('Resume.')
+  await f.call('resume', { owner: [resume] })
+  await deferred()
+  await assert.rejects(f.call('resume', { owner: [resume] }), /outside t3nfold/)
+  await deferred('open')
+
+  // Reopened by hand, seen by the service, then deferred by hand again.
+  await f.call('pause')
+  await deferred('open')
+  await f.chief.tick()
+  await deferred()
+  await f.say('Resume.')
+  await assert.rejects(f.call('resume'), /outside t3nfold/)
+
+  // A pause whose move failed leaves nothing that a manual deferral could reuse.
+  await deferred('open')
+  const move = t.mock.method(Beads.prototype, 'move', async () => {
+    throw Error('Beads unavailable')
+  })
+  await assert.rejects(f.call('pause'), /unavailable/)
+  move.mock.restore()
+  await deferred()
+  await f.say('Resume.')
+  await assert.rejects(f.call('resume'), /outside t3nfold/)
+
+  f.tracker.issues.set('unlinked', { ...f.issue, id: 'unlinked', status: 'deferred' })
+  await assert.rejects(f.call('resume', { issue: 'unlinked' }), /Enroll/)
+})
+
+test('manual mode and exclusion refuse decisions, pauses and instructions before anything is written', async (t) => {
+  const f = await governed(t)
+  const { thread } = await f.edit()
+  const original = f.chief.store.prefs()
+  const written = () => [
+    f.chief.view().asks, f.chief.view().instructions, f.chief.memory.recent([project], 100).length,
+    f.tracker.issues.get(f.issue.id),
+  ]
+  const before = written()
+  const cited = { issue: f.issue.id, text: 'Investigate the fixture', ...(await authority(f.chief)) }
+  const refused = async (match: RegExp) => {
+    for (const op of [
+      { op: 'decide', route: 'ask' as const, decision: 'a' }, { op: 'decide', route: 'information' as const, decision: 'b' },
+      { op: 'pause' }, { op: 'resume' }, { op: 'instruct' },
+    ])
+      await assert.rejects(f.chief.tool({ ...cited, ...op }), match)
+  }
+  for (const change of [
+    { supervision: { ...original.supervision, mode: 'manual' as const } },
+    { supervision: { ...original.supervision, projects: { [project]: 'manual' as const } } },
+    { excludedThreads: [f.leader] },
+  ]) {
+    f.chief.store.set('prefs', { ...original, ...change })
+    await refused(/Manual or excluded/)
+  }
+  f.chief.store.set('prefs', original)
+  assert.deepEqual(written(), before)
+
+  // The owner switches to manual while Beads is being read.
+  const show = f.tracker.show
+  const slow = t.mock.method(Beads.prototype, 'show', async (id: string) => {
+    f.chief.store.set('prefs', { ...original, supervision: { ...original.supervision, mode: 'manual' } })
+    f.chief.policy()
+    return show(id)
+  })
+  for (const call of [() => f.decide('ask'), () => f.call('pause'), () => f.call('instruct', { text: 'Investigate the fixture' })]) {
+    f.chief.store.set('prefs', original)
+    await assert.rejects(call(), /latest owner instruction/)
+  }
+  slow.mock.restore()
+  assert.equal((await f.tracker.show(f.issue.id)).status, 'in_progress')
+  assert.deepEqual([f.chief.view().asks, f.chief.view().instructions], [[], []])
+  await f.chief.tool({ op: 'stop', thread })
+  assert.equal(f.fleet.thread(thread).status, 'stopped', 'stop still works in manual mode')
 })

@@ -1151,7 +1151,7 @@ function ChiefQuestion({ ask, put }: { ask: ChiefAsk; put: (c: Chief) => void })
               className="outline"
               disabled={busy}
               title={`Lifts your rule “${ask.rule}” for ${ask.issue} only`}
-              onClick={() => send(('Approved. ' + text).trim(), true)}
+              onClick={() => send(text.trim() || 'Approved.', true)}
             >
               Approve “{ask.rule}” for {ask.issue}
             </button>
