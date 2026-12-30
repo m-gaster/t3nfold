@@ -33,12 +33,22 @@ const store = new Store(join(home, 'relay.sqlite'))
 const memory = new ChiefMemory(store)
 const verification = new Verification(store)
 const trackerFixture = join(sandbox, 'tracker.mjs')
+writeFileSync(join(sandbox, 'tracker-mode'), 'ok')
 writeFileSync(trackerFixture, `
   import { Beads } from ${JSON.stringify(pathToFileURL(resolve('build/src/beads.js')).href)}
   const issue = { id: 'open-check', title: 'Open check', description: 'Export objective',
     acceptance_criteria: 'Check export', status: 'in_progress', assignee: 'fixture-worker' }
-  Beads.prototype.snapshot = async () => new Map([[issue.id, issue]])
-  Beads.prototype.ready = async () => []
+  import { readFileSync } from 'node:fs'
+  // 'down' cannot be read, 'missing' no longer holds one issue.
+  const mode = () => readFileSync(${JSON.stringify(join(sandbox, 'tracker-mode'))}, 'utf8')
+  const read = (value) => async () => {
+    if (mode() === 'down') throw Error('SECRET_QA /private/owner/tracker.db is locked')
+    return value()
+  }
+  const other = (id, status) => [id, { ...issue, id, title: id, status, assignee: undefined }]
+  Beads.prototype.snapshot = read(() => new Map([[issue.id, issue], other('closed-check', 'closed'),
+    ...(mode() === 'missing' ? [] : [other('outage-check', 'open')])]))
+  Beads.prototype.ready = read(() => [])
   Beads.prototype.heartbeat = async () => {}
 `)
 let server, browser
@@ -76,7 +86,7 @@ try {
   const get = async () => (await page.request.get(base + '/api/chief')).json()
   const post = (data) => page.request.post(base + '/api/chief', { data, headers: { origin: base } })
   const getBriefing = async () => {
-    const response = page.waitForResponse((r) => r.url() === base + '/api/chief' && r.request().method() === 'POST')
+    const response = page.waitForResponse((r) => r.url().startsWith(base + '/api/chief') && r.request().method() === 'POST')
     await astra.getByRole('button', { name: /^Get (a fresh )?briefing/ }).filter({ visible: true }).first().click()
     const result = await response
     assert.equal(result.status(), 200)
@@ -163,33 +173,33 @@ try {
   assert.equal(source.reviewed, false)
   await astra.getByText('Owner input: choose the default date range in T3.', { exact: false }).waitFor()
 
-  const csvGroup = astra.getByText(/^Sample app · Match the documented export range \(csv\) · .+ sources/)
-  assert.equal(await csvGroup.locator('..').getAttribute('open'), null)
-  assert.match(await csvGroup.innerText(), /Historical evidence · 1 failed · 0 passed · 1 closure\b/)
-  await csvGroup.click()
-  const closureSource = astra.getByText(`Source ${closed} · Verified outcome and closure`)
-  await closureSource.click()
-  await closureSource.locator('..').getByText(explanation).waitFor()
-  await closureSource.locator('..').getByText('Monthly range verified', { exact: false }).waitFor()
+  const row = (id) => astra.locator('.objective').filter({ has: page.locator('.objectiveHead', { hasText: id }) })
+  const head = (id) => row(id).locator('.objectiveHead')
+  const csvGroup = row('(csv)')
+  assert.equal(await head('(csv)').innerText(), 'Match the documented export range (csv) · Sample app')
+  assert.equal(await head('(csv)').getAttribute('aria-expanded'), 'false')
+  await csvGroup.getByText('Checks: New: 1 failed, 1 closure.').waitFor()
+  await head('(csv)').click()
   const original = 'https://app.t3.codes/threads/fixture/text'
-  assert.equal(await closureSource.locator('..').getByRole('link', { name: 'Open original in T3' }).getAttribute('href'), original)
-  const receiptSource = astra.getByText(`Source ${checked} · Independent check failed`)
-  await receiptSource.click()
-  await receiptSource.locator('..').getByText('Date range assertion failed', { exact: false }).waitFor()
-  await receiptSource.click()
-  await closureSource.click()
-  const askGroup = astra.getByText(/^Sample app · Add date filters \(default-range\) · .+ awaiting input at capture/)
-  await askGroup.click()
-  assert.equal(await askGroup.locator('..').getByRole('link', { name: 'Open request in T3' }).getAttribute('href'),
+  const closureSource = page.locator('#record-' + closed)
+  await closureSource.getByText('Verified outcome and closure').waitFor()
+  await closureSource.getByText(explanation).waitFor()
+  await closureSource.getByText('Monthly range verified', { exact: false }).waitFor()
+  assert.equal(await closureSource.getByRole('link', { name: 'Open original in T3' }).getAttribute('href'), original)
+  await page.locator('#record-' + checked).getByText('Date range assertion failed', { exact: false }).waitFor()
+  await head('(csv)').click()
+  await row('(default-range)').getByText('1 awaiting input at capture').waitFor()
+  await head('(default-range)').click()
+  assert.equal(await row('(default-range)').getByRole('link', { name: 'Open request in T3' }).getAttribute('href'),
     'https://app.t3.codes/threads/fixture/ask')
-  await askGroup.click()
+  await head('(default-range)').click()
   if (process.env.RELAY_SHOTS) {
     mkdirSync(process.env.RELAY_SHOTS, { recursive: true })
     await page.setViewportSize({ width: 1360, height: 1050 })
-    await astra.locator('.briefingSources').evaluate((list) => { list.scrollTop = 0 })
+    await astra.locator('.sideBody').evaluate((list) => { list.scrollTop = 0 })
     await astra.getByRole('log').evaluate((log) => { log.scrollTop = log.scrollHeight })
     await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-whole-period.png') })
-    await closureSource.click()
+    await head('(csv)').click()
     await closureSource.scrollIntoViewIfNeeded()
     await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-closure-source.png') })
   }
@@ -197,7 +207,7 @@ try {
   await astra.getByRole('button', { name: 'Discuss this briefing' }).click()
   assert.equal(await composer.inputValue(), `About briefing ${first.id}: `)
   await composer.fill((await composer.inputValue()) + 'Keep the monthly range and rerun the assertion.')
-  const sent = page.waitForResponse((response) => response.url() === base + '/api/chief' &&
+  const sent = page.waitForResponse((response) => response.url().startsWith(base + '/api/chief') &&
     response.request().method() === 'POST' && response.request().postDataJSON()?.text?.startsWith('About briefing '))
   await composer.press('Enter')
   assert.equal((await sent).status(), 200)
@@ -215,8 +225,14 @@ try {
   // A tab can still hold a now-excluded source. Its stale review must leave that source unreviewed.
   const ids = first.evidence.filter((source) => !source.context).map((source) => source.id)
   assert.equal((await post({ reviewBriefing: first.id, sources: [late] })).status(), 502)
-  await astra.getByRole('button', { name: /Mark \d+ sources? reviewed/ }).click()
-  await astra.getByRole('button', { name: /Mark \d+ sources? reviewed/ }).waitFor({ state: 'detached' })
+  // The number on the button is the number of records it changes.
+  const done = () => store.db.prepare('select count(*) n from chief_memory where reviewed = 1').get().n
+  const button = astra.getByRole('button', { name: /^Mark \d+ new records? reviewed/ })
+  await astra.getByText('This briefing is out of date. Get a fresh briefing.').waitFor()
+  const [was, promised] = [done(), Number(/\d+/.exec(await button.innerText())[0])]
+  await astra.getByRole('button', { name: /^Mark \d+ new records? reviewed/ }).click()
+  await astra.getByRole('button', { name: /^Mark \d+ new records? reviewed/ }).waitFor({ state: 'detached' })
+  assert.equal(done() - was, promised)
   assert.equal((await post({ reviewBriefing: first.id, sources: ids })).status(), 200)
   assert.equal(memory.search('worker reports', ['p'])[0].reviewed, true)
   assert.equal(memory.search('final day', ['p'])[0].reviewed, false)
@@ -227,10 +243,9 @@ try {
   await stop()
   await start()
   await page.reload()
-  await astra.getByRole('button', { name: 'Evidence', exact: true }).waitFor()
+  await astra.getByText(/^Captured/).waitFor()
   assert.equal((await get()).briefing.id, first.id)
   // Feedback belongs to the page, so it survives the restart. Saving it messages nobody and authorizes nothing.
-  await astra.getByRole('button', { name: 'Evidence', exact: true }).click()
   if (process.env.RELAY_SHOTS) await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-feedback-closed.png') })
   await astra.getByText('Optional feedback', { exact: true }).click()
   const feedback = astra.getByRole('form', { name: 'Optional feedback' })
@@ -270,9 +285,8 @@ try {
   const claim = memory.record({ project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'event',
     key: 'p/csv/result/later', text: 'A later worker claims the new fixture passes.' })
   const second = await getBriefing()
-  const conversationGroup = astra.locator('.briefingGroup > summary').filter({ hasText: 'Astra conversation' })
-  await conversationGroup.waitFor()
-  assert.equal(await conversationGroup.getByText('Verification at capture', { exact: false }).count(), 0)
+  await row('Astra conversation').waitFor()
+  assert.equal(await row('Astra conversation').getByText('At capture', { exact: false }).count(), 0)
   assert.ok(second.evidence.some((source) => source.id === claim))
   assert.ok(second.evidence.every((source) => source.text !== agentReport.text))
   assert.ok(second.evidence.some((source) => source.id === checked && source.context))
@@ -284,8 +298,8 @@ try {
   assert.ok(second.evidence.every((source) => !source.text.includes('Owner input: choose the default date range')))
   await page.setViewportSize({ width: 390, height: 844 })
   assert.ok(await astra.evaluate((panel) => panel.scrollWidth <= panel.clientWidth))
-  await astra.getByRole('button', { name: /Mark \d+ sources? reviewed/ }).click()
-  await astra.getByRole('button', { name: /Mark \d+ sources? reviewed/ }).waitFor({ state: 'detached' })
+  await astra.getByRole('button', { name: /^Mark \d+ new records? reviewed/ }).click()
+  await astra.getByRole('button', { name: /^Mark \d+ new records? reviewed/ }).waitFor({ state: 'detached' })
   fixture.clearPending('ask')
   const empty = await getBriefing()
   assert.deepEqual(empty.evidence, [])
@@ -325,7 +339,7 @@ try {
   assert.equal(status(hiddenPacket), 'unavailable')
   assert.ok(hiddenPacket.partial)
   assert.doesNotMatch(JSON.stringify(hiddenPacket), /hidden fixture result|fixture\/hidden/)
-  await astra.getByText('Coverage was partial at capture.', { exact: true }).waitFor()
+  await astra.locator('.briefingSources').getByText('Some recorded activity is unavailable.', { exact: true }).waitFor()
   const hiddenSource = memory.search('hidden fixture result', ['p'])[0].id
   assert.equal((await post({ reviewBriefing: hiddenPacket.id, sources: [hiddenSource] })).status(), 502)
   assert.equal(store.db.prepare('select reviewed from chief_memory where id = ?').get(hiddenSource).reviewed, 0)
@@ -334,20 +348,101 @@ try {
   const stale = await getBriefing()
   assert.equal(status(stale), 'unverified')
   const collapsedVerification = async () => {
-    const summary = astra.locator('.briefingGroup > summary').filter({ hasText: 'Sample app · Verify the open export objective (open-check)' })
-    await summary.getByText('Verification at capture · Open work unverified', { exact: true }).waitFor()
-    assert.equal(await summary.locator('..').getAttribute('open'), null)
-    assert.match(await summary.innerText(), /Verification at capture · Open work unverified\s+Historical evidence · 0 failed · 2 passed · 0 closures/)
+    const closedRow = row('Verify the open export objective (open-check)')
+    await closedRow.getByText('Open work unverified', { exact: true }).waitFor()
+    assert.equal(await head('(open-check)').getAttribute('aria-expanded'), 'false')
+    await closedRow.getByText('Checks: New: 2 passed.').waitFor()
   }
   await collapsedVerification()
   await stop()
   await start()
   await page.reload()
-  await astra.locator('.cardLinks').getByRole('link', { name: 'Open in T3' }).waitFor()
-  await astra.getByRole('button', { name: /^Evidence/ }).click()
-  await collapsedVerification()
+  await collapsedVerification() // the address reopens Evidence
   assert.equal((await get()).briefing.id, stale.id)
   if (process.env.RELAY_SHOTS) await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-collapsed-restart.png') })
+
+  await page.setViewportSize({ width: 1360, height: 1050 })
+
+  // An unreadable tracker and a closure Astra never recorded are different, and both stay as captured.
+  const track = (mode) => writeFileSync(join(sandbox, 'tracker-mode'), mode)
+  for (const id of ['outage-check', 'closed-check']) {
+    store.db.prepare('insert into links values (?, ?, ?)').run('p', id, 'fixture-worker')
+    memory.record({ project: 'p', issue: id, kind: 'commitment', key: 'commit/' + id, text: 'Explain ' + id })
+    memory.record({ project: 'p', issue: id, thread: 'fixture/run', kind: 'note', text: 'Work on ' + id })
+  }
+  const outage = 'Unavailable · Task tracker could not be read'
+  const unrecorded = 'Unavailable · Closed in the tracker without an Astra closure record'
+  const label = (id, text) => row(`(${id})`).getByText(text, { exact: true }).waitFor()
+  const secret = async (where) => {
+    for (const text of [await (await page.request.get(base + '/api/chief')).text(), await page.content()])
+      assert.doesNotMatch(text, /SECRET_QA|tracker\.db/, where)
+  }
+  track('down')
+  const down = await getBriefing()
+  await label('outage-check', outage)
+  await label('closed-check', outage)
+  await astra.getByRole('button', { name: 'Close evidence' }).click()
+  const card = astra.locator('.astraCard')
+  await card.getByText('A task tracker could not be read.', { exact: true }).waitFor({ timeout: 25000 })
+  await card.getByText('Needs you.').waitFor() // a real request stays first, with the outage under it
+  await card.getByText('What the last check reported').click()
+  await card.getByText('The task tracker could not be read or updated. Check that it is available.').waitFor()
+  await secret('while the tracker is down')
+  if (process.env.RELAY_SHOTS) await page.screenshot({ path: join(process.env.RELAY_SHOTS, 'astra-tracker-down.png') })
+  await stop()
+  await start()
+  await page.reload()
+  await card.getByText('A task tracker could not be read.', { exact: true }).waitFor({ timeout: 25000 })
+  await secret('after a restart')
+
+  track('ok')
+  const closedPacket = await getBriefing()
+  await label('closed-check', unrecorded)
+  assert.equal(await row('(outage-check)').getByText(outage, { exact: true }).count(), 0)
+  await stop()
+  await start()
+  await page.reload()
+  await label('closed-check', unrecorded)
+  await page.goto(base + '/#evidence/' + down.id)
+  await astra.getByText('This is an earlier briefing.', { exact: false }).waitFor()
+  await label('outage-check', outage)
+  await secret('in the earlier briefing')
+
+  // A conversation hidden now leaves only the plain word, at once, in both briefings. Nothing hints at why.
+  const hide = (excludedThreads) => page.request.post(base + '/api/prefs', { data: { excludedThreads }, headers: { origin: base } })
+  const generic = async () => {
+    for (const id of ['outage-check', 'closed-check']) await label(id, 'Unavailable')
+    const shown = await astra.innerText()
+    for (const word of [outage, unrecorded, 'xclu']) assert.ok(!shown.includes(word), word)
+  }
+  await hide(['fixture/run'])
+  const hiddenNow = await (await page.request.get(base + '/api/chief?briefing=' + down.id)).json()
+  assert.equal(hiddenNow.opened.groups.find((g) => g.objective === 'outage-check').verification.reason, undefined)
+  await generic()
+  await astra.getByRole('button', { name: 'Open the latest' }).click()
+  assert.equal(new URL(page.url()).hash, '#evidence/' + closedPacket.id)
+  await label('closed-check', 'Unavailable')
+  await hide([])
+  await label('closed-check', unrecorded)
+  // A check that has not finished leaves the cause open.
+  store.db.prepare('insert into verification_runs(id, project, issue) values (?, ?, ?)').run(randomUUID(), 'p', 'closed-check')
+  await getBriefing()
+  await label('closed-check', 'Unavailable')
+
+  // An issue missing from a tracker that can be read has its own words, and is not named.
+  track('missing')
+  await card.getByText('A tracked issue is missing from its task tracker.', { exact: true }).waitFor({ timeout: 25000 })
+  assert.equal(await card.getByText('A task tracker could not be read.').count(), 0)
+  assert.doesNotMatch(await card.innerText(), /outage-check/)
+  track('ok')
+  await card.getByText('A tracked issue is missing from its task tracker.').first().waitFor({ state: 'detached', timeout: 25000 })
+
+  // Work after the capture is told apart by its time.
+  assert.equal(await astra.getByText('Newer activity:').count(), 0)
+  memory.record({ project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'note', text: 'Recorded after the capture.' })
+  await astra.getByText(/^Newer activity: 1 record since this capture/).waitFor({ timeout: 25000 })
+  assert.ok(!(await get()).briefing.evidence.some((source) => source.text === 'Recorded after the capture.'))
+
   fixture.scopes = ['orchestration:read']
   const offline = await getBriefing()
   assert.equal(offline.offline, true)
@@ -355,7 +450,7 @@ try {
   assert.ok(!fixture.calls.some((call) => call.messageId === offline.id))
   await astra.getByText('T3 was offline at capture.', { exact: false }).waitFor()
   assert.deepEqual(errors, [])
-  console.log('Astra briefing passed through Chromium, including frozen verification, hidden and pending checks, stale work, reviewed background, collapsed counts, offline coverage and restart.')
+  console.log('Astra briefing passed through Chromium, including frozen verification, hidden and pending checks, stale work, reviewed background, collapsed counts, tracker outage, unrecorded closure, missing issue, newer activity, offline coverage and restart.')
 } finally {
   await browser?.close()
   await stop()

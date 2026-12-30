@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
-import { ago, ask, calm, check, late, snapshot, task } from './experience-fixture.mjs'
+import { ago, ask, briefing, calm, check, late, setup, snapshot, task } from './experience-fixture.mjs'
 
 const { createServer } = await import('vite')
 const shots = process.env.RELAY_SHOTS
@@ -16,6 +16,7 @@ let chief, state, coverage, inboxAge
 const reset = () => { chief = calm(); state = snapshot(); coverage = check(); inboxAge = 5 }
 reset()
 const posts = []
+let older // an earlier briefing that can still be opened
 let drop = false // loses the next answer to a message
 let silent = false // answers nothing, as when the service hangs
 const dev = await createServer({ server: { port: 0, hmr: false }, logLevel: 'error' })
@@ -30,14 +31,15 @@ try {
   page.on('pageerror', (e) => errors.push(e.message))
   await page.route('**/api/**', async (route) => {
     if (silent) return
-    const path = new URL(route.request().url()).pathname
+    const { pathname: path, searchParams } = new URL(route.request().url())
+    const asked = searchParams.get('briefing') ?? undefined
     if (route.request().method() === 'POST') {
       posts.push({ path, ...route.request().postDataJSON() })
       if (drop && path === '/api/chief') { drop = false; return route.abort() }
     }
     if (path === '/api/state' || path === '/api/prefs') return route.fulfill({ json: state })
     if (path === '/api/act') return route.fulfill({ json: state })
-    if (path === '/api/chief') return route.fulfill({ json: { ...chief, check: coverage, now: ago(0), inbox: ago(inboxAge) } })
+    if (path === '/api/chief') return route.fulfill({ json: { ...chief, check: coverage, now: ago(0), inbox: ago(inboxAge), asked, opened: older && asked === older.id ? older : undefined } })
     errors.push('Unexpected request: ' + path)
     return route.abort()
   })
@@ -92,19 +94,30 @@ try {
     assert.ok(at.ok, name + ' at ' + JSON.stringify(page.viewportSize()) + ': ' + at.r)
   }
 
+  /** Latest has its own space, so it covers neither the conversation nor Send. */
+  const clear = async (where) => {
+    await reachable(button('Latest'), 'Latest, ' + where)
+    const [latest, ...others] = await Promise.all([button('Latest'), log, composer, button('Send')].map((x) => x.boundingBox()))
+    for (const o of others)
+      assert.ok(latest.x + latest.width <= o.x || o.x + o.width <= latest.x || latest.y + latest.height <= o.y || o.y + o.height <= latest.y, 'Latest covers something, ' + where)
+  }
+
   // The return to design for: 150 new records, 40 automated turns and nothing waiting. Astra opens first.
   const quiet = 'No requests in visible work'
   for (const [name, w, h] of [['desktop', 1360, 850], ['phone', 390, 844]]) {
     await size(w, h)
     await load()
     await card.getByText(quiet + '.').waitFor()
-    await page.getByText('150 new records since your last review').waitFor()
+    // The quiet page gives no totals. They are in Evidence, with their capture time.
+    assert.doesNotMatch(await page.locator('.astraCard').innerText(), /record|150/)
+    assert.doesNotMatch(await page.locator('.cardLinks').innerText(), /\d+ new/)
     assert.equal(await page.getByRole('alert').count(), 0)
     assert.equal(await log.locator('article').count(), 82)
     // The last exchange is on screen without a click, and one click away from anywhere else.
     assert.deepEqual(await top(), ['m-owner-last', 0])
     assert.ok(await log.evaluate((l) => l.querySelector('#m-owner-reply').getBoundingClientRect().bottom < l.getBoundingClientRect().bottom))
     assert.ok(await page.evaluate(() => document.activeElement === document.body), 'keys work at once')
+    await clear(name)
     await shot('quiet-' + name)
     await button('Latest').click()
     assert.ok(await log.evaluate((l) => l.scrollHeight - l.scrollTop - l.clientHeight < 2))
@@ -195,6 +208,9 @@ try {
   await load()
   await card.getByText('Needs you.').waitFor()
   await card.getByText('Astra’s worker on app-3').waitFor()
+  await page.keyboard.press('i')
+  await page.locator('.row', { hasText: 'Astra’s worker on app-3' }).waitFor()
+  await shut()
   assert.equal(await card.getByText('more after this').count(), 0)
   await shot('worker-desktop')
   await size(390, 844)
@@ -268,10 +284,12 @@ try {
       if (side === 'Summary') await shot(`status-${w}x${h}`)
       await button('Conversation').click()
       row.conversation = await height('.messages')
+      await clear(w + '×' + h)
       if (side === 'Summary') await shot(`talk-${w}x${h}`)
       assert.ok(Math.min(row.panel, row.status, row.conversation) >= 130, JSON.stringify(row))
     } else {
       row.conversation = await height('.messages')
+      await clear(w + '×' + h)
       assert.ok(row.conversation >= 160, JSON.stringify(row))
     }
     measured.push(row)
@@ -340,7 +358,7 @@ try {
   await page.reload()
   assert.equal(await composer.inputValue(), 'Look at app-3 again.')
   assert.equal(await page.getByLabel('Answer: ' + ask().text).inputValue(), 'Keep the old order.')
-  await button(/^Evidence/).click()
+  await page.locator('.astraSide[aria-label=Evidence]').waitFor()
   assert.ok(!(await page.locator('#chief-feedback').isVisible()), 'feedback starts closed')
   await page.getByText('Optional feedback', { exact: true }).click()
   assert.equal(await page.locator('#chief-feedback').inputValue(), 'Fewer updates.')
@@ -349,8 +367,130 @@ try {
   const [once, again] = posts.filter((p) => p.text === 'Look at app-3 again.')
   assert.equal(once.command, again.command)
 
+  // Evidence. Two objectives share a title, so the issue ID separates their rows, addresses and buttons.
+  reset()
+  chief.feedback = undefined
+  await load()
+  await button(/^Evidence/).click()
+  const objective = (id) => page.locator('.objective').filter({ has: page.locator('.objectiveHead', { hasText: `(${id})` }) })
+  const row = objective('app-0')
+  assert.equal(await page.locator('.objectiveHead', { hasText: 'Export range' }).count(), 2)
+  await row.getByText('Closure recorded at the receipt revision').waitFor()
+  await row.getByText('Checks: New: 1 failed, 1 passed.').waitFor()
+  await row.getByText('Records: 10 new, 2 reviewed before.').waitFor()
+  assert.equal(await row.getByRole('link', { name: 'Thread in T3' }).getAttribute('href'), 'https://app.t3.codes/threads/fixture/w0')
+  // Doubt comes first: failed, then unavailable.
+  const heads = await page.locator('.objectiveHead').allInnerTexts()
+  assert.match(heads[0], /app-4\)/)
+  assert.match(heads[3], /app-2\)/)
+  await page.getByText('Includes 150 not shown in closed rows and notes. Leaves 2 reviewed earlier. Later records are not included.').waitFor()
+  await button('Mark 150 new records reviewed').waitFor()
+  await page.getByText(/^Captured .+ · Sample app · 150 new records, 2 reviewed before$/).waitFor()
+
+  // Work recorded after the capture is named apart, and changes none of its totals.
+  assert.equal(await page.getByText('Newer activity:').count(), 0)
+  coverage = check({ newer: { briefing: chief.briefing.id, count: 3, at: ago(30) } })
+  const newer = page.getByText(/^Newer activity: 3 records since this capture, the last .+\. Not included below\.$/)
+  await newer.waitFor()
+  await button('Mark 150 new records reviewed').waitFor()
+  assert.doesNotMatch(await page.locator('.astraCard').innerText(), /record|150/)
+  await shot('newer-desktop')
+  await size(390, 844)
+  await reachable(newer, 'newer activity')
+  await clear('with newer activity')
+  await shot('newer-phone')
+  await size(390, 500)
+  await reachable(newer, 'newer activity')
+  await shot('newer-390x500')
+  await size(1360, 850)
+  coverage = check({ newer: { briefing: 'another', count: 3, at: ago(30) } })
+  await newer.waitFor({ state: 'detached' })
+  await shot('evidence-closed-desktop')
+  await row.locator('.objectiveHead').click()
+  await page.getByText('Includes 143 not shown in closed rows and notes.', { exact: false }).waitFor()
+  const line = (name) => row.locator('tr', { has: page.getByRole('rowheader', { name }) }).locator('td')
+  assert.deepEqual(await line('Worker’s claim').allInnerTexts(), ['Export passes. · 902', 'Worker outcome report for objective 0. ' + 'Mechanical detail. '.repeat(20).trim() + ' · 6 +1'])
+  assert.deepEqual(await line('Closure').allInnerTexts(), ['–', 'None recorded'])
+  // A setup is always whole, and a note opens on request.
+  assert.equal(await row.locator('#record-901 .sourceText').innerText(), setup)
+  assert.equal(await row.locator('#record-8').count(), 0)
+  await row.getByRole('button', { name: 'Show 3 notes' }).click()
+  await row.locator('#record-8').waitFor()
+  await shot('evidence-open-desktop')
+  await row.getByRole('button', { name: 'Hide 3 notes' }).click()
+  await line('Independent check').getByRole('button').click()
+  const nowAt = (id) => page.locator('#record-' + id).evaluate((e) => Math.abs(e.getBoundingClientRect().top - e.closest('.sideBody').getBoundingClientRect().top) < 2)
+  assert.ok(await nowAt(7))
+  const opened = chief.briefing.id
+  const group = encodeURIComponent(JSON.stringify(['p', ['issue', 'app-0']]))
+  assert.equal(new URL(page.url()).hash, `#evidence/${opened}/${group}/7`)
+
+  // The setup comes back to the same place after a reload, and after scrolling away from the record.
+  await row.locator('.rowLinks').getByRole('button', { name: 'Test setup' }).click()
+  assert.ok(await nowAt(901))
+  await shot('evidence-setup-desktop')
+  const side = page.locator('.sideBody')
+  await side.evaluate((e) => e.scrollBy(0, 40))
+  await page.waitForTimeout(100)
+  const scrolled = await side.evaluate((e) => e.scrollTop)
+  await page.reload()
+  await page.locator('#record-901').waitFor()
+  assert.equal(await side.evaluate((e) => e.scrollTop), scrolled)
+  await page.goBack()
+  await page.waitForFunction((hash) => location.hash === hash, `#evidence/${opened}/${group}/7`)
+  assert.ok(await nowAt(7))
+
+  // On a phone the columns stack. The place holds through another view and other window sizes.
+  await size(390, 844)
+  await line('Worker’s claim').first().getByText('902').waitFor()
+  await side.evaluate((e) => e.scrollTo(0, 0))
+  await row.locator('.objectiveHead').evaluate((e) => e.scrollIntoView())
+  await shot('evidence-open-phone')
+  await size(390, 500)
+  await row.locator('table').evaluate((e) => e.scrollIntoView())
+  await page.waitForTimeout(100)
+  const before = await side.evaluate((e) => e.scrollTop)
+  await shot('evidence-open-390x500')
+  await button('Conversation').click()
+  await button('Evidence').first().click()
+  assert.equal(await side.evaluate((e) => e.scrollTop), before)
+  await size(1360, 850)
+
+  // Reviewing one objective sends only its new records.
+  await objective('app-1').locator('.objectiveHead').click()
+  await button('Mark 10 new records of app-1 reviewed').click()
+  await page.waitForTimeout(200)
+  assert.deepEqual(posts.at(-1).sources, [11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
+
+  // An earlier briefing opens at its own time. One that is gone and one that never existed read the same.
+  older = briefing({ id: '22222222-2222-4222-8222-222222222222', at: '2026-01-05T09:00:00.000Z' })
+  const at = async (hash) => {
+    await page.goto('about:blank')
+    await page.goto(base + '/' + hash)
+    await page.locator('.astraSide').waitFor()
+  }
+  await at('#evidence/' + older.id)
+  await page.getByText('This is an earlier briefing.', { exact: false }).waitFor()
+  await page.getByText(/^Captured Jan 5, 2026/).waitFor()
+  const texts = []
+  for (const id of ['33333333-3333-4333-8333-333333333333', 'nonsense', '%E0%A4%A']) {
+    if (id.startsWith('%')) { await page.goto('about:blank'); await page.goto(base + '/#evidence/' + id); await card.waitFor(); continue }
+    await at('#evidence/' + id)
+    await page.locator('.sideBody').getByText('Some recorded activity is unavailable.').waitFor()
+    texts.push(await page.locator('.sideBody').innerText())
+  }
+  assert.equal(texts[0], texts[1])
+  texts.length = 0
+  for (const tail of [group + '/99999', encodeURIComponent('["p",["issue","gone"]]') + '/99999']) {
+    await at(`#evidence/${opened}/${tail}`)
+    await page.locator('.briefingSources').getByText('Some recorded activity is unavailable.').waitFor()
+  }
+  older = undefined
+  await button('Close evidence').click()
+  assert.equal(new URL(page.url()).hash, '')
+
   assert.deepEqual(errors, [])
-  console.log('Return to Astra passed: quiet, unknown, held, incomplete history, worker request, missed deadline, Talk, panels, drafts, place and every size.')
+  console.log('Return to Astra passed: quiet, unknown, held, incomplete history, worker request, missed deadline, Talk, panels, drafts, place, evidence and every size.')
 } finally {
   await browser?.close()
   await dev.close()

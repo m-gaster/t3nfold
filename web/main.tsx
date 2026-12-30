@@ -11,9 +11,11 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { ChiefBriefingView } from '../src/chief-briefing.js'
+import type { BriefingEvidence, ChiefBriefingView } from '../src/chief-briefing.js'
 import type { Action, Chat, Decision, Message as Entry, Mode, Pending, Preferences, Project, Snapshot, State, Supervision, Task } from '../src/types.js'
-import { attention as standingOf, type Attention, type ChiefAsk, type Supervision as Supervising } from './attention.js'
+import { arrange, brief as inBrief, checks, compare, isNew, isRoutine, isSetup } from './evidence.js'
+import { verificationLabel } from './verification-label.js'
+import { attention as standingOf, incomplete, type Attention, type ChiefAsk, type Supervision as Supervising } from './attention.js'
 import { MemorySearch } from './MemorySearch.js'
 import { Rich } from './Rich.js'
 import { talkToAstra } from './chief-voice.js'
@@ -530,6 +532,7 @@ function Inbox({
   shortcut,
   notice,
   standing,
+  workers,
   astra,
   onClose,
 }: {
@@ -544,6 +547,8 @@ function Inbox({
   shortcut: (e: KeyboardEvent, shown?: Task, reply?: SetReply) => void
   notice: string
   standing: Attention
+  /** The issue behind each of Astra's workers. */
+  workers: Record<string, string>
   astra: () => void
   onClose: () => void
 }) {
@@ -712,7 +717,7 @@ function Inbox({
               >
                 <span className="byline">
                   {t.project} <span>·</span> {isLater(t) ? 'Later' : stateNames[t.state]} <span>·</span>{' '}
-                  {ago(t.updated)} <NumberHint index={i} />
+                  {ago(t.updated)} {workers[t.id] && <><span>·</span> Astra’s worker on {workers[t.id]} </>}<NumberHint index={i} />
                 </span>
                 <strong>{t.headline}</strong>
                 <span className="fact">{t.title}</span>
@@ -1022,15 +1027,19 @@ type Chief = Supervising & {
   projects?: string[]
   summary: string
   briefing?: ChiefBriefingView
+  /** The earlier briefing this page asked for, if it can still be opened. */
+  asked?: string
+  opened?: ChiefBriefingView
   feedback?: string
   information?: ChiefAsk[]
   instructions?: { project: string; issue?: string; ref: string; text: string }[]
   decisions?: { id: number; at: string; issue?: string; text: string }[]
 }
 type ChiefPost = { text: string; command: string; ask?: string; approve?: boolean }
+let earlier = '' // the briefing in the address, which can be older than the latest
 const chiefApi = (body?: ChiefPost | { summary: string } | { feedback: string; command: string } |
   { briefing: string } | { reviewBriefing: string; sources: number[] }) =>
-  serial('chief', () => api<Chief>('/api/chief', body))
+  serial('chief', () => api<Chief>('/api/chief' + (earlier ? '?briefing=' + encodeURIComponent(earlier) : ''), body))
 const chiefStates: Record<string, string> = {
   running: 'Working',
   idle: 'Ready',
@@ -1287,7 +1296,7 @@ function ChiefDecisions({ chief, put, shownAsk }: { chief: Chief; put: (c: Chief
   )
 }
 
-function useChief() {
+function useChief(briefing = '') {
   const [chief, put] = useState<Chief>()
   const [error, setError] = useState('')
   const [silent, heard] = useSilence()
@@ -1304,12 +1313,13 @@ function useChief() {
       }
       if (!stopped) timer = window.setTimeout(poll, 2000)
     }
+    earlier = briefing
     poll()
     return () => {
       stopped = true
       clearTimeout(timer)
     }
-  }, [])
+  }, [briefing])
   return { chief, put, down: error || (silent ? 't3nfold is not responding.' : '') }
 }
 
@@ -1372,7 +1382,7 @@ type Side = keyof typeof panels
 const beside = matchMedia('(min-width: 900px)')
 const place = 'chief/place' // the message at the top of the conversation, unless you left it at the end
 
-function ChiefPage({ chief, put, down, standing, request, covered, intent, handled }: {
+function ChiefPage({ chief, put, down, standing, request, covered, intent, handled, spot, look }: {
   chief?: Chief
   put: (c: Chief) => void
   down: string
@@ -1382,13 +1392,17 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
   /** What brought you here: to answer the first question, or to write. */
   intent?: 'answer' | 'write'
   handled: () => void
+  /** The evidence in the address. */
+  spot?: Spot
+  look: (spot?: Spot) => void
 }) {
   const [text, setText] = useState(drafts.get('chief') ?? '')
   const { busy, run, alert } = useRequest()
   const { busy: capturing, run: capture, alert: captureAlert } = useRequest()
-  const [side, setSide] = useState<Side>()
+  const [other, setOther] = useState<Side>()
+  const side = spot ? 'evidence' : other
   // Only one of these shows in a short window. Everywhere else they are on screen together.
-  const [chosen, setView] = useState<'status' | 'talk' | 'side'>()
+  const [chosen, setView] = useState<'status' | 'talk' | 'side' | undefined>(spot && 'side')
   const view = chosen ?? (standing.state === 'needs' ? 'status' : 'talk')
   const [away, setAway] = useState(false)
   const log = useRef<HTMLDivElement>(null)
@@ -1399,9 +1413,9 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
   const { first } = standing
   const mine = chief?.messages.findLast((m) => m.role === 'user')
   const others = chief?.asks?.filter((a) => first?.kind !== 'ask' || a.id !== first.ask.id).length ?? 0
-  const fresh = chief?.briefing?.evidence.filter((source) => !source.context && !source.reviewed).length ?? 0
   const show = (next?: Side) => {
-    setSide(next)
+    look(next === 'evidence' ? (spot ?? { briefing: chief?.briefing?.id }) : undefined)
+    setOther(next === 'evidence' ? undefined : next)
     setView(next ? 'side' : 'talk')
   }
   const offset = (e: Element) => e.getBoundingClientRect().top - log.current!.getBoundingClientRect().top
@@ -1447,7 +1461,7 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
     if (!intent) return
     if (intent === 'answer') {
       setView('status')
-      if (!beside.matches) setSide(undefined)
+      if (!beside.matches) (setOther(undefined), look())
     }
     const timer = setTimeout(() => {
       const field = intent === 'write' ? composer.current : document.querySelector<HTMLElement>('.astraCard .chief-ask textarea')
@@ -1473,7 +1487,9 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
       const id = attempts.get(key) ?? crypto.randomUUID()
       attempts.set(key, id)
       try {
-        put(await chiefApi({ briefing: id }))
+        const next = await chiefApi({ briefing: id })
+        put(next)
+        look({ briefing: next.briefing?.id })
       } catch (e) {
         if ((e as Error).cause === 409) attempts.delete(key)
         throw e
@@ -1482,7 +1498,7 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
     })
   }
   const counts: Record<Side, string> = {
-    evidence: fresh ? `${fresh} new` : '',
+    evidence: '', // totals belong beside their capture time
     decisions: [others && others + (others === 1 ? ' question' : ' questions'), chief?.information?.length && chief.information.length + ' to read'].filter(Boolean).join(', '),
     summary: '',
   }
@@ -1492,6 +1508,8 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
       {panels[name]}{counts[name] && ' · ' + counts[name]}
     </button>
   )
+  const shown = !spot?.briefing || spot.briefing === chief?.briefing?.id ? chief?.briefing
+    : spot.briefing === chief?.asked ? chief.opened : undefined
   const canBrief = !!(chief?.hasConversation || chief?.url)
   return (
     <main className="astra chief" aria-label="Astra" data-view={view} data-side={side}>
@@ -1548,7 +1566,6 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
         {chief?.check?.at && (
           <p className="covers">
             Checked {stamp(chief.check.at)}{chief.projects?.length ? ' · ' + chief.projects.join(', ') : ''}
-            {chief.check.fresh > 0 && ` · ${chief.check.fresh} new ${chief.check.fresh === 1 ? 'record' : 'records'} since your last review`}
           </p>
         )}
         <div className="cardLinks">
@@ -1581,9 +1598,18 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
                 {captureAlert}
                 {capturing ? <p role="status">Capturing a briefing…</p>
                   : canBrief && <button className="link" onClick={brief}>Get a fresh briefing</button>}
+                {!shown && spot?.briefing && !capturing && (
+                  <p role="status">{spot.briefing === chief.asked ? incomplete : 'Opening the briefing…'}</p>
+                )}
+                {shown && shown.id !== chief.briefing?.id && <p>This is an earlier briefing. {
+                  <button className="link" onClick={() => look({ briefing: chief.briefing?.id })}>Open the latest</button>}</p>}
                 <ChiefBriefing
+                  key={shown?.id}
                   feedback={chief.feedback}
-                  briefing={chief.briefing}
+                  briefing={shown}
+                  newer={chief.check?.newer?.briefing === shown?.id ? chief.check?.newer : undefined}
+                  spot={spot ?? {}}
+                  look={look}
                   online={chief.online && !down}
                   put={put}
                   discuss={(id) => {
@@ -1644,7 +1670,6 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
         ))}
       </div>
       <div className="writer">
-        {away && <button className="latest" onClick={() => go()}>Latest</button>}
         {alert}
         <form
           className="reply"
@@ -1679,6 +1704,7 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
                   ? 'Astra is working. Your message steers its current work.'
                   : 'Enter to send, Shift+Enter for a new line'}
             </small>
+            {away && <button type="button" className="link latest" onClick={() => go()}>Latest <span aria-hidden="true">↓</span></button>}
             <button className="primary" aria-label="Send" disabled={busy || !text.trim()}>
               <Icon name="send" />
             </button>
@@ -1689,83 +1715,171 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
   )
 }
 
-function ChiefBriefing({ briefing, feedback, online, put, discuss }: {
+const plural = (n: number, one: string) => `${n} ${n === 1 ? one : one + 's'}`
+
+/** One captured record, in full. A long one opens on request, unless its limits matter. */
+function EvidenceRecord({ record: r, current }: { record: BriefingEvidence; current: boolean }) {
+  const long = r.text.length > 600 && !isSetup(r)
+  const text = <p className="sourceText">{r.text}</p>
+  return (
+    <article className={'record' + (current ? ' current' : '')} id={'record-' + r.id} tabIndex={-1}>
+      <strong>{r.label}</strong> <time dateTime={r.at}>{stamp(r.at)}</time>
+      <small>
+        Source {r.id} · {isNew(r) ? 'New' : 'Reviewed before'}
+        {r.openDecision === 'ask' && ' · Awaiting your answer at capture'}
+        {r.ref && ' · Reference ' + r.ref}
+      </small>
+      {r.explanation && <p className="sourceText"><strong>Closure explanation</strong><br />{r.explanation}</p>}
+      {long ? <details open={current || undefined}><summary>{r.text.trim().split('\n')[0].slice(0, 140)}…</summary>{text}</details> : text}
+      {r.url && <a className="threadOpen" href={r.url} target="_blank" rel="noopener noreferrer">Open original in T3</a>}
+    </article>
+  )
+}
+
+function ChiefBriefing({ briefing, newer, feedback, online, put, discuss, spot, look }: {
   feedback?: string
   briefing?: ChiefBriefingView
   online: boolean
   put: (chief: Chief) => void
   discuss: (id: string) => void
+  newer?: NonNullable<Supervising['check']>['newer']
+  spot: Spot
+  look: (spot: Spot) => void
 }) {
   const { busy, run, alert } = useRequest()
-  const unreviewed = briefing?.evidence.filter((source) => !source.context && !source.reviewed) ?? []
+  // Open rows and shown notes last as long as the tab, like the place you scrolled to.
+  const key = 'evidence/open/' + briefing?.id
+  const [open, setOpen] = useState<string[]>(() => JSON.parse(drafts.get(key) ?? '[]'))
+  const box = useRef<HTMLDivElement>(null)
+  const setRows = (next: string[]) => {
+    setOpen(next)
+    drafts.set(key, JSON.stringify(next))
+  }
   const sources = new Map(briefing?.evidence.map((source) => [source.id, source]))
+  const here = JSON.stringify([briefing?.id, spot.group, spot.record])
+  const isOpen = (id: string) => open.includes(id) || (spot.record !== undefined && spot.group === id)
+  useLayoutEffect(() => {
+    const scroller = box.current?.closest('.sideBody')
+    if (!scroller || !briefing) return
+    if (spot.group && !open.includes(spot.group) && spot.record !== undefined) setRows([...open, spot.group])
+    const saved = JSON.parse(drafts.get('evidence/place') ?? '[]') as [string?, number?]
+    const target = document.getElementById(spot.record !== undefined ? 'record-' + spot.record : 'group-' + spot.group)
+    if (saved[0] === here) scroller.scrollTop = saved[1]!
+    else if (target) {
+      scroller.scrollTop += target.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+      target.focus({ preventScroll: true })
+    }
+    const keep = () => { if (scroller.clientHeight) drafts.set('evidence/place', JSON.stringify([here, scroller.scrollTop])) }
+    scroller.addEventListener('scroll', keep)
+    return () => scroller.removeEventListener('scroll', keep)
+  }, [here])
+  if (!briefing) return spot.briefing ? null : <p>No briefing yet.</p>
+  const fresh = briefing.evidence.filter(isNew)
+  const missing = (spot.group && !briefing.groups.some((g) => g.id === spot.group)) ||
+    (spot.record !== undefined && !sources.has(spot.record))
+  const visible = new Set(briefing.groups.filter((g) => isOpen(g.id)).flatMap((g) =>
+    g.sources.filter((id) => open.includes('notes ' + g.id) || id === spot.record || !isRoutine(sources.get(id)!))))
+  const hidden = fresh.filter((r) => !visible.has(r.id)).length
+  const reviewed = briefing.evidence.length - fresh.length
+  const toggle = (id: string) => setRows(open.includes(id) ? open.filter((x) => x !== id) : [...open, id])
+  const review = (records: BriefingEvidence[]) => run(async () => {
+    put(await chiefApi({ reviewBriefing: briefing.id, sources: records.map((r) => r.id) }))
+  })
   return (
-    <section className="chiefBriefing" aria-label="Since-last-review briefing">
+    <section className="chiefBriefing" aria-label="Since-last-review briefing" ref={box}>
+      <div className="briefingSources">
+        <p>Captured {stamp(briefing.at)} · {briefing.projects.join(', ') || 'No visible projects'} · {plural(fresh.length, 'new record')}
+          {reviewed > 0 && `, ${reviewed} reviewed before`}</p>
+        {briefing.indexed !== undefined && <p>Index sent to Astra for {briefing.indexed} of {briefing.groups.length} groups. Open a group below to check its sources.</p>}
+        {newer && <p><strong>Newer activity:</strong> {plural(newer.count, 'record')} since this capture, the last {stamp(newer.at)}. Not included below.</p>}
+        {missing && <p role="status">{incomplete}</p>}
+        {briefing.scopeChanged && <p>This briefing is out of date. Get a fresh briefing.</p>}
+        {briefing.offline ? <p>T3 was offline at capture. Only eligible local evidence is shown.</p>
+          : briefing.partial && !missing && <p>{incomplete}</p>}
+        {!briefing.groups.length && <p>No new evidence in visible work.</p>}
+        {arrange(briefing.groups).map((group) => {
+          const records = group.sources.map((id) => sources.get(id)!)
+          const now = records.filter(isNew)
+          const shown = isOpen(group.id)
+          const notes = open.includes('notes ' + group.id)
+          const routine = records.filter((r) => isRoutine(r) && r.id !== spot.record)
+          const threads = [...new Map(records.flatMap((r) => (r.url && r.thread ? [[r.thread, r.url]] : [])))]
+          const setups = records.filter(isSetup)
+          const go = (r: BriefingEvidence) => look({ briefing: briefing.id, group: group.id, record: r.id })
+          const cell = (found: ReturnType<typeof compare>[number]['now'], none: string) => found ? (
+            <>
+              <button className="link" onClick={() => go(found.latest)}><span>{inBrief(found.latest)}</span> · {found.latest.id}</button>
+              {found.more > 0 && <small> +{found.more}</small>}
+            </>
+          ) : none
+          return (
+            <section className="objective" key={group.id} id={'group-' + group.id} tabIndex={-1} aria-label={group.objective}>
+              <button className="objectiveHead" aria-expanded={shown} onClick={() => {
+                if (shown && spot.group === group.id) look({ briefing: briefing.id })
+                toggle(group.id)
+              }}>
+                <Icon name="right" size={14} />
+                <span>{group.title ? `${group.title} (${group.objective})` : group.objective} · {group.project}</span>
+              </button>
+              {group.asks.length > 0 && <p><strong>{group.asks.length} awaiting input at capture</strong></p>}
+              {group.isObjective && <p>At capture, {stamp(briefing.at)}: <strong>{verificationLabel(group.verification)}</strong></p>}
+              <p>Checks: {checks(records)}</p>
+              <p>Records: {now.length} new{records.length > now.length && `, ${records.length - now.length} reviewed before`}.</p>
+              <div className="rowLinks">
+                {threads.map(([id, url], i) => (
+                  <a key={id} className="threadOpen" href={url} target="_blank" rel="noopener noreferrer">
+                    {threads.length > 1 ? 'Thread ' + (i + 1) : 'Thread'} in T3
+                  </a>
+                ))}
+                {setups.map((r) => <button key={r.id} className="link" onClick={() => go(r)}>Test setup{setups.length > 1 && ' ' + r.id}</button>)}
+              </div>
+              {shown && (
+                <div className="objectiveBody">
+                  {group.asks.map((ask) => <p key={ask.thread + '/' + ask.id}>
+                    {ask.text} <a className="threadOpen" href={ask.url} target="_blank" rel="noopener noreferrer">Open request in T3</a>
+                  </p>)}
+                  <table>
+                    <thead><tr><td /><th scope="col">Reviewed before</th><th scope="col">New</th></tr></thead>
+                    <tbody>
+                      {compare(records).map(({ label, before, now }) => (
+                        <tr key={label}>
+                          <th scope="row">{label}</th>
+                          <td data-column="Reviewed before">{cell(before, '–')}</td>
+                          <td data-column="New">{cell(now, label === 'Closure' && !before ? 'None recorded' : '–')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <small>A dash means none in this briefing.</small>
+                  {records.filter((r) => notes || !routine.includes(r)).map((r) => <EvidenceRecord key={r.id} record={r} current={r.id === spot.record} />)}
+                  {routine.length > 0 && (
+                    <button className="link" aria-expanded={notes} onClick={() => toggle('notes ' + group.id)}>
+                      {notes ? 'Hide' : 'Show'} {plural(routine.length, 'note')}
+                    </button>
+                  )}
+                  {now.length > 0 && (
+                    <button className="link" disabled={busy || !online} onClick={() => review(now)}>
+                      Mark {plural(now.length, 'new record')} of {group.objective} reviewed
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+          )
+        })}
+      </div>
       {alert}
-      {briefing ? (
-        <>
-          <div className="briefingSources" tabIndex={0} aria-label="Captured sources">
-            <p>Captured {stamp(briefing.at)} · {briefing.projects.join(', ') || 'No visible projects'}</p>
-            <p>Recorded Astra activity. Unavailable conversations and closures with unknown ancestry may be missing.</p>
-            {briefing.scopeChanged && <p>This briefing is out of date. Get a fresh briefing.</p>}
-            {briefing.offline && <p>T3 was offline at capture. Only eligible local evidence is shown.</p>}
-            {briefing.indexed !== undefined && <p>Index sent to Astra for {briefing.indexed} of {briefing.groups.length} groups. Open a group below to check its sources.</p>}
-            {briefing.partial && <p>Coverage was partial at capture.</p>}
-            {!briefing.groups.length && <p>No new evidence in visible work.</p>}
-            {briefing.groups.map((group) => (
-              <details className="briefingGroup" key={group.id}>
-                <summary>
-                  {group.project} · {group.title ? `${group.title} (${group.objective})` : group.objective}
-                  {' · '}{group.sources.length} {group.sources.length === 1 ? 'source' : 'sources'}
-                  {group.asks.length > 0 && ` · ${group.asks.length} awaiting input at capture`}
-                  {group.isObjective && <span className="briefingGroupStatus">Verification at capture · {{
-                    unavailable: 'Unavailable',
-                    unverified: 'Open work unverified',
-                    passed: 'Matching check passed',
-                    failed: 'Matching check failed',
-                    closed: 'Closure recorded at the receipt revision',
-                  }[group.verification.state]}</span>}
-                  <span className="briefingGroupHistory">Historical evidence · {group.sources.filter((id) => sources.get(id)?.kind === 'failed').length} failed
-                    {' · '}{group.sources.filter((id) => sources.get(id)?.kind === 'passed').length} passed
-                    {' · '}{(() => {
-                      const count = group.sources.filter((id) => sources.get(id)?.kind === 'closure').length
-                      return `${count} ${count === 1 ? 'closure' : 'closures'}`
-                    })()}
-                  </span>
-                </summary>
-                {group.asks.map((ask) => <p key={ask.thread + '/' + ask.id}>
-                  {ask.text} <a className="threadOpen" href={ask.url} target="_blank" rel="noopener noreferrer">Open request in T3</a>
-                </p>)}
-                {group.sources.toReversed().map((id) => {
-                  const source = sources.get(id)!
-                  return <details key={id}>
-                    <summary>
-                      Source {source.id} · {source.label}
-                      {source.openDecision === 'ask' && ' · Awaiting your answer at capture'}
-                      {source.context ? ' · Prior context' : source.reviewed ? ' · Reviewed' : ''}
-                    </summary>
-                    <p>{stamp(source.at)}{source.ref && ` · Reference ${source.ref}`}</p>
-                    {source.explanation && <p className="sourceText"><strong>Closure explanation</strong><br />{source.explanation}</p>}
-                    <p className="sourceText">{source.text}</p>
-                    {source.url && <a className="threadOpen" href={source.url} target="_blank" rel="noopener noreferrer">
-                      Open original in T3
-                    </a>}
-                  </details>
-                })}
-              </details>
-            ))}
-          </div>
-          {briefing.groups.length > 0 && <div className="briefingActions">
-            <button className="link" onClick={() => discuss(briefing.id)}>Discuss this briefing</button>
-            {unreviewed.length > 0 && <button className="link" disabled={busy || !online} onClick={() => run(async () => {
-              put(await chiefApi({ reviewBriefing: briefing.id, sources: unreviewed.map((source) => source.id) }))
-            })}>
-              Mark {unreviewed.length} {unreviewed.length === 1 ? 'source' : 'sources'} reviewed
-            </button>}
-          </div>}
-          {feedback && <ChiefFeedback prompt={feedback} put={put} />}
-        </>
-      ) : <p>No briefing yet.</p>}
+      {briefing.groups.length > 0 && <div className="briefingActions">
+        <button className="link" onClick={() => discuss(briefing.id)}>Discuss this briefing</button>
+        {fresh.length > 0 && <button className="link" disabled={busy || !online} onClick={() => review(fresh)}>
+          Mark {plural(fresh.length, 'new record')} reviewed
+        </button>}
+        {fresh.length > 0 && <small>
+          {hidden > 0 && `Includes ${hidden} not shown in closed rows and notes. `}
+          {reviewed > 0 && `Leaves ${reviewed} reviewed earlier. `}Later records are not included.
+        </small>}
+      </div>}
+      {feedback && <ChiefFeedback prompt={feedback} put={put} />}
     </section>
   )
 }
@@ -2874,9 +2988,16 @@ function Voice({
 
 // The address names the page. Back, reload and returning from T3 use it.
 type Page = 'astra' | 'focus'
+type Spot = { briefing?: string; group?: string; record?: number }
 const tabs: Tab[] = ['Inbox', 'Agents', 'Updates', 'Running', 'Later', 'All', 'Search']
-function address(): { page: Page; panel?: Panel } {
-  const [name, tab] = location.hash.slice(1).split('/')
+function address(): { page: Page; panel?: Panel; spot?: Spot } {
+  let parts: string[] = []
+  try {
+    parts = location.hash.slice(1).split('/').map(decodeURIComponent)
+  } catch {} // a damaged address opens Astra
+  const [name, tab, group, record] = parts
+  if (name === 'evidence')
+    return { page: 'astra', spot: { briefing: tab || undefined, group: group || undefined, record: record ? Number(record) : undefined } }
   if (name === 'inbox') return { page: 'astra', panel: { kind: 'inbox', tab: tabs.find((t) => t === tab) ?? 'Inbox' } }
   return { page: name === 'focus' ? 'focus' : 'astra' }
 }
@@ -2909,7 +3030,8 @@ function Briefing({ task }: { task: Task }) {
 
 function App() {
   const { snap, down: inboxDown, notice, savePrefs, act, launch } = useSnapshot()
-  const { chief, put, down } = useChief()
+  const [spot, setSpot] = useState(address().spot)
+  const { chief, put, down } = useChief(spot?.briefing)
   const [page, setPage] = useState<Page>(address().page)
   const [panel, setPanel] = useState<Panel | undefined>(address().panel)
   const [intent, setIntent] = useState<'answer' | 'write'>()
@@ -2976,14 +3098,18 @@ function App() {
     setPanel((now) =>
       now !== panel ? now : inboxTab && panel?.kind !== 'inbox' ? { kind: 'inbox', tab: inboxTab } : undefined,
     )
-  const here = inboxTab ? '#inbox/' + inboxTab : page === 'focus' ? '#focus' : ''
+  const here = inboxTab ? '#inbox/' + inboxTab : page === 'focus' ? '#focus'
+    : spot ? '#' + ['evidence', spot.briefing ?? '', spot.group, spot.record].filter((x) => x !== undefined).map(encodeURIComponent).join('/') : ''
   useEffect(() => {
     if (location.hash !== here) history.pushState(null, '', here || location.pathname)
   }, [here])
   useEffect(() => {
     const back = () => {
       const next = address()
-      if (!next.panel) setPage(next.page)
+      if (!next.panel) {
+        setPage(next.page)
+        if (next.page === 'astra') setSpot(next.spot)
+      }
       setPanel(next.panel)
     }
     addEventListener('popstate', back)
@@ -3227,7 +3353,7 @@ function App() {
       {page === 'astra' ? (
         !inboxTab && (
           <ChiefPage chief={chief} put={put} down={down} standing={standing} request={request} covered={!!panel}
-            intent={intent} handled={() => setIntent(undefined)} />
+            intent={intent} handled={() => setIntent(undefined)} spot={spot} look={setSpot} />
         )
       ) : (
       <main aria-label="Focus mode">
@@ -3375,6 +3501,7 @@ function App() {
           }}
           notice={notice}
           standing={standing}
+          workers={chief?.workers ?? {}}
           astra={() => visit('astra')}
           onClose={() => setPanel(undefined)}
         />

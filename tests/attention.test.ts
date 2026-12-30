@@ -5,7 +5,7 @@ import { attention, incomplete, type Requests, type Supervision } from '../web/a
 
 const now = '2026-01-05T12:00:00.000Z'
 const ago = (s: number) => new Date(Date.parse(now) - s * 1000).toISOString()
-const check = { at: ago(5), gaps: [], incomplete: false, fresh: 150 }
+const check = { at: ago(5), gaps: [], incomplete: false }
 const calm: Supervision = { online: true, status: 'idle', hasConversation: true, url: 'astra', now, inbox: ago(20), check }
 const empty: Requests = { online: true, open: [], later: [], agents: 0, reading: 0, failed: false, unclear: 0 }
 const ask = (id: string, x = {}) => ({ id, text: id, reason: '', evidence: [], ...x })
@@ -22,7 +22,7 @@ test('only a complete and recent reading with nothing waiting is quiet', () => {
     ['page', { down: true }], ['T3', { online: false }], ['error', { status: 'error' }], ['stopped', { status: 'stopped' }],
     ['unknown', { status: 'unknown' }], ['connecting', { status: 'connecting' }], ['never checked', { check: { ...check, at: undefined } }],
     ['stale check', { check: { ...check, at: ago(61) } }], ['stale Inbox', { inbox: ago(91) }],
-    ...(['tracker', 'worker', 'conversation', 'updates', 'delivery'] as const).map((g) =>
+    ...(['tracker', 'issue', 'worker', 'conversation', 'updates', 'delivery'] as const).map((g) =>
       [g, { check: { ...check, gaps: [g] } }] as [string, Partial<Supervision>]),
     ['typed, unconfirmed', { sends: [{ text: 'Go', refused: false }] }], ['spoken, unconfirmed', { unconfirmed: [{ text: 'Go' }] }],
     ['Inbox page', {}, { down: true }], ['Inbox offline', {}, { online: false }], ['reading', {}, { reading: 1 }],

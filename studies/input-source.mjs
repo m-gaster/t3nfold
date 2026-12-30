@@ -100,7 +100,7 @@ try {
   /** Does something on the page and returns the command ID that the page sent. */
   const sent = async (act) => {
     const [response] = await Promise.all([
-      page.waitForResponse((r) => r.url() === base + '/api/chief' && r.request().method() === 'POST'),
+      page.waitForResponse((r) => r.url().split('?')[0] === base + '/api/chief' && r.request().method() === 'POST'),
       act(),
     ])
     assert.equal(response.status(), 200)

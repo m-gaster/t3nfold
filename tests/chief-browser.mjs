@@ -25,7 +25,7 @@ let chief = { online: true, status: 'idle', messages: [], pending: [], summary: 
 // The service adds the age of its last checks.
 const fresh = () => {
   const now = new Date().toISOString()
-  return { check: { at: now, gaps: [], incomplete: false, fresh: 0 }, now, inbox: now, ...chief }
+  return { check: { at: now, gaps: [], incomplete: false }, now, inbox: now, ...chief }
 }
 let respond // overrides the next POST: { status, body }, or 'drop' to lose the response
 const posts = []

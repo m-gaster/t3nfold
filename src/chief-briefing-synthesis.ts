@@ -53,7 +53,8 @@ function timeline(sources: BriefingEvidence[], matchingCheck?: number) {
       id, at, label, roles, context, url, ref,
       decision: source.openDecision,
       highlight: !!source.openDecision || label === 'Experiment setup' || ['interruption', 'blocker', 'refusal'].includes(kind) || undefined,
-      excerpt: excerpt(source.text, ['failed', 'passed', 'closure'].includes(kind) ? 780 : 380),
+      // A setup's limits decide what it covers, so it is never cut.
+      excerpt: source.label === 'Experiment setup' ? source.text.trim() : excerpt(source.text, ['failed', 'passed', 'closure'].includes(kind) ? 780 : 380),
       ...(explanation && { closureExplanation: excerpt(explanation, 320) }),
     }
   })

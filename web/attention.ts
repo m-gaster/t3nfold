@@ -28,7 +28,7 @@ export type Supervision = {
   sends?: { text: string; refused: boolean }[]
   unconfirmed?: { text: string; sent?: boolean }[]
   workers?: Record<string, string>
-  check?: { at?: string; gaps: Gap[]; incomplete: boolean; fresh: number }
+  check?: { at?: string; gaps: Gap[]; incomplete: boolean; newer?: { briefing: string; count: number; at: string } }
   now?: string
   inbox?: string
 }
@@ -54,6 +54,7 @@ export type Attention = {
 
 const gaps: Record<Gap, string> = {
   tracker: 'A task tracker could not be read.',
+  issue: 'A tracked issue is missing from its task tracker.',
   worker: 'The state of some active work could not be confirmed.',
   conversation: 'Astra’s conversation could not be found.',
   updates: 'Astra could not be sent its latest updates.',
