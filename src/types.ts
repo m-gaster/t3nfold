@@ -115,7 +115,9 @@ export type Supervision = {
   instructions: string
 }
 export type Decision = { ref?: string; at: string; id: string; title: string; mode: Mode; action: string; reason: string; suggestion?: string }
+export type Development = 'fast' | 'cautious'
 export type Preferences = {
+  development?: Record<string, Development>
   supervision: Supervision
   reviewed?: Record<string, string>
   selected: string

@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { Beads, type Issue, type NewIssue } from '../src/beads.js'
 import { Chief } from '../src/chief.js'
 import type { Fleet } from '../src/fleet.js'
-import { Store } from '../src/store.js'
+import { preferences, Store } from '../src/store.js'
 import { Rejected } from '../src/t3.js'
-import type { Action, Message, Project, Target, Thread } from '../src/types.js'
+import type { Action, Message, Preferences, Project, Target, Thread } from '../src/types.js'
 
 const project = 'fixture-project'
 const environment = 'fixture-environment'
@@ -497,6 +497,82 @@ async function governed(t: TestContext) {
     edit: (extra: object = {}) => call('assign', { model: 'opus', cwd, ...extra }) as Promise<{ thread: string }>,
   }
 }
+
+test('cautious development closes an implementation only after Fable agrees with its whole current change', async (t) => {
+  const f = await governed(t)
+  const { chief, fleet, issue } = f
+  const cwd = join(chief.home, 'work')
+  const develop = (development: Preferences['development']) =>
+    chief.store.set('prefs', preferences(chief.store.prefs(), { development }))
+  const write = (file: string) => writeFileSync(join(cwd, file), file)
+  const commit = (file: string) => {
+    write(file)
+    execFileSync('git', ['-C', cwd, 'add', file])
+    execFileSync('git', ['-C', cwd, '-c', 'user.name=F', '-c', 'user.email=f@example.test', 'commit', '-qm', file])
+  }
+  const auth = await authority(chief)
+  const call = (op: string, extra: object) => chief.tool({ op, issue: issue.id, text: 'Checked', ...auth, ...extra })
+  const close = async ({ id }: Issue) => {
+    const receipt = await call('verify', { issue: id, argv: ['git', 'status', '--porcelain'] }) as { id: string }
+    await call('close', { issue: id, receipt: receipt.id })
+    assert.equal((await f.tracker.show(id)).status, 'closed')
+  }
+  const refused = async (i = issue) => {
+    await assert.rejects(close(i), /Cautious/)
+    assert.equal((await f.tracker.show(i.id)).status, 'in_progress')
+  }
+  const review = async (verdict: 'agree' | 'object', extra: object = {}) => {
+    const round = await call('create', {
+      issue: undefined, review: issue.id, text: 'Check the change', evidence: ['Worker report'], cwd, base: 'main', ...extra,
+    }) as Issue
+    const { thread } = await call('assign', { issue: round.id, model: 'fable', readOnly: true }) as { thread: string }
+    fleet.message(thread, 'assistant', 'Checked.\nVERDICT: ' + verdict)
+    fleet.finish(thread)
+    if (verdict === 'agree' && !Object.keys(extra).length) await refused() // Review still open.
+    await close(round) // The review itself needs no review.
+  }
+  develop({ [project]: 'cautious' })
+
+  const investigation = await create(chief, 'Read the export')
+  fleet.finish((await assign(chief, investigation, await generation(chief))).thread)
+  await close(investigation)
+
+  fleet.finish((await f.edit()).thread)
+  commit('first')
+  await chief.tick()
+  assert.match(chief.view().developmentProgress.join(), /Awaiting independent review/)
+  commit('second')
+  await refused()
+  for (const partial of [{ base: undefined }, { path: 'first' }, { base: 'HEAD~1' }]) {
+    await review('agree', partial)
+    await refused()
+  }
+  await review('agree')
+  write('third')
+  await refused()
+  commit('third')
+  await refused()
+  await review('object')
+  assert.match(chief.view().developmentProgress.join(), /objections/)
+  await refused()
+  await review('agree')
+  await close(issue)
+
+  const unchanged = await create(chief, 'Already implemented')
+  fleet.finish((await f.edit({ issue: unchanged.id })).thread)
+  await close(unchanged)
+
+  // Switching applies to work already under way. A project without a setting is fast.
+  for (const mode of ['fast', undefined] as const) {
+    develop({ [project]: 'cautious' })
+    const next = await create(chief, 'Change another export')
+    fleet.finish((await f.edit({ issue: next.id })).thread)
+    commit(next.id)
+    await refused(next)
+    develop(mode ? { [project]: mode } : { other: 'cautious' })
+    await close(next)
+  }
+})
 
 test('manual mode and exclusion refuse decisions, pauses and instructions before anything is written', async (t) => {
   const f = await governed(t)

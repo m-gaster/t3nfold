@@ -13,7 +13,7 @@ import { Store, observes } from './store.js'
 import { canonical, redact, Rejected } from './t3.js'
 import type { Target, Task, Thread, Message, Action } from './types.js'
 import { routineLine, routineTurns, type Work } from './routine.js'
-import { Verification, type Receipt } from './verification.js'
+import { git, Verification, type Receipt } from './verification.js'
 
 type Link = { project: string; issue: string; actor: string }
 /** What one check read from each task tracker. A project whose tracker could not be read is absent. */
@@ -27,6 +27,7 @@ type Delivery = {
   generation: number
   criteria?: string
   readOnly?: boolean
+  reviewBase?: string
   /** The part of the text that asks for work, without the fixed assignment header. */
   request?: string
   sent?: boolean
@@ -110,6 +111,8 @@ export class Chief {
   /** Parts of the last check that failed, by project. Each clears when that part next succeeds. */
   private gaps = new Map<string, Set<Gap>>()
   private checked?: string
+  private activeIssues = new Set<string>()
+  private verifying = new Set<{ thread: string }>()
   /** When the oldest update that can wait was first seen. */
   private held?: number
   private history: ReturnType<ChiefBriefings['survey']> = { incomplete: false, newer: undefined }
@@ -644,6 +647,7 @@ export class Chief {
       sends: typed.map((d) => ({ text: this.store.get('owner/' + d.id, ''), refused: !!d.rejected })),
       check: { at: this.checked, gaps: [...gaps], ...this.history },
       projects: this.fleet.projects.filter((p) => !excludedProjects.includes(p.id)).map((p) => redact(p.name)),
+      developmentProgress: this.developmentProgress(deliveries),
       /** The issue behind each worker. */
       workers: Object.fromEntries(this.fleet.threads.filter((t) => !this.hidden(t)).flatMap((t) => {
         const issue = deliveries.find((d) => d.origin === 'worker' && d.target.id === t.id)?.issue
@@ -809,10 +813,11 @@ export class Chief {
     this.lastError = '' // it can name work that was just excluded, and the next check restores the rest
     if (!this.session) return
     this.store.set('chief/generation', this.generation + 1)
+    if (this.store.get('chief/mission', '') !== mission(this.socket)) this.store.set('chief/mission', '')
     this.event(
       'policy/' + randomUUID(),
       this.project,
-      'The owner changed the standing instructions, always-ask rules or autonomy. Read status and recheck current work.',
+      'The owner changed the standing instructions, always-ask rules, development mode or autonomy. Read status and recheck current work.',
     )
   }
   /** Counts the records behind the page. Cached, because the page and speech read `view` often. */
@@ -1142,6 +1147,7 @@ export class Chief {
           const t = this.fleet.threads.find((x) => x.id === d.target.id)
           return {
             thread: d.target.id,
+            reviewBase: d.reviewBase,
             model: t?.model,
             cwd: t?.cwd,
             url: t?.url,
@@ -1167,7 +1173,7 @@ export class Chief {
       asOf: new Date().toISOString(),
       generation: this.generation,
       project,
-      projects: this.fleet.projects.map((p) => ({ id: p.id, name: p.name, root: p.start?.repo })),
+      projects: this.fleet.projects.map((p) => ({ id: p.id, name: p.name, root: p.start?.repo, development: prefs.development?.[p.id] ?? 'fast' })),
       summary: this.memory.summary(project),
       instructions: { global: prefs.supervision.instructions, scoped: this.authority.instructions },
       openRedirects: this.openRedirects(this.deliveries).flatMap((d) => {
@@ -1456,12 +1462,16 @@ export class Chief {
         const id = randomUUID()
         target.id = identity(target, id)
         const request = review ? await this.request(project, i, review) : required(r.text)
+        const reviewBase = r.readOnly ? undefined :
+          previous.find((d) => d.issue === issue && d.reviewBase && d.target.cwd === target.cwd)?.reviewBase ??
+          git(target.cwd, 'rev-parse', '--verify', 'HEAD').toString().trim()
         const text =
           'Assignment from Astra for ' +
           issue +
           '. Work only in ' +
           target.cwd +
           '. Do not delegate, merge or update Beads. Report evidence and remaining gaps.\n' +
+          this.developmentGuide(project, !!r.readOnly) +
           (r.readOnly ? 'Read-only investigation. Do not change any files.\n' : '') +
           request
         const d: Delivery = {
@@ -1470,6 +1480,7 @@ export class Chief {
           origin: 'worker',
           action: { type: 'delegate', text },
           readOnly: r.readOnly === true,
+          reviewBase,
           // A review was checked when it was proposed. It quotes the rules and the goal.
           request: review ? '' : request,
           issue,
@@ -1490,7 +1501,7 @@ export class Chief {
         })
         await this.dispatch(d)
         this.consume(project, issue, id)
-        return { result: { issue, thread: target.id, model: r.model, cwd: target.cwd } }
+        return { result: { issue, thread: target.id, model: r.model, cwd: target.cwd, reviewBase } }
       }
       if (!latest || !row || !latest.sent || i.status !== 'in_progress' || link.actor !== i.assignee)
         throw Error('No current assignment owned by this supervisor')
@@ -1506,13 +1517,14 @@ export class Chief {
         const id = randomUUID()
         const action: Action = {
           type: 'reply',
-          text: required(r.text),
+          text: this.developmentGuide(project, !!latest.readOnly) + required(r.text),
           when: op === 'redirect' ? 'now' : 'next',
         }
         const d: Delivery = {
           id,
           target: latest.target,
           readOnly: latest.readOnly,
+          request: required(r.text),
           origin: 'worker',
           action,
           issue,
@@ -1546,8 +1558,30 @@ export class Chief {
       if (op === 'close') {
         this.unheld(project, issue)
         this.uncancelled(project, issue)
+        const development = this.development(project)
+        const implementation = previous.findLast((d) =>
+          d.issue === issue && d.action.type === 'delegate' && d.sent && !d.readOnly)
+        let agreement: string | undefined
+        if (development === 'cautious' && implementation && !review) {
+          if (canonical(implementation.target.cwd) !== canonical(row.cwd))
+            throw Error('Cautious development needs verification in the implementation checkout.')
+          const last = (await this.rounds(project, i, undefined, true)).at(-1)
+          this.current(r)
+          const unchanged = !last?.change && implementation.reviewBase &&
+            git(row.cwd, 'rev-parse', 'HEAD').toString().trim() === implementation.reviewBase &&
+            !git(row.cwd, 'status', '--porcelain').length
+          if (!unchanged) {
+            if (!last?.disposed || last.state !== 'completed' || last.verdict !== 'agree' ||
+                !last.change || last.change.path || canonical(last.cwd) !== canonical(row.cwd) ||
+                (implementation.reviewBase && last.change.base !== implementation.reviewBase))
+              throw Error('Cautious development requires a closed Fable review agreeing with the entire current change in the worker checkout from the assignment base. ' +
+                (last ? stamp(last) : 'No review yet.'))
+            agreement = last.issue
+          }
+        }
         const receipt = this.verification.require(check, required(r.receipt))
-        const explanation = required(r.text)
+        const explanation = required(r.text) + '\nDevelopment: ' + development +
+          (agreement ? ' · Fable agreed in ' + agreement : '')
         const evidence =
           explanation +
           '\n' +
@@ -1574,13 +1608,17 @@ export class Chief {
             key: 'verification-closed/' + receipt.id,
           })
         })
+        this.activeIssues.delete(objectiveKey(project, issue))
         this.consume(project, issue, 'verified/' + receipt.id)
         return { result: { closed: issue, evidence, chats: await this.settleChats(chats) } }
       }
       throw Error('Unknown operation or missing arguments')
     })
     if (!prepared.subject) return prepared.result
+    const pending = { thread: prepared.thread }
+    this.verifying.add(pending)
     const receipt = await this.verification.run(prepared.subject, r.argv!, prepared.thread)
+      .finally(() => this.verifying.delete(pending))
     this.memory.record({
       project: receipt.project,
       issue: receipt.issue,
@@ -1598,6 +1636,39 @@ export class Chief {
     }
   }
 
+  private developmentProgress(deliveries: Delivery[]) {
+    const prefs = this.store.prefs()
+    const progress: string[] = []
+    for (const { id: project, name } of this.fleet.projects) {
+      if (prefs.development?.[project] !== 'cautious' || prefs.excludedProjects.includes(project)) continue
+      const latest = new Map(this.reviews(project).map((r) => [r.body.subject, r]))
+      for (const d of deliveries) {
+        if (d.origin !== 'worker' || d.action.type !== 'delegate' || !d.sent || d.readOnly ||
+            d.target.projectId !== project || !d.issue || !this.activeIssues.has(objectiveKey(project, d.issue)) ||
+            this.assigned(deliveries, project, d.issue) !== d.target.id) continue
+        const worker = this.fleet.threads.find((t) => t.id === d.target.id)
+        if (worker?.status !== 'idle' || worker.pending.length) continue
+        const review = latest.get(d.issue)
+        if (review && this.reviewHidden(project, d.issue)) continue
+        const checking = [...this.verifying].some((v) => v.thread === worker.id)
+        const state = checking ? 'Verifying changes'
+          : review?.body.abandoned ? 'Review unfinished'
+          : review?.body.answer?.verdict === 'object' ? 'Fable raised objections'
+          : review?.body.answer?.verdict === 'agree' && review.body.change ? 'Review received · final checks pending'
+          : 'Awaiting independent review'
+        progress.push(redact(name) + ' · ' + d.issue + ' · ' + state)
+      }
+    }
+    return progress
+  }
+  private development(project: string) {
+    return this.store.prefs().development?.[project] ?? 'fast'
+  }
+  private developmentGuide(project: string, readOnly: boolean) {
+    if (this.development(project) === 'fast') return 'Fast development. Keep the solution focused and check the requested outcome.\n'
+    return 'Cautious development. Consider alternatives, dependencies, failure cases and regressions. Report checks and remaining risks.' +
+      (readOnly ? '' : ' Commit the complete change for independent review.') + '\n'
+  }
   private current(r: Request) {
     if (r.generation !== this.generation)
       throw Error('Read status and honor the latest owner instruction before continuing.')
@@ -1926,8 +1997,9 @@ export class Chief {
     ].join('\n\n')
   }
   /** Every review of an issue. State is derived on each read. Only the answer is kept. */
-  private async rounds(project: string, subject: Issue, tracked?: Map<string, Issue>) {
-    const reviews = this.reviews(project).filter((x) => x.body.subject === subject.id)
+  private async rounds(project: string, subject: Issue, tracked?: Map<string, Issue>, latestOnly = false) {
+    const all = this.reviews(project).filter((x) => x.body.subject === subject.id)
+    const reviews = latestOnly ? all.slice(-1) : all
     const issues = tracked ?? (await this.tracker(project).snapshot(reviews.map((x) => x.issue)))
     const result = []
     for (const { issue, body } of reviews) {
@@ -2197,11 +2269,12 @@ export class Chief {
     this.permitted(this.live, '')
     const ids = events.map((e) => this.memory.keyed(String(e.project), String(e.key)))
     // Reuse the snapshot just checked. A routine update never rebuilds the full recovery record.
+    const { development } = this.store.prefs()
     const issues = this.links.flatMap(({ project, issue }) => {
       const state = tracked.get(project)
       if (!state) return []
       const item = state.snapshot.get(issue)
-      return item?.status === 'closed' ? [] : [{ project, issue, status: item?.status ?? 'unknown' }]
+      return item?.status === 'closed' ? [] : [{ project, issue, development: development?.[project] ?? 'fast', status: item?.status ?? 'unknown' }]
     })
     const decisions = this.authority.open.filter((d) => tracked.has(d.project))
       .map(({ project, issue, decision, route }) => ({ project, issue, decision, route }))
@@ -2343,6 +2416,8 @@ export class Chief {
                 'expired/' + c.id, c.project,
                 `The owner has not answered "${c.decision}" and its deadline has passed. Reassess it.`, c.issue,
               )
+          this.activeIssues = new Set([...tracked].flatMap(([project, { snapshot }]) =>
+            [...snapshot.values()].filter((i) => i.status === 'in_progress').map((i) => objectiveKey(project, i.id))))
           await attempt(() => this.dispatchEvents(tracked), '', 'updates')
         } else if (this.session) {
           for (const [project, kinds] of this.gaps) if (project) gaps.set(project, kinds) // not read again
