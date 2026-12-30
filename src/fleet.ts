@@ -38,6 +38,7 @@ export class Fleet {
   private roots: string[]
   private started = 0
   private applied = 0
+  private finished = 0
   constructor(private source: T3, private store: Store, roots: string[]) {
     this.roots = roots.map((root) => worktrees(root)[0].path)
   }
@@ -50,20 +51,40 @@ export class Fleet {
     const ids = new Set(allowed.map((p) => p.id))
     return { projects: allowed, threads: threads.filter((t) => ids.has(t.projectId) && visible(prefs, t)), canAct }
   }
-  async refresh() {
+  /** `observe` learns whether T3 was listed, unless a later refresh already finished either way. */
+  async refresh(observe?: (listed: boolean) => void) {
     const order = ++this.started
-    const latest = await this.list()
+    const report = (listed: boolean) => {
+      if (order < this.finished) return
+      this.finished = order
+      observe?.(listed)
+    }
+    let latest
+    try {
+      latest = await this.list()
+    } catch (e) {
+      report(false)
+      throw e
+    }
     if (order < this.applied) return // A later refresh already finished.
     this.applied = order
     Object.assign(this, latest)
+    report(true)
   }
-  async read(id: string): Promise<Thread> {
+  /** `unreadable` runs only when this thread's own detail or history fails, not when T3 cannot be listed. */
+  async read(id: string, unreadable?: () => void): Promise<Thread> {
     const thread = (await this.list()).threads.find((t) => t.id === id)
     if (!thread) throw Error('This thread is outside the allowed scope.')
     // The list only says that a request exists. The detail holds what it asks.
-    const { pending } = thread.pending.length ? await this.source.detail(thread) : thread
-    // T3 history needs only the thread's identity, not the analysis a Task adds.
-    const { messages } = await this.source.history(thread as Thread & Task)
+    let pending, messages
+    try {
+      ;({ pending } = thread.pending.length ? await this.source.detail(thread) : thread)
+      // T3 history needs only the thread's identity, not the analysis a Task adds.
+      ;({ messages } = await this.source.history(thread as Thread & Task))
+    } catch (e) {
+      unreadable?.()
+      throw e
+    }
     if (!visible(this.store.prefs(), thread)) throw Error('This thread is outside the allowed scope.')
     return { ...thread, pending, messages }
   }
