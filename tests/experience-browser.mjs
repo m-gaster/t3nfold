@@ -16,6 +16,7 @@ let chief, state, coverage, inboxAge
 const reset = () => { chief = calm(); state = snapshot(); coverage = check(); inboxAge = 5 }
 reset()
 const posts = []
+let drop = false // loses the next answer to a message
 let silent = false // answers nothing, as when the service hangs
 const dev = await createServer({ server: { port: 0, hmr: false }, logLevel: 'error' })
 let browser
@@ -30,7 +31,10 @@ try {
   await page.route('**/api/**', async (route) => {
     if (silent) return
     const path = new URL(route.request().url()).pathname
-    if (route.request().method() === 'POST') posts.push({ path, ...route.request().postDataJSON() })
+    if (route.request().method() === 'POST') {
+      posts.push({ path, ...route.request().postDataJSON() })
+      if (drop && path === '/api/chief') { drop = false; return route.abort() }
+    }
     if (path === '/api/state' || path === '/api/prefs') return route.fulfill({ json: state })
     if (path === '/api/act') return route.fulfill({ json: state })
     if (path === '/api/chief') return route.fulfill({ json: { ...chief, check: coverage, now: ago(0), inbox: ago(inboxAge) } })
@@ -62,8 +66,21 @@ try {
   const size = (width, height) => page.setViewportSize({ width, height })
   const card = page.locator('.chief .standing')
   const composer = page.getByLabel('Message to Astra')
-  const load = async () => { await page.goto('about:blank'); await page.goto(base); await page.locator('main h1').waitFor() }
-  const openAstra = async () => { await page.keyboard.press('a'); await composer.waitFor() }
+  /** A fresh return in the same tab, without what was left there. */
+  const load = async (hash = '') => {
+    await page.evaluate(() => sessionStorage.clear()).catch(() => {})
+    await page.goto('about:blank')
+    await page.goto(base + '/' + hash)
+    await page.locator(hash === '#focus' ? 'main h1' : '.standing strong').first().waitFor()
+  }
+  const button = (name, exact = true) => page.getByRole('button', { name, exact }).filter({ visible: true })
+  const log = page.getByRole('log')
+  /** The message at the top of the conversation, and how far it sits below the edge. */
+  const top = () => log.evaluate((l) => {
+    const edge = l.getBoundingClientRect().top
+    const e = [...l.children].find((c) => c.id && c.getBoundingClientRect().bottom > edge + 1)
+    return [e.id, Math.round(e.getBoundingClientRect().top - edge)]
+  })
   const shut = async () => { await page.keyboard.press('Escape'); await page.locator('dialog').waitFor({ state: 'detached' }) }
   /** On screen, uncovered and inside the window. */
   const reachable = async (locator, name) => {
@@ -75,19 +92,42 @@ try {
     assert.ok(at.ok, name + ' at ' + JSON.stringify(page.viewportSize()) + ': ' + at.r)
   }
 
-  // The return to design for: 150 new records, 40 automated turns and nothing waiting.
+  // The return to design for: 150 new records, 40 automated turns and nothing waiting. Astra opens first.
   const quiet = 'No requests in visible work'
-  await load()
-  await page.locator('main h1', { hasText: quiet }).waitFor()
-  await openAstra()
-  await card.getByText(quiet + '.').waitFor()
-  await page.getByText('150 new records since your last review').waitFor()
-  assert.equal(await page.getByRole('alert').count(), 0)
-  assert.equal(await page.getByRole('log').locator('article').count(), 82)
+  for (const [name, w, h] of [['desktop', 1360, 850], ['phone', 390, 844]]) {
+    await size(w, h)
+    await load()
+    await card.getByText(quiet + '.').waitFor()
+    await page.getByText('150 new records since your last review').waitFor()
+    assert.equal(await page.getByRole('alert').count(), 0)
+    assert.equal(await log.locator('article').count(), 82)
+    // The last exchange is on screen without a click, and one click away from anywhere else.
+    assert.deepEqual(await top(), ['m-owner-last', 0])
+    assert.ok(await log.evaluate((l) => l.querySelector('#m-owner-reply').getBoundingClientRect().bottom < l.getBoundingClientRect().bottom))
+    assert.ok(await page.evaluate(() => document.activeElement === document.body), 'keys work at once')
+    await shot('quiet-' + name)
+    await button('Latest').click()
+    assert.ok(await log.evaluate((l) => l.scrollHeight - l.scrollTop - l.clientHeight < 2))
+    assert.equal(await button('Latest').count(), 0)
+    await button(/^Your last message/).click()
+    assert.deepEqual(await top(), ['m-owner-last', 0])
+  }
   assert.deepEqual(posts, [], 'returning sends nothing')
-  await shot('quiet-desktop')
-  await size(390, 844)
-  await shot('quiet-phone')
+
+  // A place you left in this tab is kept through another page and a reload.
+  await size(1360, 850)
+  await log.evaluate((l) => l.scrollTo(0, l.querySelector('#m-a20').offsetTop))
+  await page.waitForTimeout(100)
+  const left = await top()
+  await page.keyboard.press('f')
+  await page.locator('main h1', { hasText: quiet }).waitFor()
+  assert.equal(new URL(page.url()).hash, '#focus')
+  await page.goBack()
+  await log.waitFor()
+  assert.deepEqual(await top(), left)
+  await page.reload()
+  await log.locator('article').first().waitFor()
+  assert.deepEqual(await top(), left)
 
   // Every other state, on all three pages. None of them may read as quiet.
   const unknown = 'Cannot confirm requests in visible work'
@@ -108,14 +148,14 @@ try {
   for (const [name, [heading, detail, set]] of Object.entries(cases)) {
     reset()
     set()
-    await load()
+    await load('#focus')
     const exact = new RegExp('^' + heading + '\\.$')
     await page.locator('main h1', { hasText: exact }).waitFor()
     if (!name.startsWith('refused')) await page.locator('main', { hasText: detail }).waitFor()
     await page.keyboard.press('i')
     await page.locator('.inboxPanel .standing strong').filter({ hasText: exact }).waitFor()
     await shut()
-    await openAstra()
+    await button('Astra').click()
     await card.locator('strong[role=status]').filter({ hasText: exact }).waitFor()
     await card.getByText(detail).waitFor()
     assert.equal(await page.getByText(quiet + '.', { exact: true }).count(), 0, name)
@@ -141,7 +181,7 @@ try {
 
   // A service that stops answering is noticed without a failed request.
   reset()
-  await load()
+  await load('#focus')
   await page.locator('main h1', { hasText: quiet }).waitFor()
   silent = true
   await page.locator('main h1', { hasText: unknown }).waitFor({ timeout: 25000 })
@@ -153,7 +193,6 @@ try {
   state = snapshot([task('w3')])
   chief.workers = { 'fixture/w3': 'app-3' }
   await load()
-  await openAstra()
   await card.getByText('Needs you.').waitFor()
   await card.getByText('Astra’s worker on app-3').waitFor()
   assert.equal(await card.getByText('more after this').count(), 0)
@@ -170,7 +209,7 @@ try {
   // A missed deadline stays on every page and inside dialogs until it is answered.
   reset()
   chief.asks = [late()]
-  await load()
+  await load('#focus')
   const banner = page.locator('.interrupt').filter({ visible: true })
   const overdue = async (where) => {
     await banner.getByText('Still open.').waitFor()
@@ -190,41 +229,128 @@ try {
   await page.waitForTimeout(100)
   assert.ok(await page.getByLabel('Answer: ' + ask().text).evaluate((e) => e === document.activeElement))
 
-  // With the banner, a question and the longest Talk notice, the composer and Send stay in reach at every size.
+  // With the banner, a question, the longest Talk notice and every panel, nothing goes out of reach at any size.
   const long = 'Keep the documented range and the old column order, and then tell me about the second worker. '.repeat(3).trim()
-  await page.getByRole('button', { name: 'Talk', exact: true }).click()
-  await page.waitForFunction(() => window.speech)
-  await page.evaluate((text) => { window.speech({ listening: true }); window.speech({ heard: { id: 'h', text, state: 'failed' } }) }, long)
+  const talk = async () => {
+    await page.evaluate(() => { window.speech = undefined })
+    await button('Talk').click()
+    await page.waitForFunction(() => window.speech)
+    await page.evaluate((text) => { window.speech({ listening: true }); window.speech({ heard: { id: 'h', text, state: 'failed' } }) }, long)
+  }
+  await talk()
   const notice = page.locator('.chiefTalk [role=status]')
   await notice.getByText('Not confirmed').waitFor()
-  const end = page.getByRole('button', { name: 'End conversation' })
+  const end = button('End conversation')
   await composer.fill('A draft')
+  const height = (s) => page.locator(s).evaluate((e) => Math.round(e.getBoundingClientRect().height))
+  const show = async (view) => { if (await button(view).count()) await button(view).first().click() }
   const measured = []
-  for (const [w, h] of sizes) {
+  await button(/^Summary/).first().click()
+  await button('Edit summary').click()
+  for (const [w, h] of sizes) for (const side of ['Summary', 'Decisions', 'Evidence']) {
     await size(w, h)
-    await page.waitForTimeout(100)
-    for (const [locator, name] of [[banner.getByRole('button', { name: 'Answer' }), 'Answer'], [composer, 'composer'], [page.getByRole('button', { name: 'Send', exact: true }), 'Send'], [end, 'End']])
-      await reachable(locator, name)
+    await page.waitForTimeout(60)
+    const views = w < 900 && h < 750
+    if (views) await page.locator('.views button').nth(2).click()
+    await page.locator('.sideHead').getByRole('button', { name: side, exact: true }).click()
+    if (side === 'Evidence' && !(await page.locator('#chief-feedback').isVisible())) await page.getByText('Optional feedback', { exact: true }).click()
+    for (const [locator, name] of [[banner.getByRole('button', { name: 'Answer' }), 'Answer'], [composer, 'composer'], [button('Send'), 'Send'], [end, 'End'], [button('Close ' + side.toLowerCase()), 'Close']])
+      await reachable(locator, name + ' with ' + side)
     // The whole notice can be read, by scrolling it if needed.
     const fit = await notice.evaluate((e) => ({ w: e.scrollWidth - e.clientWidth, h: e.scrollHeight - e.clientHeight, y: getComputedStyle(e).overflowY }))
     assert.ok(fit.w <= 0 && (fit.h <= 0 || fit.y === 'auto'), 'notice at ' + [w, h] + JSON.stringify(fit))
-    assert.ok(await page.locator('dialog.chief').evaluate((e) => e.scrollWidth <= e.clientWidth), 'sideways at ' + [w, h])
-    const height = (s) => page.locator(s).evaluate((e) => Math.round(e.getBoundingClientRect().height))
-    measured.push({ size: w + '×' + h, conversation: await height('.chief .messages'), card: await height('.chiefPanels'), notice: await height('.chiefTalk') })
-    await shot(`talk-late-${w}x${h}`)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), 'page scroll at ' + [w, h])
+    const row = { size: w + '×' + h, side, panel: await height('.astraSide'), notice: await height('.chiefTalk') }
+    await shot(`panel-${side}-${w}x${h}`)
+    if (views) {
+      await button('Status').click()
+      row.status = await height('.astraCard')
+      if (side === 'Summary') await shot(`status-${w}x${h}`)
+      await button('Conversation').click()
+      row.conversation = await height('.messages')
+      if (side === 'Summary') await shot(`talk-${w}x${h}`)
+      assert.ok(Math.min(row.panel, row.status, row.conversation) >= 130, JSON.stringify(row))
+    } else {
+      row.conversation = await height('.messages')
+      assert.ok(row.conversation >= 160, JSON.stringify(row))
+    }
+    measured.push(row)
   }
-  console.table(measured)
-  assert.equal(await page.evaluate(() => window.talks), 1, 'resizing keeps the same conversation')
+  console.table(measured.filter((r) => r.side === 'Evidence'))
+
+  // Answering from the banner reaches the question at every size.
+  for (const [w, h] of sizes) {
+    await size(w, h)
+    await banner.getByRole('button', { name: 'Answer' }).click()
+    const field = page.getByLabel('Answer: ' + ask().text)
+    await page.waitForFunction(() => document.activeElement?.closest('.chief-ask'))
+    await reachable(field, 'answer field')
+    await field.fill('Keep it')
+    const sendAnswer = page.getByRole('button', { name: 'Send answer' })
+    await sendAnswer.scrollIntoViewIfNeeded()
+    await reachable(sendAnswer, 'Send answer')
+  }
+  assert.equal(await page.evaluate(() => window.talks), 1, 'panels and resizing keep the same conversation')
   assert.equal(await composer.inputValue(), 'A draft')
   await size(1360, 850)
-  await end.click()
 
+  // Resizing while typing keeps the text, cursor, panel, place in the conversation and Talk.
+  await button(/^Evidence/).first().click()
+  await size(390, 844)
+  await log.evaluate((l) => l.scrollTo(0, l.querySelector('#m-a10').offsetTop))
+  await composer.focus()
+  await composer.evaluate((e) => e.setSelectionRange(3, 3))
+  await page.waitForTimeout(100)
+  const reading = (await top())[0]
+  for (const [w, h] of [[390, 500], [844, 390], [390, 844]]) await size(w, h), await page.waitForTimeout(120)
+  assert.equal((await top())[0], reading)
+  assert.ok(await page.locator('.astraSide[aria-label=Evidence]').isVisible())
+  assert.deepEqual(await composer.evaluate((e) => [e === document.activeElement, e.value, e.selectionStart]), [true, 'A draft', 3])
+  assert.equal(await end.count(), 1)
+
+  // Leaving Astra, or covering it, ends Talk. Words that did not arrive stay on the card.
+  chief.unconfirmed = [{ text: 'Hold the second worker', sent: false }]
+  await page.getByRole('button', { name: 'Settings and activity' }).click()
+  await notice.getByText('Conversation ended').waitFor()
+  await page.keyboard.press('Escape')
+  await size(1360, 850)
+  await talk()
+  await button('Focus').click()
+  await page.locator('main h1').waitFor()
   chief.asks = []
+  await button('Astra').click()
+  assert.equal(await button('Talk').count(), 1)
+  await card.getByText('“Hold the second worker” will not be sent again.').waitFor()
+  await page.reload()
+  await card.getByText('“Hold the second worker” will not be sent again.').waitFor()
   await banner.waitFor({ state: 'detached' })
-  await card.getByText(quiet + '.').waitFor()
+
+  // Every draft survives a reload, and a retry reuses its command.
+  reset()
+  chief.asks = [late()]
+  await load()
+  await composer.fill('Look at app-3 again.')
+  await page.getByLabel('Answer: ' + ask().text).fill('Keep the old order.')
+  await button(/^Evidence/).click()
+  await page.getByText('Optional feedback', { exact: true }).click()
+  await page.locator('#chief-feedback').fill('Fewer updates.')
+  drop = true
+  await button('Send').click()
+  await page.locator('.writer [role=alert]').waitFor()
+  await page.reload()
+  assert.equal(await composer.inputValue(), 'Look at app-3 again.')
+  assert.equal(await page.getByLabel('Answer: ' + ask().text).inputValue(), 'Keep the old order.')
+  await button(/^Evidence/).click()
+  assert.ok(!(await page.locator('#chief-feedback').isVisible()), 'feedback starts closed')
+  await page.getByText('Optional feedback', { exact: true }).click()
+  assert.equal(await page.locator('#chief-feedback').inputValue(), 'Fewer updates.')
+  await button('Send').click()
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Message to Astra"]').value)
+  const [once, again] = posts.filter((p) => p.text === 'Look at app-3 again.')
+  assert.equal(once.command, again.command)
 
   assert.deepEqual(errors, [])
-  console.log('Return to Astra passed: quiet, unknown, held, incomplete history, worker request, missed deadline, Talk and every size.')
+  console.log('Return to Astra passed: quiet, unknown, held, incomplete history, worker request, missed deadline, Talk, panels, drafts, place and every size.')
 } finally {
   await browser?.close()
   await dev.close()

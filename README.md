@@ -1,6 +1,6 @@
 # t3nfold
 
-A persistent engineering assistant for the local T3 Code desktop app. Press **A** to talk to Astra. Give it an outcome, change course while it works, or return after closing the browser. Open [t3nfold](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to a coding agent.
+A persistent engineering assistant for the local T3 Code desktop app. Open [t3nfold](http://127.0.0.1:4189/) to see Astra, the supervisor. Give it an outcome, change course while it works, or return after closing the browser. **Focus** shows one decision at a time to act on: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to a coding agent.
 
 ## Start
 
@@ -50,7 +50,7 @@ The supervisor can ask for the same search within its project and receives the b
 
 ### Supervision
 
-Open **Talk to Astra** and describe an outcome and how to check it. The first message creates one Astra conversation in the local T3 project for the service checkout. Later messages steer it, including during an active turn. **Open in T3** shows original tool use and pending requests. Expand **Working summary** to read or edit the short handoff note. Use the message box for instructions that should take effect immediately.
+**Astra** opens first. Press **A** to write to it from anywhere. Describe an outcome and how to check it. The first message creates one Astra conversation in the local T3 project for the service checkout. Later messages steer it, including during an active turn. **Open in T3** shows original tool use and pending requests. The card at the top says whether anything waits for you in visible work, or what could not be checked. When you return, the conversation opens at your last message, or where you left it in that tab. **Latest** goes to the end. **Evidence**, **Decisions** and **Summary** open beside the conversation. **Summary** holds the short handoff note, which you can edit. Unsent drafts survive a reload of the tab. Use the message box for instructions that should take effect immediately.
 
 Astra can inspect the repository, run checks and use the local command service. Ask it to track durable work, direct an Opus or Sol worker, or commission a Fable review. Existing open issues are taken on explicitly. The worker and supervisor can continue in T3 after you close the page. Keep t3nfold running to receive results, verify and start follow-ups. Restarting with the same data directory reconnects to the original assignment.
 
@@ -59,7 +59,7 @@ Astra can inspect the repository, run checks and use the local command service. 
 3. Manual mode pauses automatic operations. Set overrides in **Autonomy**. Check the original conversation for permission requests. No automated permission approvals run. Changing a setting does not kill an existing T3 process. Use **Stop** to stop it. Standing instructions and always-ask phrases apply to new work. Only authorize work that you trust these local coding agents to perform.
 4. At completion, ask for the supporting evidence. A worker report is a lead. The command service records command arguments, the working tree, results and exit code. A failed or superseded verification cannot authorize closure. Astra still needs to judge whether the command actually proves your criteria.
 
-5. Questions that can wait are under **Questions and decisions** in the Astra panel, with findings outside the current work, your saved instructions and recent decisions with their reasons. A banner appears only when waiting has a stated cost and deadline. It stays after the deadline until the question is settled. **Approve** lifts one always-ask rule for one task.
+5. Questions that can wait are under **Decisions** on the Astra page, with findings outside the current work, your saved instructions and recent decisions with their reasons. A banner appears only when waiting has a stated cost and deadline. It stays after the deadline until the question is settled. **Approve** lifts one always-ask rule for one task.
 6. Tell Astra to cancel or hold work and it pauses the task. Queued messages and reassignment stay blocked until you ask to resume. Stopping a worker ends only that run. See [authority and cancellation](CHIEF.md#authority-decisions-and-cancellation).
 
 ### Models and privacy

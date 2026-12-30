@@ -68,15 +68,15 @@ try {
     await page.waitForTimeout(400) // let the entrance animation finish
     await page.screenshot({ path: join(shots, name + '.png') })
   }
-  const panel = page.locator('dialog.chief')
+  const panel = page.locator('main.chief')
   const box = panel.getByLabel('Message to Astra')
   const status = panel.locator('.chiefStatus')
   const says = (text) => status.filter({ hasText: text }).waitFor()
-  const open = () => page.getByRole('button', { name: 'Talk to Astra' }).first().click()
-  const closed = () => panel.waitFor({ state: 'detached' })
+  const open = () => page.getByRole('button', { name: 'Astra', exact: true }).click()
+  const leave = async () => { await page.getByRole('button', { name: 'Focus', exact: true }).click(); await panel.waitFor({ state: 'detached' }) }
 
   // Reachable with no tasks, by button and by key.
-  await page.goto(base)
+  await page.goto(base + '/#focus')
   await page.getByRole('main').getByText('No requests in visible work.').waitFor()
   await shot('chief-clear')
   await page.getByRole('button', { name: 'Give Astra an objective' }).click()
@@ -86,10 +86,9 @@ try {
   assert.equal(await panel.locator('a').count(), 0) // no link before the conversation exists
   await shot('chief-empty')
 
-  // An unsent message survives closing, and a lost response is retried with the same command.
+  // An unsent message survives leaving, and a lost response is retried with the same command.
   await box.fill('Find out why the export test fails, then fix it.')
-  await page.keyboard.press('Escape')
-  await closed()
+  await leave()
   await page.keyboard.press('a')
   assert.equal(await box.inputValue(), 'Find out why the export test fails, then fix it.')
   respond = 'drop'
@@ -220,7 +219,7 @@ try {
   assert.equal(await log.evaluate((e) => e.scrollTop), 0)
 
   // The summary can be edited. A change made meanwhile is shown before it is replaced.
-  await panel.getByRole('button', { name: 'Working summary' }).click()
+  await panel.getByRole('button', { name: 'Summary' }).click()
   await panel.getByText('Fix the CSV export. Keep the 30-day default.').waitFor()
   await panel.getByRole('button', { name: 'Edit summary' }).click()
   const summary = panel.getByRole('textbox', { name: 'Working summary' })
@@ -237,15 +236,16 @@ try {
   // A request that only T3 can answer.
   chief = { ...chief, pending: ['Allow git push origin csv-export?'] }
   await says('Waiting for you')
-  const ask = panel.locator('.chief-ask', { hasText: 'Allow git push origin csv-export?' })
+  // It is in the conversation and on the card.
+  assert.equal(await panel.getByText('Allow git push origin csv-export?').count(), 2)
+  const ask = panel.locator('.astraCard .chief-ask')
   assert.equal(await ask.getByRole('link', { name: 'Answer in T3' }).getAttribute('href'), url)
   await log.evaluate((e) => e.scrollTo(0, e.scrollHeight))
   await shot('chief-waiting')
 
   // A time-sensitive question interrupts wherever you are. Others wait in the briefing.
   chief = { ...chief, pending: [], status: 'idle' }
-  await page.keyboard.press('Escape')
-  await closed()
+  await leave()
   const interrupt = page.locator('.interrupt')
   assert.equal(await interrupt.count(), 0)
   const by = new Date(Date.now() + 3600000).toISOString()
@@ -283,7 +283,7 @@ try {
   assert.deepEqual({ ...posts.at(-1), command: '' }, { text: 'Approved.', command: '', ask: 'a1', approve: true })
   chief = { ...chief, asks: [later] }
   await question.waitFor({ state: 'detached' })
-  await panel.getByRole('button', { name: 'Questions and decisions · 1 to read' }).click()
+  await panel.getByRole('button', { name: 'Decisions · 1 to read' }).click()
   await panel.getByText('The old API leaks memory.').waitFor()
   await panel.getByText('“Keep the 30-day default.”').waitFor()
   await shot('chief-briefing')
@@ -292,48 +292,46 @@ try {
   await panel.locator('.chief-user', { hasText: 'Report' }).waitFor()
   assert.deepEqual({ ...posts.at(-1), command: '' }, { text: 'Report', command: '', ask: 'a2' })
   chief = { ...chief, asks: [], information: [], instructions: [], decisions: [] }
-  await panel.getByRole('button', { name: /^Questions and decisions/ }).waitFor({ state: 'detached' })
+  await panel.getByText('No questions are open.').waitFor()
+  await panel.getByRole('button', { name: 'Close decisions' }).click()
 
   // Offline, with the server's own explanation.
   chief = { ...chief, online: false, status: 'unknown', error: 'T3 could not be reached.', pending: [] }
   await says('T3 is offline')
+  await panel.getByText('What the last check reported').click()
   await panel.getByText('T3 could not be reached.').waitFor()
   await shot('chief-offline')
 
-  // Opens over the Inbox and returns to it. The same conversation is there after a reload.
+  // Reached from the Inbox, and Back returns there. The same conversation is there after a reload.
   chief = { ...chief, online: true, status: 'idle', error: undefined, pending: [] }
   await page.keyboard.press('Escape')
-  await closed()
+  await panel.getByRole('log').focus()
   await page.keyboard.press('i')
-  await page.locator('.inboxPanel').getByRole('button', { name: 'Talk to Astra' }).click()
+  await page.locator('.inboxPanel').getByRole('button', { name: 'Astra', exact: true }).click()
   await says('Ready')
-  await page.keyboard.press('Escape')
-  await closed()
-  assert.ok(await page.locator('.inboxPanel').isVisible())
+  await page.goBack()
+  await page.locator('.inboxPanel').waitFor()
+  await page.goForward()
+  await page.locator('.inboxPanel').waitFor({ state: 'detached' })
   await page.reload()
-  await open()
   await panel.getByText('done 7').waitFor()
 
-  // Phones: everything fits, in the panel and in both headers.
+  // Phones: everything fits, on the page and in the Inbox.
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 844 })
-    assert.ok(await panel.evaluate((e) => e.scrollWidth <= e.clientWidth && e.offsetWidth === innerWidth && e.offsetHeight === innerHeight))
-    await shot('chief-' + width)
-    await page.keyboard.press('Escape')
-    await closed()
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'header at ' + width)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight))
     const [mark, nav] = await page.locator('header').evaluate((e) => [
       e.querySelector('.wordmark').getBoundingClientRect().right,
       e.querySelector('nav').getBoundingClientRect().left,
     ])
     assert.ok(mark <= nav, 'wordmark at ' + width)
-    await shot('chief-header-' + width)
+    await shot('chief-' + width)
+    await panel.getByRole('log').focus()
     await page.keyboard.press('i')
     assert.ok(await page.locator('.inboxPanel').evaluate((e) => e.scrollWidth <= e.clientWidth), 'inbox at ' + width)
     await shot('chief-inbox-' + width)
     await page.keyboard.press('Escape')
     await page.locator('.inboxPanel').waitFor({ state: 'detached' })
-    await open()
   }
   assert.deepEqual(errors, [])
   console.log('Astra conversation passed: empty, retry, connecting, running, steering, formatting, summary, waiting, interrupt, briefing, offline, Inbox, reload and phone.')

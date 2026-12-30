@@ -55,7 +55,14 @@ try {
   const errors = []
   p.on('pageerror', (e) => errors.push(e.message))
   p.setDefaultTimeout(6000)
-  await p.goto(base)
+  // Opens Focus afresh. The address keeps the page, so a plain reload would stay in the Inbox.
+  // Drafts also outlast a reload.
+  const focus = async () => {
+    await p.goto(base + '/#focus')
+    await p.evaluate(() => sessionStorage.clear())
+    await p.reload()
+  }
+  await focus()
   const state = async () => await (await p.request.get(base + '/api/state')).json()
   for (let n = 0; n < 60 && !(await state()).online; n++) await p.waitForTimeout(200)
   const s = await state()
@@ -69,7 +76,7 @@ try {
   assert.equal((await post('/api/act', stale)).status(), 502)
   assert.equal((await post('/api/act', { ...stale, id: 'fixture/none' })).status(), 404)
   assert.equal(t3.calls.length, 0)
-  await p.reload()
+  await focus()
 
   const head = p.locator('main h1')
   const press = (name) => p.getByRole('button', { name, exact: true }).click()
@@ -121,12 +128,12 @@ try {
   // Priority first, then the most recently active.
   const recent = ['Rename the settings page', 'Add date filters', 'Clean up old builds']
   await post('/api/prefs', { priority: ['fixture/approve'] })
-  await p.reload()
+  await focus()
   await shows('push csv-export')
   await key('i')
   assert.deepEqual(await p.locator('.row .fact').allInnerTexts(), ['Ship the CSV export', ...recent])
   await post('/api/prefs', { priority: [] })
-  await p.reload()
+  await focus()
   await shows('push csv-export')
   await key('i')
   assert.deepEqual(await p.locator('.row .fact').allInnerTexts(), [...recent, 'Ship the CSV export'])
@@ -273,7 +280,7 @@ try {
   await p.waitForTimeout(500)
   await stop()
   await start()
-  await p.reload()
+  await focus()
   await shows('delete files')
   await key('k')
   await key('c')
@@ -312,7 +319,7 @@ try {
   assert.equal(await nav.innerText(), 'Manual')
   await stop()
   await start()
-  await p.reload()
+  await focus()
   await shows('delete files')
   assert.deepEqual(await supervision(), {
     mode: 'manual',
@@ -373,7 +380,7 @@ try {
       },
     }),
   )
-  await p.reload()
+  await focus()
   await shows('delete files')
   assert.equal(await nav.innerText(), 'Supervised')
   await key('d')
@@ -398,7 +405,7 @@ try {
   await shot('autonomy-history')
   await key('Escape')
   await p.unroute('**/api/state*')
-  await p.reload()
+  await focus()
   await shows('delete files')
   assert.equal(t3.calls.length, 0)
 
@@ -456,7 +463,7 @@ try {
     action: 'Needs you', reason: 'Outside the requested rename.', suggestion,
   })
   db.db.close()
-  await p.reload()
+  await focus()
   const beforeReview = t3.calls.length
   assert.equal(await cook.count(), 0)
   await press('Review suggested chat')
@@ -658,12 +665,12 @@ try {
   t3.conflictingOrder()
   await stop()
   await start()
-  await p.reload()
+  await focus()
   await post('/api/prefs', { priority: ['fixture/old'] })
   await p.waitForFunction(async () =>
     (await (await fetch('/api/state')).json()).tasks.some((t) => t.id === 'fixture/old'))
 
-  await p.reload()
+  await focus()
   await press('New chat')
   await picker.click()
   await p.getByRole('option').first().filter({ hasText: 'Documentation' }).waitFor()
@@ -683,7 +690,7 @@ try {
   t3.scopes = ['orchestration:read']
   await stop()
   await start()
-  await p.reload()
+  await focus()
   await shows('Cannot confirm requests in visible work') // Astra needs operate access
   await p.locator('main', { hasText: 'Astra cannot reach T3.' }).waitFor()
   await key('i')

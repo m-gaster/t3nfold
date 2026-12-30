@@ -321,14 +321,10 @@ main:has(.focus){padding-bottom:20svh}
 .replyFoot .primary{width:40px;min-height:40px;padding:0}
 .actions .primary[aria-expanded=true]{color:var(--green);background:transparent;box-shadow:inset 0 0 0 1px var(--green)}
 
-/* Astra opens beside the page. Your messages, its replies and machine updates each look different. */
+/* Astra. Your messages, its replies and machine updates each look different. */
 .chiefNav{min-height:40px}
 .chiefNav:hover{text-decoration:underline;text-underline-offset:4px}
-dialog.chief[open]{margin:0 0 0 auto;width:min(620px,100vw);height:100dvh;max-width:none;max-height:none;border:0;border-radius:22px 0 0 22px;padding:22px 30px}
-.chief .dialoghead{margin-bottom:6px}
-.chief .subnav{min-height:44px;padding-bottom:8px}
-.chief>:not(.messages){flex:none}
-.chief .messages{flex:1;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#d6dbd2 transparent}
+.chief .messages{overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#d6dbd2 transparent}
 .chief .messages:focus-visible{outline:2px solid #6b8a78;outline-offset:3px}
 .chiefStatus{display:flex;align-items:center;gap:8px}
 .chiefTalk{display:flex;align-items:center;gap:14px;padding:6px 0;font-size:.88rem;color:var(--sub)}
@@ -336,20 +332,16 @@ dialog.chief[open]{margin:0 0 0 auto;width:min(620px,100vw);height:100dvh;max-wi
 .chiefStatus:before{content:'';width:8px;height:8px;border-radius:50%;background:#a9b2a6}
 .chiefStatus.working:before{background:#3f7d5c;animation:breathe 1.4s ease-in-out infinite alternate}
 @keyframes breathe{to{opacity:.3}}
-.chiefSummary{padding:8px 0;border-bottom:1px solid var(--line)}
 .chiefSummary .link{min-height:32px}
-.chiefSummary [aria-expanded] svg{transform:rotate(90deg)}
-.chiefSummary [aria-expanded=true] svg{transform:rotate(-90deg)}
-.chiefSummary>p{max-height:26dvh;overflow:auto;margin:4px 0;color:var(--sub);font-size:.95rem;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.chiefSummary>p{margin:4px 0;color:var(--sub);font-size:.95rem;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
 .chiefSummary .act{margin:6px 0;gap:10px}
 .chiefSummary .note{max-height:16dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .chiefSummary .act :is(.primary,.quiet){min-height:40px;padding:0 18px}
-.chiefBriefing{padding:8px 0;border-bottom:1px solid var(--line)}
 .briefingActions{display:flex;flex-wrap:wrap;gap:4px 20px}
 .briefingActions button{min-height:32px}
 .chiefBriefing>details>summary{cursor:pointer;font-size:.9rem;color:var(--sub)}
 .chiefBriefing .act{margin:10px 0;gap:8px;font-size:.9rem}.chiefBriefing .act p{margin:0;color:var(--sub)}
-.briefingSources{max-height:27dvh;overflow:auto;overscroll-behavior:contain;font-size:.9rem;color:var(--sub);overflow-wrap:anywhere}
+.briefingSources{font-size:.9rem;color:var(--sub);overflow-wrap:anywhere}
 .briefingSources p{margin:6px 0}
 .briefingSources details{padding:6px 0}
 .briefingSources summary{cursor:pointer;color:var(--ink)}
@@ -358,7 +350,7 @@ dialog.chief[open]{margin:0 0 0 auto;width:min(620px,100vw);height:100dvh;max-wi
 .briefingGroupStatus,.briefingGroupHistory{display:block;margin-left:14px}
 .briefingGroupHistory{font-weight:400;color:var(--sub)}
 .briefingGroup>details{margin-left:14px}
-.chiefDecisions{max-height:46dvh;overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere}
+.chiefDecisions{white-space:pre-wrap;overflow-wrap:anywhere}
 .chiefDecisions h3{margin:16px 0 4px;font-size:1rem}
 .chief-ask .act{margin:8px 0;gap:10px}
 .chief-ask .act>div{display:flex;flex-wrap:wrap;gap:10px}
@@ -385,22 +377,64 @@ dialog.chief[open]{margin:0 0 0 auto;width:min(620px,100vw);height:100dvh;max-wi
 .chiefEmpty h3{margin:0 0 10px;font:400 1.7rem/1.2 var(--serif);letter-spacing:-.035em}
 .chiefEmpty p{color:var(--sub);line-height:1.55;text-wrap:balance}
 .chief .reply{width:100%;margin:10px 0 0;box-shadow:none}
-@media(max-width:620px){dialog.chief[open]{border-radius:0;padding:14px 18px 16px}.chiefNav span{display:none}.chiefNav{min-width:28px}}
-@media(max-width:430px){.inbox span{display:none}.inbox{min-width:28px}}
+@media(max-width:760px){.chiefNav span{display:none}.chiefNav{min-width:28px}}
+@media(max-width:760px){.inbox span{display:none}.inbox{min-width:28px}}
+@media(max-width:430px){.voiceNav,.autonomyNav{display:none}}
+[aria-current=page]{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:7px}[aria-current=page] svg{color:var(--green);stroke-width:2.3}@media(max-width:760px){[aria-current=page]{box-shadow:0 2px var(--green)}}
 
 /* What waits for the owner */
 .standing{padding:12px 0;line-height:1.5}.standing>strong{font:400 1.35rem/1.25 var(--serif);letter-spacing:-.02em}
 .standing>p,.covers{margin:4px 0;color:var(--sub);font-size:.92rem;line-height:1.5;overflow-wrap:anywhere}
 .standingTask .actions,.standingTask .also{justify-content:flex-start;margin-top:12px}
 .astraRow small{margin-top:3px}
-.chiefPanels{flex:0 1 auto!important;min-height:72px;max-height:52%;overflow:auto;overscroll-behavior:contain}
-.chief .writer{position:sticky;bottom:0;z-index:1;background:#fffdf8}
 dialog .interrupt{width:auto;margin:0 0 8px}
+
+/* The Astra page fills the window, and each part scrolls by itself. */
+body:has(.astra){overflow:hidden}body:has(.astra) .landscape{opacity:.16}
+#root:has(>.astra){display:flex;flex-direction:column;height:100dvh}#root>.interrupt{flex:none}
+#root:has(>.astra)>header{flex:none;height:64px}
+main.astra{flex:1;min-height:0;width:min(780px,100%);margin:0 auto;padding:0 22px 14px;text-align:left;place-items:stretch;gap:0 32px;
+ grid:'bar' auto 'card' minmax(0,auto) 'log' minmax(160px,1fr) 'writer' auto / minmax(0,1fr)}
+.astraBar{grid-area:bar;display:flex;align-items:center;gap:4px 24px;border-bottom:1px solid var(--line);min-height:44px}.astraBar .chiefStatus{flex:none}
+.astraCard{grid-area:card;min-height:0;max-height:56dvh;overflow:auto;overscroll-behavior:contain;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.astraSide{grid-area:side;display:flex;flex-direction:column;min-height:0}
+.astra .messages{grid-area:log;min-height:0}.astra .writer{grid-area:writer;position:relative}
+.sideHead{display:flex;align-items:center;gap:20px;flex:none;border-bottom:1px solid var(--line)}.sideHead .icon{margin-left:auto}
+.sideHead .link{min-height:40px;color:var(--sub);text-decoration:none}.astra .link.current{color:var(--ink);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:6px}
+.sideBody{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:10px 4px 10px 0}
+.cardLinks{display:flex;flex-wrap:wrap;gap:0 20px}.cardLinks>*{min-height:34px}
+.cause{border:0;padding:4px 0;color:var(--sub)}.cause p{white-space:pre-wrap;overflow-wrap:anywhere}
+.latest{position:absolute;right:0;bottom:calc(100% + 6px);min-height:34px;padding:0 16px;border-radius:20px;background:var(--paper);border:1px solid var(--line);box-shadow:0 3px 14px #253d3115}
+.views{display:none;grid-area:views}
+@media(min-width:900px){
+ main.astra[data-side]{width:min(1360px,100%);grid:'bar bar' auto 'card side' minmax(0,auto) 'log side' minmax(160px,1fr) 'writer side' auto / minmax(0,1fr) minmax(0,1fr)}
+ .astraSide{border-left:1px solid var(--line);padding-left:24px}
+}
+@media(max-width:899px){
+ main.astra[data-side]{grid:'bar' auto 'card' auto 'side' minmax(0,1fr) 'log' minmax(160px,1fr) 'writer' auto / minmax(0,1fr)}
+ .astraSide{border-bottom:1px solid var(--line)}
+}
+@media(max-width:899px) and (min-height:750px){
+ /* The card gives way to an open panel. */
+ .astra[data-side] .astraCard :is(.standing>:not(strong),.covers,.cause,.cardLinks>:not(:first-child)){display:none}
+ .astra[data-side] .standing{padding:8px 0 0}
+}
+@media(max-width:620px){main.astra{padding:0 18px 12px}.astraBar{flex-wrap:wrap;padding:4px 0}}
 /* Short windows: a small phone, one on its side, or one with its keyboard open. */
 @media(max-height:749px){
- .interrupt{padding:2px 4px 2px 14px;gap:10px}.interrupt p{flex:1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:.9rem;line-height:1.25}.interrupt .primary{min-height:40px;padding:0 16px}
- .chief .reply{grid-template-columns:1fr auto;align-items:center;margin-top:6px;padding:7px 7px 7px 16px}.chief .reply textarea{min-height:1.5em;max-height:4.5em}.chief .replyFoot small{display:none}
+ .interrupt{padding:2px 4px 2px 14px;gap:10px;margin:0 auto}.interrupt p{flex:1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:.9rem;line-height:1.25}.interrupt .primary{min-height:40px;padding:0 16px}
+ #root:has(>.astra)>header{height:52px}
+ .chief .reply{grid-template-columns:1fr auto;align-items:center;margin-top:6px;padding:5px 5px 5px 16px}.chief .reply textarea{min-height:1.5em;max-height:4.5em}.chief .replyFoot small{display:none}
+ .astra .writer{padding:0;border:0}
+}
+@media(max-width:899px) and (max-height:749px){
+ main.astra,main.astra[data-side]{padding-bottom:6px;grid:'bar' auto 'views' auto 'view' minmax(0,1fr) 'writer' auto / minmax(0,1fr)}
+ .views{display:flex;gap:4px;min-height:44px}.views button{flex:1;border-bottom:2px solid transparent;color:var(--sub)}.views .current{color:var(--ink);border-color:var(--green)}
+ .astraCard,.astraSide,.astra .messages{grid-area:view;max-height:none;border:0}
+ .astra:not([data-view=status]) .astraCard,.astra:not([data-view=side]) .astraSide,.astra:not([data-view=talk]) :is(.messages,.latest){display:none}
 }
 @media(max-height:599px){
- dialog.chief[open]{padding:4px 18px 6px}.chief .dialoghead{margin:0}.chief .dialoghead h2{font-size:1.2rem;margin:0}.chief .subnav{min-height:0;padding-bottom:2px}.chiefTalk{padding:2px 0}
+ #root:has(>.astra)>header{height:44px}#root:has(>.astra) .wordmark{visibility:hidden}
+ .astraBar{min-height:0;padding:0}.astraBar .chiefStatus{position:absolute;top:0;left:18px;height:44px;max-width:calc(100vw - 260px);overflow:hidden;white-space:nowrap}
+ .chiefTalk{padding:2px 0}.chiefTalk span{max-height:2.8em}
 }

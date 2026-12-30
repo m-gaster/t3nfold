@@ -39,8 +39,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 840 } })
   page.setDefaultTimeout(10000)
   await page.goto('http://127.0.0.1:4196')
-  await page.getByRole('button', { name: 'Talk to Astra' }).first().click()
-  const panel = page.locator('dialog.chief')
+  const panel = page.locator('main.chief')
   await panel.getByLabel('Message to Astra').fill('Move the export to the new schema.')
   await panel.getByRole('button', { name: 'Send' }).click()
   await panel.locator('.chief-user', { hasText: 'Move the export' }).waitFor()
@@ -61,7 +60,7 @@ try {
   await assert.rejects(assign(), /Always ask the owner about schema/)
   await assert.rejects(astra({ op: 'approve', issue: issue.id, rule: 'schema', ...(await cited()) }))
 
-  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Focus', exact: true }).click()
   await astra({
     op: 'decide', route: 'ask', issue: issue.id, decision: 'schema', rule: 'schema', text: 'Move to the new schema?',
     by: new Date(Date.now() + 3600000).toISOString(), cost: 'The nightly export fails.', evidence: ['Runs at 18:00'],

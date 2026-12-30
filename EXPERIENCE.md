@@ -5,7 +5,7 @@ Status, 2026-12-30: the design is accepted and is being built in stages on `chie
 | Stage | State |
 | --- | --- |
 | 1. State | Built. See [What each stage showed](#what-each-stage-showed) |
-| 2. Pages and layout | Not started |
+| 2. Pages and layout | Built |
 | 3. Evidence | Not started |
 | 4. Redirect | Not started |
 | 5. Grouping | Not started |
@@ -194,7 +194,7 @@ Expected heights on a phone, to be measured when built:
 
 Resizing changes only the layout. It must not reset the panel, draft, focus, scroll position or Talk.
 
-**Talk.** The notice wraps and is never cut with "…". Beyond three lines it scrolls in place. **End conversation** keeps its full label. Opening or closing a panel does not end Talk. Leaving for Focus or Inbox ends it, as closing Astra does now, so the microphone is never on without a visible End. A notice about unsent words stays on the card after leaving, returning and reloading. It comes from the service's existing `unconfirmed` list, which ends when a later message is delivered. Approvals still need the screen.
+**Talk.** The notice wraps and is never cut with "…". Beyond three lines, or two when the window is under 600 high, it scrolls in place. **End conversation** keeps its full label. Opening or closing a panel does not end Talk. Leaving for Focus or Inbox ends it, and so does opening a dialog that would cover **End conversation**, so the microphone is never on without a visible End. A notice about unsent words stays on the card after leaving, returning and reloading. It comes from the service's existing `unconfirmed` list, which ends when a later message is delivered. Approvals still need the screen.
 
 ## Stages
 
@@ -224,10 +224,32 @@ All figures here come from mocked or isolated runs on 2026-12-30.
 
 - `tests/attention.test.ts` covers the state table. Four tests in `tests/chief.test.ts` cover the service: separate outages that clear one at a time, exclusion without a trace, history that stays incomplete through review and restart, and late, held and unconfirmed items.
 - `tests/experience-browser.mjs` covers the page: each state on Astra, Focus and Inbox, a service that stops answering, approval of a waiting worker from the card, and a missed deadline on every page and in a dialog.
-- With a late banner, a question and Talk's longest notice, **Answer**, **End conversation**, the composer and Send are all in reach at the seven sizes. The conversation is only 88 pixels high in that case. Stage 2 has to fix that.
+- With a late banner, a question and Talk's longest notice, **Answer**, **End conversation**, the composer and Send are all in reach at the seven sizes. The conversation was only 88 pixels high in that case, which stage 2 fixes.
 - Talk's notice wraps to three lines and then scrolls.
 - With a read-only T3 grant the page says "Astra cannot reach T3", because Astra needs permission to act.
 - Exclusion wording was removed from five messages in `src/chief.ts` and `src/chief-briefing.ts` and one on the page. A briefing whose scope changed is still refused.
+
+### Stage 2: pages and layout
+
+- `tests/experience-browser.mjs` uses the return described above. With 150 new records and 82 ungrouped messages, the owner's last message is at the top of the conversation on opening, with Astra's reply below it, on desktop and phone. Nothing is sent and no alert shows. One click returns there from the end.
+- A place left in the tab survives a visit to Focus and a reload. So do the message, an answer and feedback. A retry after a lost response and a reload uses the same command ID.
+- Heights in pixels with a late banner, its question, Talk's longest notice, Evidence and feedback open. The summary editor and Decisions were checked at the same sizes. **Answer**, **End conversation**, the composer, Send and the panel's close button are in reach in each, and the page itself does not scroll.
+
+| Size | Panel | Conversation | Status |
+| --- | --- | --- | --- |
+| 1360 × 850 | 638 | 160 | with the conversation |
+| 1024 × 768 | 536 | 160 | with the conversation |
+| 390 × 844 | 173 | 173 | its heading only |
+| 360 × 640 | 334 | 334 | 334 |
+| 390 × 500 | 260 | 260 | 260 |
+| 844 × 390 | 150 | 150 | 150 |
+| 360 × 380 | 140 | 140 | 140 |
+
+- Under 750 high the last three columns are one view at a time, each one tap away.
+- Resizing 390 × 844 to 390 × 500 to 844 × 390 and back keeps the text, cursor, panel, message being read and the same Talk session.
+- At 430 wide or less, **Voice** and **Autonomy** move to the **…** menu to make room for the three pages.
+- The raw text of a failed check is closed under **What the last check reported**. The card already states the cause.
+- Which panel is open does not yet survive a reload. Stage 3 adds its address.
 
 ## Acceptance criteria
 

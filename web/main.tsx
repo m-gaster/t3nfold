@@ -78,8 +78,31 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
   return res.json()
 }
 // An unconfirmed action keeps its id, so T3 runs it once however often it is retried.
-const attempts = new Map<string, string>()
-const drafts = new Map<string, string>()
+// It lasts as long as the tab, like a draft, so a reload cannot send twice.
+function kept(name: string) {
+  let map = new Map<string, string>()
+  try {
+    map = new Map(JSON.parse(sessionStorage.getItem(name) ?? '[]'))
+  } catch {}
+  const save = () => {
+    try {
+      sessionStorage.setItem(name, JSON.stringify([...map]))
+    } catch {} // storage is full or off, so this page's memory has to do
+  }
+  return {
+    get: (key: string) => map.get(key),
+    set(key: string, value: string) {
+      map.set(key, value)
+      save()
+    },
+    delete(key: string) {
+      map.delete(key)
+      save()
+    },
+  }
+}
+const attempts = kept('attempts')
+const drafts = kept('drafts')
 // One request at a time per key, so a late response cannot overwrite a newer change.
 const chains = new Map<string, Promise<unknown>>()
 function serial<T>(key: string, run: () => Promise<T>): Promise<T> {
@@ -221,6 +244,7 @@ const toggled = (list: string[], id: string) =>
 
 const icons = {
   search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5',
+  focus: 'M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16M12 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2',
   chat: 'M20 14a4 4 0 0 1-4 4H9l-5 3v-6a4 4 0 0 1-1-3V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v5Z',
   close: 'M6 6l12 12M6 18 18 6',
   right: 'M9 6l6 6-6 6',
@@ -1020,10 +1044,10 @@ const stamp = (iso: string) =>
     ? clock(iso)
     : new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 
-function ChiefEntry({ entry: { role, text, at, spoken } }: { entry: Entry }) {
+function ChiefEntry({ entry: { id, role, text, at, spoken } }: { entry: Entry }) {
   const long = role === 'system' && (text.length > 240 || text.split('\n').length > 4)
   return (
-    <article className={'chief-' + role}>
+    <article className={'chief-' + role} id={'m-' + id}>
       <strong>{role === 'user' ? (spoken ? 'You, spoken' : 'You') : role === 'assistant' ? 'Astra' : 'Machine update'}</strong>{' '}
       <time dateTime={at}>{stamp(at)}</time>
       {long ? (
@@ -1041,7 +1065,6 @@ function ChiefEntry({ entry: { role, text, at, spoken } }: { entry: Entry }) {
 function ChiefSummary({ summary, put }: { summary: string; put: (c: Chief) => void }) {
   const key = 'chief/summary'
   const [text, setText] = useState(drafts.get(key)) // undefined unless you are editing
-  const [shown, setShown] = useState(text !== undefined)
   const { busy, run, alert } = useRequest()
   const edit = (value: string) => {
     setText(value)
@@ -1053,11 +1076,7 @@ function ChiefSummary({ summary, put }: { summary: string; put: (c: Chief) => vo
   }
   return (
     <section className="chiefSummary">
-      <button className="link" aria-expanded={shown} onClick={() => setShown(!shown)}>
-        Working summary <Icon name="right" size={15} />
-      </button>
-      {shown &&
-        (text === undefined ? (
+      {text === undefined ? (
           <>
             <p>{summary || 'Nothing here yet. Add anything Astra should keep in mind.'}</p>
             <button
@@ -1104,7 +1123,7 @@ function ChiefSummary({ summary, put }: { summary: string; put: (c: Chief) => vo
               </button>
             </div>
           </form>
-        ))}
+        )}
     </section>
   )
 }
@@ -1232,20 +1251,9 @@ function ChiefQuestion({ ask, put }: { ask: ChiefAsk; put: (c: Chief) => void })
 }
 
 function ChiefDecisions({ chief, put, shownAsk }: { chief: Chief; put: (c: Chief) => void; shownAsk?: string }) {
-  const [shown, setShown] = useState(false)
   const asks = (chief.asks ?? []).filter((a) => a.id !== shownAsk)
   const { information = [], instructions = [], decisions = [] } = chief
-  if (!asks.length && !information.length && !instructions.length && !decisions.length) return null
-  const waiting = [
-    asks.length && asks.length + (asks.length === 1 ? ' question' : ' questions'),
-    information.length && information.length + ' to read',
-  ].filter(Boolean)
   return (
-    <section className="chiefSummary">
-      <button className="link" aria-expanded={shown} onClick={() => setShown(!shown)}>
-        Questions and decisions{waiting.length ? ' · ' + waiting.join(', ') : ''} <Icon name="right" size={15} />
-      </button>
-      {shown && (
         <div className="chiefDecisions">
           {!asks.length && <p>{shownAsk ? 'No other questions are open.' : 'No questions are open.'}</p>}
           {asks.map((a) => (
@@ -1276,8 +1284,6 @@ function ChiefDecisions({ chief, put, shownAsk }: { chief: Chief; put: (c: Chief
             </details>
           )}
         </div>
-      )}
-    </section>
   )
 }
 
@@ -1322,12 +1328,15 @@ function Standing({ standing: { heading, more, outages, notes }, children }: { s
 const heardStates = {
   sending: 'Sending', sent: 'Sent to Astra', echo: 'Ignored as an echo', failed: 'Not confirmed', unclear: 'Asked you to clarify', playback: 'Reading only',
 }
-/** Talks with Astra in the same conversation. Closing Astra ends it. */
-function ChiefTalk() {
+/** Talks with Astra in the same conversation. It ends when anything covers its End button. */
+function ChiefTalk({ covered }: { covered: boolean }) {
   const [state, setState] = useState<'off' | 'starting' | 'on'>('off')
   const [note, setNote] = useState('')
   const session = useRef<AbortController>(undefined)
   useEffect(() => () => session.current?.abort(), [])
+  useEffect(() => {
+    if (covered) session.current?.abort()
+  }, [covered])
   const start = async () => {
     const mine = (session.current = new AbortController())
     setState('starting')
@@ -1358,45 +1367,135 @@ function ChiefTalk() {
   )
 }
 
-function ChiefChat({ chief, put, down, standing, request, onClose }: {
+const panels = { evidence: 'Evidence', decisions: 'Decisions', summary: 'Summary' }
+type Side = keyof typeof panels
+const beside = matchMedia('(min-width: 900px)')
+const place = 'chief/place' // the message at the top of the conversation, unless you left it at the end
+
+function ChiefPage({ chief, put, down, standing, request, covered, intent, handled }: {
   chief?: Chief
   put: (c: Chief) => void
   down: string
   standing: Attention
   request: (task: Task) => ReactNode
-  onClose: () => void
+  covered: boolean
+  /** What brought you here: to answer the first question, or to write. */
+  intent?: 'answer' | 'write'
+  handled: () => void
 }) {
   const [text, setText] = useState(drafts.get('chief') ?? '')
   const { busy, run, alert } = useRequest()
+  const { busy: capturing, run: capture, alert: captureAlert } = useRequest()
+  const [side, setSide] = useState<Side>()
+  // Only one of these shows in a short window. Everywhere else they are on screen together.
+  const [chosen, setView] = useState<'status' | 'talk' | 'side'>()
+  const view = chosen ?? (standing.state === 'needs' ? 'status' : 'talk')
+  const [away, setAway] = useState(false)
   const log = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const atEnd = useRef(true)
+  const opened = useRef(false)
   const asks = chief?.pending ?? []
   const { first } = standing
-  // Follow new messages unless you have scrolled up to read.
+  const mine = chief?.messages.findLast((m) => m.role === 'user')
+  const others = chief?.asks?.filter((a) => first?.kind !== 'ask' || a.id !== first.ask.id).length ?? 0
+  const fresh = chief?.briefing?.evidence.filter((source) => !source.context && !source.reviewed).length ?? 0
+  const show = (next?: Side) => {
+    setSide(next)
+    setView(next ? 'side' : 'talk')
+  }
+  const offset = (e: Element) => e.getBoundingClientRect().top - log.current!.getBoundingClientRect().top
+  /** Puts the conversation back where it was after it appears, grows or changes size. */
+  const settle = () => {
+    const l = log.current!
+    if (!l.clientHeight || !chief?.messages.length) return
+    const end = () => { l.scrollTop = l.scrollHeight }
+    const [id, past] = JSON.parse(drafts.get(place) ?? '[]') as [string?, number?]
+    let at = id ? document.getElementById(id) : null
+    if (!opened.current) {
+      opened.current = true
+      if (!at) {
+        end()
+        // Automated updates may have pushed your last exchange off the screen.
+        const own = mine && document.getElementById('m-' + mine.id)
+        if (own && offset(own) < 0) drafts.set(place, JSON.stringify([(at = own).id, 0]))
+      }
+      atEnd.current = !at
+    }
+    if (atEnd.current || !at) end()
+    else l.scrollTop += offset(at) + (past ?? 0)
+    setAway(l.scrollHeight - l.scrollTop - l.clientHeight >= 40)
+  }
+  const go = (to?: Entry) => {
+    atEnd.current = !to
+    if (to) drafts.set(place, JSON.stringify(['m-' + to.id, 0]))
+    else drafts.delete(place)
+    setView('talk')
+    settle()
+  }
+  const latest = useRef(settle)
+  latest.current = settle
   useLayoutEffect(() => {
-    if (atEnd.current) log.current!.scrollTop = log.current!.scrollHeight
+    if (!opened.current || atEnd.current) settle()
   }, [chief?.messages.length, chief?.messages.at(-1)?.text, asks.length])
   useEffect(() => {
-    const messages = log.current!
-    const resize = new ResizeObserver(() => {
-      if (atEnd.current) messages.scrollTop = messages.scrollHeight
-    })
-    resize.observe(messages)
+    const resize = new ResizeObserver(() => latest.current())
+    resize.observe(log.current!)
     return () => resize.disconnect()
   }, [])
+  useEffect(() => {
+    if (!intent) return
+    if (intent === 'answer') {
+      setView('status')
+      if (!beside.matches) setSide(undefined)
+    }
+    const timer = setTimeout(() => {
+      const field = intent === 'write' ? composer.current : document.querySelector<HTMLElement>('.astraCard .chief-ask textarea')
+      field?.scrollIntoView({ block: 'nearest' })
+      field?.focus()
+      handled()
+    })
+    return () => clearTimeout(timer)
+  }, [intent])
   const working = !down && !asks.length && chief?.online && chief.status === 'running'
   const send = () =>
     run(async () => {
       const next = await tellChief(text)
-      atEnd.current = true
+      go()
       put(next)
       drafts.delete('chief')
       setText('')
     })
+  const brief = () => {
+    show('evidence')
+    void capture(async () => {
+      const key = 'chief/briefing'
+      const id = attempts.get(key) ?? crypto.randomUUID()
+      attempts.set(key, id)
+      try {
+        put(await chiefApi({ briefing: id }))
+      } catch (e) {
+        if ((e as Error).cause === 409) attempts.delete(key)
+        throw e
+      }
+      attempts.delete(key)
+    })
+  }
+  const counts: Record<Side, string> = {
+    evidence: fresh ? `${fresh} new` : '',
+    decisions: [others && others + (others === 1 ? ' question' : ' questions'), chief?.information?.length && chief.information.length + ' to read'].filter(Boolean).join(', '),
+    summary: '',
+  }
+  const tab = (name: Side) => (
+    <button key={name} className={'link' + (side === name ? ' current' : '')} aria-expanded={side === name}
+      onClick={() => show(side === name ? undefined : name)}>
+      {panels[name]}{counts[name] && ' · ' + counts[name]}
+    </button>
+  )
+  const canBrief = !!(chief?.hasConversation || chief?.url)
   return (
-    <Dialog title="Astra" className="chat chief" onClose={onClose}>
-      <div className="subnav">
+    <main className="astra chief" aria-label="Astra" data-view={view} data-side={side}>
+      <div className="astraBar">
         <span role="status" className={'chiefStatus' + (working ? ' working' : '')}>
           {!chief
             ? down
@@ -1410,51 +1509,99 @@ function ChiefChat({ chief, put, down, standing, request, onClose }: {
                   ? 'Waiting for you'
                   : (chiefStates[chief.status] ?? (chief.status || 'Ready'))}
         </span>
-        {chief?.url && (
-          <a href={chief.url} target="_blank" rel="noopener noreferrer" className="threadOpen">
-            <Icon name="thread" size={16} />
-            Open in T3
-          </a>
-        )}
+        {chief?.hasConversation && <ChiefTalk covered={covered} />}
       </div>
-      {chief?.hasConversation && <ChiefTalk />}
-      <div className="chiefPanels">
-      <Standing standing={standing}>
-        {first?.kind === 'ask' && <ChiefQuestion key={first.ask.id} ask={first.ask} put={put} />}
-        {first?.kind === 'astra' && <p>Astra waits for your answer below.</p>}
-        {first?.kind === 'unsent' && <p>“{first.text}” will not be sent again.</p>}
-        {first?.kind === 'task' && (
-          <article className="standingTask">
-            <small>{first.task.project} · {first.issue ? 'Astra’s worker on ' + first.issue : first.task.title}</small>
-            <p><strong>{first.task.headline}</strong></p>
-            <p>{first.task.brief}</p>
-            {request(first.task)}
-          </article>
+      <div className="views" role="group" aria-label="Show">
+        {([['status', 'Status'], ['talk', 'Conversation'], ['side', panels[side ?? 'evidence']]] as const).map(([name, label]) => (
+          <button key={name} className={view === name ? 'current' : ''} aria-pressed={view === name}
+            onClick={() => (name === 'side' ? show(side ?? 'evidence') : setView(name))}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <section className="astraCard" aria-label="Since you were away" tabIndex={0}>
+        <Standing standing={standing}>
+          {first?.kind === 'ask' && <ChiefQuestion key={first.ask.id} ask={first.ask} put={put} />}
+          {first?.kind === 'astra' && (
+            <article className="chief-ask">
+              <strong>Astra is waiting for you</strong>
+              <p>{first.text}</p>
+              {chief!.url && <a href={chief!.url} target="_blank" rel="noopener noreferrer" className="threadOpen">Answer in T3</a>}
+            </article>
+          )}
+          {first?.kind === 'unsent' && <p>“{first.text}” will not be sent again.</p>}
+          {first?.kind === 'task' && (
+            <article className="standingTask">
+              <small>{first.task.project} · {first.issue ? 'Astra’s worker on ' + first.issue : first.task.title}</small>
+              <p><strong>{first.task.headline}</strong></p>
+              <p>{first.task.brief}</p>
+              {request(first.task)}
+            </article>
+          )}
+        </Standing>
+        {chief?.error && (
+          <details className="cause">
+            <summary>What the last check reported</summary>
+            <p>{chief.error}</p>
+          </details>
         )}
-      </Standing>
-      {chief?.check?.at && (
-        <p className="covers">
-          Checked {stamp(chief.check.at)}{chief.projects?.length ? ' · ' + chief.projects.join(', ') : ''}
-          {chief.check.fresh > 0 && ` · ${chief.check.fresh} new ${chief.check.fresh === 1 ? 'record' : 'records'} since your last review`}
-        </p>
+        {chief?.check?.at && (
+          <p className="covers">
+            Checked {stamp(chief.check.at)}{chief.projects?.length ? ' · ' + chief.projects.join(', ') : ''}
+            {chief.check.fresh > 0 && ` · ${chief.check.fresh} new ${chief.check.fresh === 1 ? 'record' : 'records'} since your last review`}
+          </p>
+        )}
+        <div className="cardLinks">
+          {mine && <button className="link" onClick={() => go(mine)}>Your last message, {stamp(mine.at)}</button>}
+          {canBrief && <button className="link" disabled={capturing} onClick={brief}>Get briefing</button>}
+          {chief && (Object.keys(panels) as Side[]).filter((name) => name !== 'evidence' || chief.briefing).map(tab)}
+          {chief?.url && (
+            <a href={chief.url} target="_blank" rel="noopener noreferrer" className="threadOpen">
+              <Icon name="thread" size={16} />
+              Open in T3
+            </a>
+          )}
+        </div>
+      </section>
+      {side && chief && (
+        <section className="astraSide" aria-label={panels[side]}>
+          <div className="sideHead">
+            {(Object.keys(panels) as Side[]).map((name) => (
+              <button key={name} className={'link' + (side === name ? ' current' : '')} aria-pressed={side === name} onClick={() => show(name)}>
+                {panels[name]}
+              </button>
+            ))}
+            <button className="icon" aria-label={'Close ' + panels[side].toLowerCase()} onClick={() => show()}>
+              <Icon name="close" />
+            </button>
+          </div>
+          <div className="sideBody" tabIndex={0}>
+            {side === 'evidence' && (
+              <>
+                {captureAlert}
+                {capturing ? <p role="status">Capturing a briefing…</p>
+                  : canBrief && <button className="link" onClick={brief}>Get a fresh briefing</button>}
+                <ChiefBriefing
+                  feedback={chief.feedback}
+                  briefing={chief.briefing}
+                  online={chief.online && !down}
+                  put={put}
+                  discuss={(id) => {
+                    const prefix = `About briefing ${id}: `
+                    if (!text.startsWith(prefix)) {
+                      setText(prefix + text)
+                      drafts.set('chief', prefix + text)
+                    }
+                    composer.current?.focus()
+                  }}
+                />
+              </>
+            )}
+            {side === 'decisions' && <ChiefDecisions chief={chief} put={put} shownAsk={first?.kind === 'ask' ? first.ask.id : undefined} />}
+            {side === 'summary' && <ChiefSummary summary={chief.summary} put={put} />}
+          </div>
+        </section>
       )}
-      {chief && <ChiefSummary summary={chief.summary} put={put} />}
-      {(chief?.hasConversation || chief?.url) && <ChiefBriefing
-        feedback={chief.feedback}
-        briefing={chief.briefing}
-        online={chief.online && !down}
-        put={put}
-        discuss={(id) => {
-          const prefix = `About briefing ${id}: `
-          if (!text.startsWith(prefix)) {
-            setText(prefix + text)
-            drafts.set('chief', prefix + text)
-          }
-          composer.current?.focus()
-        }}
-      />}
-      {chief && <ChiefDecisions chief={chief} put={put} shownAsk={first?.kind === 'ask' ? first.ask.id : undefined} />}
-      </div>
       <div
         className="messages"
         ref={log}
@@ -1462,8 +1609,13 @@ function ChiefChat({ chief, put, down, standing, request, onClose }: {
         aria-label="Conversation with Astra"
         tabIndex={0}
         onScroll={(e) => {
-          const { scrollHeight, scrollTop, clientHeight } = e.currentTarget
-          atEnd.current = scrollHeight - scrollTop - clientHeight < 40
+          const l = e.currentTarget
+          if (!l.clientHeight) return
+          atEnd.current = l.scrollHeight - l.scrollTop - l.clientHeight < 40
+          setAway(!atEnd.current)
+          const top = [...l.children].find((c) => c.id && offset(c) + c.clientHeight > 1)
+          if (atEnd.current || !top) drafts.delete(place)
+          else drafts.set(place, JSON.stringify([top.id, -offset(top)]))
         }}
       >
         {chief && !chief.messages.length && !asks.length && (
@@ -1492,11 +1644,7 @@ function ChiefChat({ chief, put, down, standing, request, onClose }: {
         ))}
       </div>
       <div className="writer">
-        {(down || chief?.error) && (
-          <p className="note failed" role="alert">
-            {down ? down + (chief ? ' Showing the last update.' : ' Trying again…') : chief!.error}
-          </p>
-        )}
+        {away && <button className="latest" onClick={() => go()}>Latest</button>}
         {alert}
         <form
           className="reply"
@@ -1506,7 +1654,6 @@ function ChiefChat({ chief, put, down, standing, request, onClose }: {
           }}
         >
           <textarea
-            data-autofocus
             ref={composer}
             rows={2}
             aria-label="Message to Astra"
@@ -1538,7 +1685,7 @@ function ChiefChat({ chief, put, down, standing, request, onClose }: {
           </div>
         </form>
       </div>
-    </Dialog>
+    </main>
   )
 }
 
@@ -1549,33 +1696,13 @@ function ChiefBriefing({ briefing, feedback, online, put, discuss }: {
   put: (chief: Chief) => void
   discuss: (id: string) => void
 }) {
-  const [shown, show] = useState(false)
   const { busy, run, alert } = useRequest()
   const unreviewed = briefing?.evidence.filter((source) => !source.context && !source.reviewed) ?? []
   const sources = new Map(briefing?.evidence.map((source) => [source.id, source]))
-  const request = () => run(async () => {
-    const key = 'chief/briefing'
-    const id = attempts.get(key) ?? crypto.randomUUID()
-    attempts.set(key, id)
-    try {
-      put(await chiefApi({ briefing: id }))
-      show(true)
-    } catch (e) {
-      if ((e as Error).cause === 409) attempts.delete(key)
-      throw e
-    }
-    attempts.delete(key)
-  })
   return (
     <section className="chiefBriefing" aria-label="Since-last-review briefing">
-      <div className="briefingActions">
-        <button className="link" disabled={busy} onClick={request}>Get briefing</button>
-        {briefing && <button className="link" aria-expanded={shown} onClick={() => show(!shown)}>
-          Briefing sources {unreviewed.length > 0 && `(${unreviewed.length} new)`}
-        </button>}
-      </div>
       {alert}
-      {shown && briefing && (
+      {briefing ? (
         <>
           <div className="briefingSources" tabIndex={0} aria-label="Captured sources">
             <p>Captured {stamp(briefing.at)} · {briefing.projects.join(', ') || 'No visible projects'}</p>
@@ -1637,7 +1764,7 @@ function ChiefBriefing({ briefing, feedback, online, put, discuss }: {
           </div>}
           {feedback && <ChiefFeedback prompt={feedback} put={put} />}
         </>
-      )}
+      ) : <p>No briefing yet.</p>}
     </section>
   )
 }
@@ -2458,14 +2585,14 @@ function Autonomy({
 }
 
 const shortcuts = [
-  ['Talk to Astra', 'A'],
+  ['Write to Astra', 'A'],
   ['New chat', 'N'],
   ['Choose a numbered option', '⌘1–9'],
   ['Inbox', 'I'],
   ['Voice mode', 'V'],
   ['Reply or answer', 'R'],
   ['Open in T3', 'T'],
-  ['Focus on current task', 'F'],
+  ['Focus', 'F'],
   ['Search', '⌘ / Ctrl K'],
   ['Search memory', 'M'],
   ['Next or previous open task', 'J / K'],
@@ -2744,12 +2871,20 @@ function Voice({
 
 // App
 
+// The address names the page. Back, reload and returning from T3 use it.
+type Page = 'astra' | 'focus'
+const tabs: Tab[] = ['Inbox', 'Agents', 'Updates', 'Running', 'Later', 'All', 'Search']
+function address(): { page: Page; panel?: Panel } {
+  const [name, tab] = location.hash.slice(1).split('/')
+  if (name === 'inbox') return { page: 'astra', panel: { kind: 'inbox', tab: tabs.find((t) => t === tab) ?? 'Inbox' } }
+  return { page: name === 'focus' ? 'focus' : 'astra' }
+}
 type TaskPanel = 'context' | 'chat' | 'answer' | 'delegate' | 'proposal'
 type Panel =
   | { kind: 'inbox'; tab: Tab }
   // Keep the Inbox mounted on its current tab while another dialog is open.
   | { kind: TaskPanel; task: Task; over?: Tab }
-  | { kind: 'chief' | 'memory' | 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new'; task?: Task; over?: Tab }
+  | { kind: 'memory' | 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' | 'new'; task?: Task; over?: Tab }
 
 function Briefing({ task }: { task: Task }) {
   const [expanded, setExpanded] = useState(false)
@@ -2774,7 +2909,9 @@ function Briefing({ task }: { task: Task }) {
 function App() {
   const { snap, down: inboxDown, notice, savePrefs, act, launch } = useSnapshot()
   const { chief, put, down } = useChief()
-  const [panel, setPanel] = useState<Panel>()
+  const [page, setPage] = useState<Page>(address().page)
+  const [panel, setPanel] = useState<Panel | undefined>(address().panel)
+  const [intent, setIntent] = useState<'answer' | 'write'>()
   const [paused, setPaused] = useState<Task>()
   // `open` marks a pick from the queue. It gives way to the next one once T3 resolves it.
   const [picked, setPicked] = useState<{ id: string; open: boolean; started?: boolean; replying?: boolean }>()
@@ -2838,6 +2975,24 @@ function App() {
     setPanel((now) =>
       now !== panel ? now : inboxTab && panel?.kind !== 'inbox' ? { kind: 'inbox', tab: inboxTab } : undefined,
     )
+  const here = inboxTab ? '#inbox/' + inboxTab : page === 'focus' ? '#focus' : ''
+  useEffect(() => {
+    if (location.hash !== here) history.pushState(null, '', here || location.pathname)
+  }, [here])
+  useEffect(() => {
+    const back = () => {
+      const next = address()
+      if (!next.panel) setPage(next.page)
+      setPanel(next.panel)
+    }
+    addEventListener('popstate', back)
+    return () => removeEventListener('popstate', back)
+  }, [])
+  const visit = (next: Page, why?: 'answer' | 'write') => {
+    setPanel(undefined)
+    setPage(next)
+    setIntent(why)
+  }
   const live = (t: Task) => tasks.find((x) => x.id === t.id) ?? t
   const step = (dir: number, id: string) => {
     const i = queue.findIndex((t) => t.id === id)
@@ -2845,7 +3000,7 @@ function App() {
     return next?.id === id ? undefined : next
   }
   const select = (t: Task, open = isOpen(t), patch: Partial<Preferences> = {}) => {
-    setPanel(undefined)
+    visit('focus')
     setPaused(undefined)
     setPicked({ id: t.id, open })
     savePrefs({ ...patch, selected: t.id })
@@ -2860,7 +3015,7 @@ function App() {
     [id]: new Date(Date.now() + laterHours * 3600000).toISOString(),
   })
   const setLater = (t: Task) => {
-    if (inboxTab) return savePrefs({ later: laterWith(t.id) })
+    if (inboxTab || page === 'astra') return savePrefs({ later: laterWith(t.id) })
     const next = step(1, t.id)
     setPaused(t)
     setPicked(next && { id: next.id, open: true })
@@ -2892,17 +3047,17 @@ function App() {
     }
     if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest?.('input,textarea,select,.reply'))
       return
-    if (panel && k === 'f') return setPanel(undefined)
+    if (k === 'f') return visit('focus')
     if (panel && panel.kind !== 'inbox') return
     const run: Record<string, (() => void) | undefined> = {
-      a: () => setPanel({ kind: 'chief', over: inboxTab }),
+      a: () => visit('astra', 'write'),
       m: () => setPanel({ kind: 'memory', over: inboxTab }),
       '?': () => setPanel({ kind: 'keys', over: inboxTab }),
       n: snap.canAct ? () => setPanel({ kind: 'new', task: now, over: inboxTab }) : undefined,
       v: () => setPanel({ kind: 'voice', task: now, over: inboxTab }),
       i: () => setPanel({ kind: 'inbox', tab: 'Inbox' }),
-      j: () => move(1),
-      k: () => move(-1),
+      j: page === 'focus' ? () => move(1) : undefined,
+      k: page === 'focus' ? () => move(-1) : undefined,
       c: now && (() => setPanel({ kind: 'chat', task: now, over: inboxTab })),
       r:
         now && snap.canAct
@@ -2929,7 +3084,7 @@ function App() {
   }
   // The Inbox handles its own keys with the previewed task, independently of Focus.
   const globalKey = (e: KeyboardEvent) => {
-    if (panel?.kind !== 'inbox') onKey(e, paused ? undefined : task, task && reply(task.id))
+    if (panel?.kind !== 'inbox') onKey(e, paused || page === 'astra' ? undefined : task, task && reply(task.id))
   }
   const keyRef = useRef(globalKey)
   keyRef.current = globalKey
@@ -2950,15 +3105,7 @@ function App() {
       </p>
       <button
         className="primary"
-        onClick={() => {
-          setPanel((now) => (now?.kind === 'chief' ? now : { kind: 'chief', over: inboxTab }))
-          // The question is on screen once Astra has opened.
-          setTimeout(() => {
-            const field = document.querySelector<HTMLElement>(`[id="ask-${interrupt.id}"] textarea`)
-            field?.scrollIntoView({ block: 'center' })
-            field?.focus()
-          })
-        }}
+        onClick={() => visit('astra', 'answer')}
       >
         Answer
       </button>
@@ -2974,13 +3121,36 @@ function App() {
     <nav aria-label="Workspace">
       <button
         className="chiefNav"
-        aria-label="Talk to Astra"
-        title="Talk to Astra (A)"
-        onClick={() => setPanel({ kind: 'chief', over })}
+        aria-label="Astra"
+        title="Astra (A)"
+        aria-current={!over && page === 'astra' ? 'page' : undefined}
+        onClick={() => visit('astra')}
       >
         <Icon name="chat" />
         <span>Astra</span>
       </button>
+      <button
+        className="chiefNav"
+        aria-label="Focus"
+        title="Focus (F)"
+        aria-current={!over && page === 'focus' ? 'page' : undefined}
+        onClick={() => visit('focus')}
+      >
+        <Icon name="focus" />
+        <span>Focus</span>
+      </button>
+      {!over && (
+        <button
+          className="inbox"
+          aria-label="Inbox"
+          title="Inbox (I)"
+          disabled={!snap}
+          onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}
+        >
+          <Icon name="inbox" size={19} />
+          <span>Inbox</span>
+        </button>
+      )}
       {(!snap || snap.canAct) && (
         <button
           className="primary newChat"
@@ -3003,17 +3173,6 @@ function App() {
         <Icon name="wave" size={20} />
         <span>Voice</span>
       </button>
-      {!over && (
-        <button
-          className="inbox"
-          aria-label="Inbox"
-          disabled={!snap}
-          onClick={() => setPanel({ kind: 'inbox', tab: 'Inbox' })}
-        >
-          <Icon name="inbox" size={19} />
-          <span>Inbox</span>
-        </button>
-      )}
       <button
         className="autonomyNav"
         aria-label={'Autonomy' + (snap ? ': ' + modeLabel(snap, snap.prefs.supervision.mode) : '')}
@@ -3064,6 +3223,12 @@ function App() {
         {workspace()}
       </header>
       {!panel && banner}
+      {page === 'astra' ? (
+        !inboxTab && (
+          <ChiefPage chief={chief} put={put} down={down} standing={standing} request={request} covered={!!panel}
+            intent={intent} handled={() => setIntent(undefined)} />
+        )
+      ) : (
       <main aria-label="Focus mode">
         {!snap ? (
           <Message head={notice ? 't3nfold is unavailable.' : 'Catching up…'} />
@@ -3094,7 +3259,7 @@ function App() {
             {[...standing.outages, ...standing.notes].map((line) => <p key={line}>{line}</p>)}
             <div className="actions">
               {standing.state === 'needs' && (
-                <button className="primary" onClick={() => setPanel({ kind: 'chief' })}>
+                <button className="primary" onClick={() => visit('astra', 'answer')}>
                   Open Astra
                 </button>
               )}
@@ -3109,7 +3274,7 @@ function App() {
               >
                 {laterTasks.length ? 'View later tasks' : 'View all tasks'}
               </button>
-              <button className="quiet" onClick={() => setPanel({ kind: 'chief' })}>
+              <button className="quiet" onClick={() => visit('astra', 'write')}>
                 Give Astra an objective
               </button>
             </div>
@@ -3162,6 +3327,7 @@ function App() {
           </section>
         )}
       </main>
+      )}
       {!inboxTab && <div className="syncNote" role="status">{notice}</div>}
       {snap && inboxTab && (
         <Inbox
@@ -3208,7 +3374,7 @@ function App() {
           }}
           notice={notice}
           standing={standing}
-          astra={() => setPanel({ kind: 'chief', over: inboxTab })}
+          astra={() => visit('astra')}
           onClose={() => setPanel(undefined)}
         />
       )}
@@ -3229,9 +3395,6 @@ function App() {
           onClose={close}
         />
       )}
-      {panel?.kind === 'chief' && (
-        <ChiefChat chief={chief} put={put} down={down} standing={standing} request={request} onClose={close} />
-      )}
       {panel?.kind === 'answer' && <Answer task={panel.task} act={act} onClose={close} />}
       {(panel?.kind === 'delegate' || panel?.kind === 'proposal') && (
         <Compose task={panel.kind === 'proposal' ? panel.task : live(panel.task)}
@@ -3246,6 +3409,7 @@ function App() {
             drafts.delete('new')
             setPanel((current) => current === panel ? undefined : current)
             setPaused(undefined)
+            setPage('focus')
             setPicked({ id, open: false, started: true })
             savePrefs({ selected: id })
           }}
@@ -3277,6 +3441,7 @@ function App() {
             {row('Projects, threads and priority', { kind: 'scope' })}
             {row('Search memory', { kind: 'memory' })}
             {row('Autonomy', { kind: 'autonomy' })}
+            {row('Voice mode', { kind: 'voice' })}
             {row('Running tasks', { kind: 'inbox', tab: 'Running' })}
             {row('Keyboard shortcuts', { kind: 'keys' })}
           </div>
