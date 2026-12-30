@@ -1574,7 +1574,7 @@ export class Chief {
               for (const l of links) {
                 const i = snapshot.get(l.issue)
                 if (i) await attempt(() => this.reconcile(l, ready, i))
-                else failures.push('Tracker unavailable for ' + l.issue)
+                else failures.push('A tracked issue is missing from its task tracker. Ask Astra to check enrolled work.')
               }
             })
           for (const c of this.authority.asks)

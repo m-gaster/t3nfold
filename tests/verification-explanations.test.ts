@@ -338,6 +338,28 @@ test('the app never shows raw tracker errors, and still shows other failures', a
   assert.equal(view().error, 'T3 is unreachable')
 })
 
+test('a missing issue is reported apart from an outage and names nothing once its project is excluded', async (t) => {
+  const f = await fixture(t)
+  const missing = 'A tracked issue is missing from its task tracker. Ask Astra to check enrolled work.'
+  const snapshot = t.mock.method(Beads.prototype, 'snapshot', async () => new Map())
+  f.chief.policy()
+  const { send } = f.fleet
+  f.fleet.send = async () => { throw Error('T3 refused the update') }
+  await f.chief.tick()
+  assert.deepEqual(f.chief.view().error.split('\n'), [missing, 'T3 refused the update'])
+
+  // Read before the next check replaces the message.
+  f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedProjects: [project] })
+  const seen = JSON.stringify(f.chief.view())
+  for (const hidden of [f.issue.id, f.issue.title, project]) assert.ok(!seen.includes(hidden), hidden)
+
+  f.chief.store.set('prefs', { ...f.chief.store.prefs(), excludedProjects: [] })
+  f.fleet.send = send
+  snapshot.mock.restore()
+  await f.chief.tick()
+  assert.equal(f.chief.view().error, '')
+})
+
 test('an issue missing from a readable tracker and packets without proof stay generic', async (t) => {
   const f = await fixture(t)
   f.breakTracker('echo "[]"')
