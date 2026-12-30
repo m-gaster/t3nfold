@@ -117,8 +117,8 @@ createServer(async (req, res) => {
       }
       if (path === '/api/prefs') {
         const policy = () => {
-          const { supervision, rules } = store.prefs()
-          return JSON.stringify([supervision, rules.always])
+          const { supervision, rules, excludedProjects, excludedThreads } = store.prefs()
+          return JSON.stringify([supervision, rules.always, excludedProjects, excludedThreads])
         }
         const before = policy()
         observer.configure(data)
