@@ -121,6 +121,38 @@ An unsent message that is out of date is dropped and reported to Astra once. A r
 - If an issue is resumed and deferred again in Beads while the service is not running, its earlier pause still matches.
 - An existing Astra conversation gets this guide with the owner's next message. Until then its older requests are refused with an explanation.
 
+## Lessons from needless and missed requests
+
+**Mechanism.** `lesson` saves what a traced case taught Astra: whether the request was `unnecessary` or `missed`, its cause, and the memory records it rests on. A lesson from one record stays with one issue. A lesson for the whole project needs two. `replaces` retires a lesson. Lessons in force appear in `status` and every wake. `decide` refuses until Astra names the ones that bear on the route: needless asks before asking, missed asks before any other route except `withdraw`. The decision record keeps them.
+
+**Limits on authority.** A lesson cannot be cited as an owner instruction, settle a question, lift an always-ask rule or replace a review. A lasting owner preference still needs `instruct` and the owner's exact words.
+
+**Optional feedback.** The first briefing sent after this version goes live ends with one optional line. One short answer covers missed input, unneeded updates, rechecking, confidence and fatigue. It is never an ask, holds no work and is not repeated in later briefings. A refused briefing passes it to the next one. Silence means nothing. An answer is recorded as an ordinary owner message about that period. The wording is `feedbackPrompt` in `src/chief-briefing-synthesis.ts`.
+
+### What the live record shows on December 30
+
+Numbers are memory record IDs in the live database, which was only read. All six recorded "owner" messages are test instructions or the overseeing agent's handoff, so there is no human feedback. No decision had reached the owner's queue. **The live record therefore contains no case of an unnecessary owner interruption or a missed urgent escalation.** Those two are covered by the fixtures below.
+
+| Finding | Evidence | Cause and state |
+| --- | --- | --- |
+| Unnecessary machine wake, not an owner interruption | A worker result (13) arrived while Astra was busy. Astra closed `t3nfold-2sv` (16), was woken anyway, and replied "No further action needed" (18). | Closing an issue did not settle its waiting events. Commit 80fb7e6 already fixed it. Of 23 result wakes, this is the only one sent after closure. A regression now covers it. |
+| Optional feedback questions omitted from a briefing, not an escalation | Questions meant for the owner's return were saved in a note (52). Briefing 203 did not include them. | Nothing carried them into a briefing. The optional line above now does. Records 296 and 297 are optional notes and not a missed escalation. |
+| Staged report, not a worker error | The first success claim for `t3nfold-vsk` (30) was scripted by the test harness at 07:20:06Z. The failed check (31), correction (32, 33) and pass (34) are real. Briefing 203 omitted the setup. | The setup existed only in the worker thread, and the later note (296) is on another issue. `remember` with kind `experiment` now keeps the setup in that issue's briefings. |
+| Real briefing error, separate from the staged report | The first briefing showed the real pass (34) as a plain note. The overseeing agent found it (189). | Receipt matching accepted only a worker's launch, not a follow-up. Fixed earlier in 947f725. |
+
+### Fixture cases
+
+These are invented and scripted, in `tests/chief.test.ts`. They show that the service stores a traced lesson and brings it to the next similar decision after a restart. They do not show how well the live model judges.
+
+| Fixture | First decision | Cause | Later decision |
+| --- | --- | --- | --- |
+| Missed urgent escalation | An expiring key that only the owner could renew was filed as `information`. It expired unanswered. | Information never interrupts. | Filing an expiring certificate as information is refused with the lesson. Astra asks with a deadline and cost, and the owner is interrupted. |
+| Unnecessary owner interruption | An urgent ask about a format the owner had already chosen. | The earlier message was not checked. | Asking again is refused with the lesson. Astra proceeds on the earlier message, with no question. A new question still gets through. |
+
+**Follow-up.** After integration, Astra can record the `t3nfold-vsk` setup on that issue with kind `experiment`, so that later briefings show it. Nothing was written to the live service.
+
+**Known limits.** The service cannot judge whether a lesson is true, whether its records support it, or whether Astra really applied it. Two records can describe the same event. A lesson applies to every decision of its kind in scope, related or not, so the list should stay short. Astra must record a staged test itself. The feedback line appears only if Astra repeats it as told. The effect on live decisions is not yet measured.
+
 ## Local evidence
 
 The T3 protocol probe on 2026-12-30 selected codex / gpt-6.3-astra in the chief/runtime worktree. A fresh client read the same conversation after each turn. The first run reported 89d8468, the correct path and roadmap heading. The second recalled “kingfisher” and returned the exact package test script. T3 recorded completed command_execution items for both runs. See [the probe](https://app.t3.codes/threads/2bb4911f-4a4b-462e-9323-84a2499ee135/8300ee08-ac3a-4bf6-9846-64e466827621). Fable 5.2 reviewed independently through the installed Claude provider. The design accepts a dependency on T3 availability and model access.
