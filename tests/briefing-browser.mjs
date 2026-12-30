@@ -249,6 +249,26 @@ try {
   assert.deepEqual([store.get('chief/generation', 0), fixture.calls.length], [before, calls])
   assert.deepEqual(memory.recent(['p'], 5, 'feedback').map((e) => e.text), ['Browser placeholder, not real feedback.'])
   assert.equal((await post({ feedback: 'Again', command: randomUUID() })).status(), 409)
+  // An agent that says so is shown as one. Every other tagged request stops before it does anything.
+  const agentReport = { from: 'agent', text: 'The nightly export check passed.', command: randomUUID() }
+  for (const bad of [{ from: 'test' }, { from: null }, { ask: 'x', approve: true }, { feedback: 'x' }, { note: 'x' }, { text: 1 }])
+    assert.equal((await post({ ...agentReport, ...bad })).status(), 400)
+  assert.equal((await page.request.post(base + '/api/new', { data: { ...agentReport, project: 'p' }, headers: { origin: base } })).status(), 400)
+  assert.deepEqual([store.get('chief/generation', 0), fixture.calls.length], [before, calls])
+  assert.equal((await post(agentReport)).status(), 200)
+  assert.equal((await post(agentReport)).status(), 200)
+  assert.deepEqual([store.get('chief/generation', 0), fixture.calls.length], [before, calls + 1])
+  const evidence = dialog.locator('.chief-system', { hasText: agentReport.text })
+  await evidence.getByText('Agent evidence, not from you').waitFor()
+  await dialog.getByRole('button', { name: 'Briefing sources', exact: true }).click()
+  for (const [name, width, height] of [['astra-agent', 1360, 850], ['astra-agent-phone', 390, 844]]) {
+    await page.setViewportSize({ width, height })
+    await evidence.scrollIntoViewIfNeeded()
+    assert.ok(await dialog.evaluate((panel) => panel.scrollWidth <= panel.clientWidth))
+    if (process.env.RELAY_SHOTS) await page.screenshot({ path: join(process.env.RELAY_SHOTS, name + '.png') })
+  }
+  await page.setViewportSize({ width: 1360, height: 1050 })
+  await dialog.getByRole('button', { name: 'Briefing sources', exact: true }).click()
   const claim = memory.record({ project: 'p', issue: 'csv', thread: 'fixture/text', kind: 'event',
     key: 'p/csv/result/later', text: 'A later worker claims the new fixture passes.' })
   const second = await getBriefing()
@@ -256,6 +276,7 @@ try {
   await conversationGroup.waitFor()
   assert.equal(await conversationGroup.getByText('Verification at capture', { exact: false }).count(), 0)
   assert.ok(second.evidence.some((source) => source.id === claim))
+  assert.ok(second.evidence.every((source) => source.text !== agentReport.text))
   assert.ok(second.evidence.some((source) => source.id === checked && source.context))
   const secondInput = fixture.calls.find((call) => call.messageId === second.id).text
   assert.match(secondInput, /reviewed check for context/)

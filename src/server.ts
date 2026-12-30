@@ -98,8 +98,14 @@ createServer(async (req, res) => {
         if (body.length > 1000000) return end(413, null)
       }
       const data = JSON.parse(body)
+      // A sender that says what it is gets exactly one route. Anything else with this tag stops here, before any effect.
+      const tagged = 'from' in Object(data)
+      if (tagged && (path !== '/api/chief' || data.from !== 'agent' || Object.keys(data).sort().join() !== 'command,from,text' ||
+        typeof data.text !== 'string' || typeof data.command !== 'string'))
+        return end(400, { error: 'With "from", send only {"from":"agent","text","command"} to /api/chief. Nothing was done.' })
       if (path === '/api/chief') {
         try {
+          if (tagged) return end(200, await chief.agent(data.text, data.command))
           if (typeof data.briefing === 'string') return end(200, await chief.requestBriefing(data.briefing))
           if (typeof data.reviewBriefing === 'string')
             return end(200, await chief.reviewBriefing(data.reviewBriefing, data.sources))

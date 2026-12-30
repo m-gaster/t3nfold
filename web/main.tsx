@@ -1007,11 +1007,11 @@ const stamp = (iso: string) =>
     ? clock(iso)
     : new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 
-function ChiefEntry({ entry: { role, text, at, spoken } }: { entry: Entry }) {
+function ChiefEntry({ entry: { role, text, at, spoken, from } }: { entry: Entry }) {
   const long = role === 'system' && (text.length > 240 || text.split('\n').length > 4)
   return (
     <article className={'chief-' + role}>
-      <strong>{role === 'user' ? (spoken ? 'You, spoken' : 'You') : role === 'assistant' ? 'Astra' : 'Machine update'}</strong>{' '}
+      <strong>{role === 'user' ? (spoken ? 'You, spoken' : 'You') : role === 'assistant' ? 'Astra' : from === 'agent' ? 'Agent evidence, not from you' : 'Machine update'}</strong>{' '}
       <time dateTime={at}>{stamp(at)}</time>
       {long ? (
         <details>

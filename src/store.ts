@@ -66,6 +66,7 @@ export class Store {
   }
   /** Who a T3 "user" message really came from, when it was not typed by the owner. */
   sender(message: string) {
+    if (this.get('agent/' + message, '')) return 'Agent evidence'
     const mark = this.get<boolean | string>('automatic/' + message, false)
     return mark && (mark === 'spoken' ? 'Spoken message' : 'Supervisor instruction')
   }

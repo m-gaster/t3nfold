@@ -13,6 +13,9 @@ type MemoryRecord = {
   key?: string
 }
 
+/** Kinds that say who sent something. Only the service writes them, so Astra cannot create one with `remember`. */
+export const reserved = ['instruction', 'spoken', 'feedback', 'agent message']
+
 export type Entry = MemoryRecord & { id: number; at: string; reviewed: boolean }
 
 const columns = 'id, at, reviewed, project, issue, thread, ref, kind, text, key'
@@ -126,7 +129,7 @@ export class ChiefMemory {
       and (thread is null or kind = 'verified' or exists (
         select 1 from json_each(?) where key = chief_memory.thread and value = chief_memory.project
       ))
-      and kind not in ('response', 'feedback')
+      and kind not in ('response', 'feedback', 'agent message')
       and (? is null or id in (select value from json_each(?)))
       order by id
     `).all(allowed, hidden, JSON.stringify(threads), ids ? 1 : null, JSON.stringify(ids ?? [])).map(entry)
@@ -135,7 +138,7 @@ export class ChiefMemory {
   hasUncapturedBriefingEntries(projects: string[], captured: number[]) {
     const scope = this.scope(projects).map((ids) => JSON.stringify(ids))
     return !!this.store.db.prepare(`
-      select 1 from chief_memory where ${inScope} and reviewed = 0 and kind not in ('response', 'feedback')
+      select 1 from chief_memory where ${inScope} and reviewed = 0 and kind not in ('response', 'feedback', 'agent message')
       and id not in (select value from json_each(?)) limit 1
     `).get(...scope, JSON.stringify(captured))
   }
@@ -161,10 +164,10 @@ export class ChiefMemory {
     return row && entry(row)
   }
 
-  /** A visible record that can support a lesson. Lessons cannot support each other. */
+  /** A visible record that can support a lesson. Lessons cannot support each other, and an agent's claim is not a case. */
   source(id: number, project: string): Entry | undefined {
     const row = this.store.db.prepare(`
-      select ${columns} from chief_memory where ${inScope} and id = ? and kind not in ('lesson', 'lesson use')
+      select ${columns} from chief_memory where ${inScope} and id = ? and kind not in ('lesson', 'lesson use', 'agent message')
     `).get(...this.scope([project]).map((ids) => JSON.stringify(ids)), id)
     return row && entry(row)
   }
