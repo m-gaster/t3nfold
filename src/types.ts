@@ -104,7 +104,7 @@ export type Task = Omit<Thread, 'messages'> &
   Insight & {
     suggestion?: string
     since: string
-    judgment?: { priority: number; related: string[]; agent: boolean; focus?: Focus }
+    judgment?: { priority: number; related: string[]; agent: boolean; focus?: Focus | null }
     analysis?: 'pending' | 'failed'
   }
 export type Mode = 'manual' | 'supervised' | 'autonomous'

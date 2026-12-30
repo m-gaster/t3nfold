@@ -1,3 +1,4 @@
+import { metrics } from './model.js'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFileSync, mkdirSync } from 'node:fs'
@@ -72,6 +73,7 @@ createServer(async (req, res) => {
     if (path === '/') res.setHeader('Set-Cookie', cookie + '; HttpOnly; SameSite=Strict; Path=/api')
     if (path.startsWith('/api/') && !req.headers.cookie?.split('; ').includes(cookie)) return end(401, null)
     if (req.method === 'GET') {
+      if (path === '/api/sorting') return end(200, { ...metrics.sorting, discarded: metrics.sortDiscarded })
       if (path === '/api/chief') return page(chief.view())
       const asset = assets.get(path)
       if (asset) {

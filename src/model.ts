@@ -1,10 +1,14 @@
-export type Prompt = { system: string; user: string; format?: 'json' }
+type Usage = { input: number; cached: number; written: number; output: number }
+type Sorting = { effort: string; record: (usage: Usage) => void }
+export type Prompt = { system: string; user: string; format?: 'json'; sorting?: Sorting }
 export interface Provider {
   name: string
   generate(prompt: Prompt): Promise<string>
 }
 
 export const metrics = {
+  sortDiscarded: 0,
+  sorting: { calls: 0, failures: 0, measured: 0, input: 0, cached: 0, written: 0, output: 0, totalMs: 0 },
   calls: 0,
   failures: 0,
   rejected: 0,
@@ -33,7 +37,7 @@ export function ollama(name: string): Provider {
   let local = false
   return {
     name,
-    async generate({ system, user, format }) {
+    async generate({ system, user, format, sorting }) {
       // Ollama can proxy "cloud" models to a remote host, so check before sending any thread text.
       if (/[:-]cloud$/i.test(name)) throw new Error('Cloud models are not allowed')
       if (!local) {
@@ -56,6 +60,12 @@ export function ollama(name: string): Provider {
         },
         45_000,
       )
+      sorting?.record({
+        input: result.prompt_eval_count ?? 0,
+        cached: 0,
+        written: 0,
+        output: result.eval_count ?? 0,
+      })
       metrics.promptTokens += result.prompt_eval_count ?? 0
       metrics.outputTokens += result.eval_count ?? 0
       if (result.eval_duration)
@@ -85,7 +95,7 @@ import { tmpdir } from 'node:os'
 
 export const codex: Provider = {
   name: 'Codex · GPT-6.3 Astra',
-  generate({ system, user, format }) {
+  generate({ system, user, format, sorting }) {
     return new Promise((resolve, reject) => {
       const claude = this.name === 'Claude Opus 5.6'
       const child = spawn(
@@ -100,7 +110,7 @@ export const codex: Provider = {
               '--tools',
               '',
               '--output-format',
-              'text',
+              sorting ? 'json' : 'text',
             ]
           : [
               'exec',
@@ -115,8 +125,9 @@ export const codex: Provider = {
               'read-only',
               '-m',
               'gpt-6.3-astra',
-              '-c',
-              'model_reasoning_effort="high"',
+              ...(sorting ? ['--json'] : []),
+              '--effort',
+              sorting?.effort ?? 'high',
               '-',
             ],
         { cwd: tmpdir(), stdio: ['pipe', 'pipe', 'ignore'], timeout: 240000 },
@@ -125,9 +136,14 @@ export const codex: Provider = {
       child.stdout.setEncoding('utf8').on('data', (s) => (output += s))
       child.on('error', reject)
       child.stdin.on('error', reject)
-      child.on('close', (code) =>
-        code === 0 ? resolve(output.trim()) : reject(Error(this.name + ' unavailable')),
-      )
+      child.on('close', (code) => {
+        if (code !== 0) return reject(Error(this.name + ' unavailable'))
+        try {
+          resolve(sorting ? sortingResult(output.trim(), claude, sorting.record) : output.trim())
+        } catch (error) {
+          reject(error)
+        }
+      })
       child.stdin.end(
         [
           'Do not use tools, run commands or access files. Analyze only the supplied data.',
@@ -150,3 +166,70 @@ export function selectModel(name: string) {
 }
 
 export const provider = selectModel(process.env.RELAY_MODEL?.trim() ?? '')
+
+// Input includes cache reads and writes. Neither is added again to the total.
+export function sortingResult(output: string, claude: boolean, record: Sorting['record']): string {
+  if (claude) {
+    const result = JSON.parse(output)
+    const u = result.usage
+    if (u) {
+      const cached = u.cache_read_input_tokens ?? 0
+      const written = u.cache_creation_input_tokens ?? 0
+      record({ input: u.input_tokens + cached + written, cached, written, output: u.output_tokens })
+    }
+    if (result.is_error) throw Error('Claude sorting failed')
+    return result.result
+  }
+  let answer = ''
+  for (const line of output.split('\n')) {
+    const event = JSON.parse(line)
+    if (event.type === 'item.completed' && event.item.type === 'agent_message') answer = event.item.text
+    if (event.type === 'turn.completed' && event.usage) {
+      const u = event.usage
+      record({
+        input: u.input_tokens,
+        cached: u.cached_input_tokens ?? 0,
+        written: u.cache_write_input_tokens ?? 0,
+        output: u.output_tokens,
+      })
+    }
+    if (event.type === 'turn.failed') throw Error('Codex sorting failed')
+  }
+  return answer
+}
+
+export async function generateSort(source: Provider, prompt: Prompt) {
+  const configured = process.env.T3NFOLD_SORT_EFFORT
+  const effort = configured === 'low' || configured === 'high' ? configured : 'medium'
+  const totals = metrics.sorting
+  const start = performance.now()
+  totals.calls++
+  let usage: Usage | undefined
+  const result = await generate(source, {
+    ...prompt,
+    sorting: {
+      effort,
+      record(value) {
+        usage = value
+      },
+    },
+  })
+  const elapsedMs = Math.round(performance.now() - start)
+  totals.totalMs += elapsedMs
+  if (!result) totals.failures++
+  if (usage) {
+    totals.measured++
+    for (const key of ['input', 'cached', 'written', 'output'] as const) totals[key] += usage[key]
+  }
+  console.info(
+    JSON.stringify({
+      event: 'project-sort',
+      model: source.name,
+      effort: source === codex ? effort : undefined,
+      elapsedMs,
+      answered: !!result,
+      usage,
+    }),
+  )
+  return result
+}

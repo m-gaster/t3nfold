@@ -97,3 +97,15 @@ Typed commands and prompts work during a conversation, but are shown and not rea
 t3nfold uses a private directory at `~/.relay`. The session and SQLite file are sensitive and are not encrypted by t3nfold. Do not share that directory or forward the port. For a phone, use the [Cloudflare Access proxy](PHONE.md). Any local process able to browse the site can access its summaries and, with an operate grant, act on your agents. `RELAY_HOME` overrides the private directory and `RELAY_PORT` changes the local listening port.
 
 Run `npm test` for the fast suite. It runs TypeScript directly. Use `npm run build` for type checking and the production build. Run `npm run test:beads` for competing worker claims against a real temporary Beads tracker. Run `node tests/chief-browser.mjs` for the isolated Astra conversation test and `node tests/experience-browser.mjs` for returning to Astra after a long absence. Run `npm run build && node --experimental-sqlite tests/authority-browser.mjs` for an owner decision through the page, service and a temporary Beads tracker. `npm run test:browser` runs t3nfold on port 4197 (`RELAY_TEST_PORT` changes it) against a stand-in T3 server with sample threads, so it never reads or messages real agents. It uses a stand-in Codex too. Run `npm run speech:models` once and then `npm run build && node --experimental-sqlite tests/chief-voice-browser.mjs` for a spoken conversation with Astra. The page, service, recognizer and Beads are real. The audio is synthetic, and T3, Astra's words and the worker are scripted, so it does not show how the real Astra behaves. `tests/voice-live.mjs` optionally checks a real spoken conversation with a WAV recording and uses your Codex allowance. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).
+
+### Inspect model usage
+
+Each project sorting call logs a `project-sort` record with elapsed milliseconds and provider token counts when available. The signed-in local browser can read totals since startup at `/api/sorting`. Input includes cached reads and cache writes. The local Ollama model reports evaluated prompt tokens only. Discarded responses are stale because the project changed during analysis. The log omits conversation text.
+
+`T3NFOLD_SORT_EFFORT` controls Codex reasoning for project sorting only. It defaults to `medium` and also accepts `low` or `high`. Run `node --import tsx scripts/sort-eval.mjs` to compare these settings using synthetic decisions. This uses the installed Codex account. It does not open T3 or settle chats.
+
+For the persistent chief, run the following against a local Codex session log with DuckDB. It attributes requests to the preceding automated message and groups batches by their first matching event category. Follow-up work may be necessary. Counts measure activity and context size, not charges.
+
+```sh
+duckdb -cmd "SET VARIABLE rollout = '/absolute/path/to/rollout.jsonl'" < scripts/chief-usage.sql
+```

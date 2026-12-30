@@ -5,8 +5,8 @@ import { decide, modeFor, requestKey } from './supervisor.js'
 import type { Provider } from './model.js'
 import { randomUUID } from 'node:crypto'
 import { analyze } from './intelligence.js'
-import { provider } from './model.js'
-import { brief } from './briefing.js'
+import { metrics, provider } from './model.js'
+import { brief, type Sorted } from './briefing.js'
 import { createHash } from 'node:crypto'
 import { Store, observes, preferences, rank, type Index } from './store.js'
 import type { Action, Preferences, Target, Thread, Task, Snapshot } from './types.js'
@@ -47,12 +47,14 @@ export function check(task: Task, a: any): Action {
   }
   throw Error('Relay did not understand that action.')
 }
+// A project's routine changes are sorted together after a quiet minute, or after five minutes if it stays busy.
+const QUIET = 60_000, LONGEST = 300_000
 const settledKey = (t: Task) => JSON.stringify(['settled', t.id, t.runId])
 export class Observer {
   version = randomUUID()
   online = false
   index: Index
-  tasks = new Map<string, Task>()
+  tasks = new Map<string, Sorted>()
   busy = false
   private again = false
   private analysis?: Promise<void>
@@ -64,7 +66,21 @@ export class Observer {
     private analyst: Provider | undefined = provider,
   ) {
     this.index = store.get('index', { projects: [], threads: [], lastSync: '' })
-    for (const task of store.tasks()) if (observes(store.prefs(), task)) this.tasks.set(task.id, task)
+    for (const task of store.tasks() as Sorted[]) {
+      if (!observes(store.prefs(), task)) continue
+      // Reuse judgments saved before the sorter stored a separate summary.
+      if (task.judgment && !task.summary) {
+        task.summary = {
+          objective: task.memory.current,
+          state: task.judgment.agent ? 'agent' : task.state,
+          headline: task.headline,
+          brief: task.brief,
+          next: task.action,
+          why: task.reason,
+        }
+      }
+      this.tasks.set(task.id, task)
+    }
   }
   snapshot(cancelled?: ReadonlyMap<string, string>): Snapshot {
     const prefs = this.store.prefs()
@@ -173,7 +189,7 @@ export class Observer {
       if (
         !task ||
         (this.analyst &&
-          (!task.judgment || task.analysis || (!task.judgment.agent && !task.pending.length))) ||
+          (!task.judgment || task.analysis || this.unsorted(task.projectId) || (!task.judgment.agent && !task.pending.length))) ||
         task.settled ||
         task.status === 'stopped' ||
         (!task.pending.length && task.status === 'running') ||
@@ -371,25 +387,56 @@ export class Observer {
       )
       .digest('hex')
   }
-  infer() {
+  private projects() {
+    return new Set([...this.tasks.values()].map((t) => t.projectId))
+  }
+  private open(project: string) {
+    return [...this.tasks.values()].filter(
+      (t) => t.projectId === project && (t.pending.length || (!t.settled && t.status !== 'running')),
+    )
+  }
+  private unsorted(project: string) {
+    const open = this.open(project)
+    return (
+      open.some((t) => !t.judgment || t.analysis) ||
+      (!!open.length && this.store.get('analysis/' + project, '') !== this.key(project))
+    )
+  }
+  private waiting = new Map<string, { key: string; first: number; last: number }>()
+  /** Called on every sync. A new request or a project that was never sorted does not wait. */
+  private refresh() {
+    if (!this.analyst || !this.online) return
+    const now = Date.now()
+    const due = [...this.projects()].filter((project) => {
+      if (!this.unsorted(project)) {
+        this.waiting.delete(project)
+        return false
+      }
+      const key = this.key(project)
+      const wait = this.waiting.get(project) ?? { key, first: now, last: now }
+      if (wait.key !== key) Object.assign(wait, { key, last: now })
+      this.waiting.set(project, wait)
+      const open = this.open(project)
+      return (
+        open.some((t) => t.pending.length && !t.judgment && !t.analysis) ||
+        (!this.store.get('analysis/' + project, '') && open.every((t) => !t.analysis)) ||
+        now - wait.last >= QUIET ||
+        now - wait.first >= LONGEST
+      )
+    })
+    if (due.length) void this.infer(due)
+  }
+  /** Sorts changed projects now. */
+  infer(projects: Iterable<string> = this.projects()) {
     if (!this.analyst || !this.online) return
     const model = this.analyst
-    for (const t of this.tasks.values()) {
-      if ((t.settled || t.status === 'running') && !t.pending.length) continue
-      const key = this.key(t.projectId)
-      if (this.store.get('analysis/' + t.projectId, '') === key && t.judgment && !t.analysis) continue
-      this.dirty.add(t.projectId)
-      if (!t.analysis) {
-        this.tasks.set(t.id, { ...t, analysis: 'pending' })
-        this.version = randomUUID()
-      }
-    }
+    for (const project of projects) if (this.unsorted(project)) this.dirty.add(project)
     if (!this.analysis && this.dirty.size) {
       this.analysis = Promise.all([this.reviewProjects(model), this.reviewProjects(model)])
         .then(() => {})
         .finally(() => {
           this.analysis = undefined
-          if (this.dirty.size) void this.infer()
+          if (this.dirty.size) void this.infer([])
         })
     }
     return this.analysis
@@ -398,13 +445,18 @@ export class Observer {
   private async reviewProjects(model: Provider) {
     for (const project of this.dirty) {
       if (this.reviewing.has(project)) continue
+      this.dirty.delete(project) // Added again if someone asks for a newer sort during this one.
+      if (!this.unsorted(project)) continue
       this.reviewing.add(project)
+      this.waiting.delete(project)
       const key = this.key(project)
-      const rows = [...this.tasks.values()]
-        .filter((t) => t.projectId === project && t.analysis)
-        .map((task) => ({ task, source: this.store.get<Thread>('source/' + task.id, null!) }))
+      const rows = this.open(project).map((t) => {
+        const task = { ...t, analysis: 'pending' as const }
+        this.tasks.set(t.id, task)
+        return { task, source: this.store.get<Thread>('source/' + t.id, null!) }
+      })
+      this.version = randomUUID()
       try {
-        if (!rows.length) continue
         const context = [...this.tasks.values()].filter(
           (t) =>
             t.projectId === project &&
@@ -414,8 +466,11 @@ export class Observer {
         const results = await brief(model, rows, this.store.prefs(), context, {
           canOperate: !!this.index.canAct,
           supervisor: this.lead?.name ?? '',
-        })
-        if (key !== this.key(project)) continue
+        }, () => key === this.key(project))
+        if (key !== this.key(project)) {
+          metrics.sortDiscarded++
+          continue
+        }
         for (const [n, t] of results.entries()) {
           delete t.analysis
           this.store.save(t, rows[n].source)
@@ -424,13 +479,17 @@ export class Observer {
         this.store.set('analysis/' + project, key)
         void this.supervise()
       } catch {
-        if (key === this.key(project))
+        if (key === this.key(project)) {
+          this.waiting.delete(project) // Retry after a quiet minute, however long this took.
           for (const { task } of rows) this.tasks.set(task.id, { ...task, analysis: 'failed' })
+        }
       } finally {
         this.reviewing.delete(project)
-        this.dirty.delete(project)
         this.version = randomUUID()
-        if (key !== this.key(project)) this.dirty.add(project)
+        // Out of date: show the last judgments again until the next sort.
+        if (key !== this.key(project))
+          for (const { task } of rows)
+            if (this.tasks.get(task.id) === task) this.tasks.set(task.id, { ...task, analysis: undefined })
       }
     }
   }
@@ -452,6 +511,9 @@ export class Observer {
       })
     }
     if (this.analyst && previous?.judgment) insight.memory.current = previous.memory.current
+    // A summary that covers reverted messages is no longer true.
+    const seen = previous?.memory.evidence.at(-1)?.id
+    const reverted = seen && thread.messages.length && !thread.messages.some((m) => m.id === seen)
     const { messages: _, ...metadata } = thread
     const same = this.analyst
       ? previous?.pending[0]?.id === thread.pending[0]?.id
@@ -461,6 +523,7 @@ export class Observer {
     const task = {
       ...metadata,
       ...insight,
+      ...(previous?.summary && !reverted && { summary: previous.summary }),
       since: same ? (previous?.since ?? thread.updated) : thread.updated,
     }
     if (previous && !same && prefs.later[thread.id]) {
@@ -520,7 +583,7 @@ export class Observer {
       if (!failed) this.index.lastSync = new Date().toISOString()
       this.store.set('index', this.index)
       if (!failed && (await this.tidy())) this.again = true
-      void this.infer()
+      this.refresh()
       void this.supervise()
     } catch {
       if (this.online) this.version = randomUUID()
