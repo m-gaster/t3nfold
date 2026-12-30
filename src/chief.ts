@@ -59,6 +59,10 @@ const stamp = (r: {
 const paused = (i: Issue) => `${i.id} is paused. Only an explicit owner instruction to resume it can restart this work.`
 const error = (e: unknown) => redact((e as Error).message)
 const aloud = '\nThe owner is listening, not reading. Reply in a few short plain sentences, without links, paths, IDs or formatting.'
+const trackerErrors = new WeakSet<object>()
+/** For the app. Tracker output can hold private paths and text, so only Astra's tool gets the original error. */
+const shown = (e: unknown) =>
+  trackerErrors.has(e as object) ? 'The task tracker could not be read or updated. Check that it is available.' : error(e)
 
 export class Chief {
   memory: ChiefMemory
@@ -111,7 +115,16 @@ export class Chief {
   private tracker(project: string) {
     const start = this.fleet.projects.find((p) => p.id === project)?.start
     if (!start) throw Error('Project unavailable or excluded')
-    if (!this.trackers.has(project)) this.trackers.set(project, new Beads(start.repo, this.home))
+    if (!this.trackers.has(project)) this.trackers.set(project, new Proxy(new Beads(start.repo, this.home), {
+      get: (bd, method) => async (...args: unknown[]) => {
+        try {
+          return await Reflect.get(bd, method).apply(bd, args)
+        } catch (e) {
+          trackerErrors.add(e as object)
+          throw e
+        }
+      },
+    }))
     return this.trackers.get(project)!
   }
   private get links() {
@@ -472,14 +485,17 @@ export class Chief {
     })
   }
   private async briefingIssues() {
-    const issues = new Map<string, Map<string, Issue>>()
+    /** Null records that the tracker could not be read. */
+    const issues = new Map<string, Map<string, Issue> | null>()
     if (!this.online) return issues
-    for (const { id } of this.fleet.projects) {
+    for (const { id, start } of this.fleet.projects) {
       const linked = this.links.filter((link) => link.project === id).map((link) => link.issue)
-      if (linked.length) {
+      if (start && linked.length) {
         try {
           issues.set(id, await this.tracker(id).snapshot(linked))
-        } catch {}
+        } catch {
+          issues.set(id, null)
+        }
       }
     }
     return issues
@@ -533,7 +549,12 @@ export class Chief {
         this.transaction(() => {
           const packet = this.briefings.capture(
             id, this.session,
-            (project, issue, evidence) => this.briefingVerification(project, issues.get(project)?.get(issue), evidence),
+            (project, issue, evidence) => {
+              const tracked = issues.get(project)
+              if (tracked === null && this.links.some((link) => link.project === project && link.issue === issue))
+                return { state: 'unavailable', reason: 'tracker' }
+              return this.briefingVerification(project, tracked?.get(issue), evidence)
+            },
             [...this.authority.asks, ...this.authority.open.filter((choice) => choice.route !== 'ask')],
           )
           if (!this.online || !this.live) return
@@ -587,7 +608,8 @@ export class Chief {
       if (answer && !ask) throw new Rejected('This question has changed or was already settled.')
       if (answer?.approve && !ask!.rule) throw new Rejected('This question does not take an approval.')
       if (answer?.approve && declines(text)) throw new Rejected('Your answer declines this. Send it without approving.')
-      if (ask?.issue && criteria(await this.tracker(ask.project).show(ask.issue)) !== ask.criteria) {
+      const asked = ask?.issue && await this.tracker(ask.project).show(ask.issue).catch((e) => { throw Error(shown(e)) })
+      if (ask && asked && criteria(asked) !== ask.criteria) {
         const body = `The criteria changed after "${ask.decision}" was asked. Ask again for the current version.`
         this.event('outdated/' + ask.id, ask.project, body, ask.issue)
         throw new Rejected('The task changed after this question was asked. Astra will ask again.')
@@ -666,7 +688,7 @@ export class Chief {
           await this.tracker(id).snapshot(links.filter((l) => l.project === id).map((l) => l.issue)),
         )
       } catch (e) {
-        this.lastError = error(e)
+        this.lastError = shown(e)
       }
     }
     const reviews = new Map<Link, unknown[]>()
@@ -1639,7 +1661,7 @@ export class Chief {
           try {
             await fn()
           } catch (e) {
-            failures.push(error(e))
+            failures.push(shown(e))
           }
         }
         // The spoken conversation retries its own messages while it lasts.
@@ -1666,7 +1688,7 @@ export class Chief {
               for (const l of links) {
                 const i = snapshot.get(l.issue)
                 if (i) await attempt(() => this.reconcile(l, ready, i, deliveries))
-                else failures.push('Tracker unavailable for ' + l.issue)
+                else failures.push('A tracked issue is missing from its task tracker. Ask Astra to check enrolled work.')
               }
             })
           for (const c of this.authority.asks)
@@ -1678,7 +1700,7 @@ export class Chief {
           await attempt(() => this.dispatchEvents())
         } else if (this.session)
           failures.push('Supervisor conversation missing. Send a message to resume from memory.')
-        this.lastError = failures.join('\n')
+        this.lastError = [...new Set(failures)].join('\n')
       })
     } catch (e) {
       this.online = false

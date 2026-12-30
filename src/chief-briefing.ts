@@ -18,14 +18,23 @@ type Packet = {
   asks?: CapturedAsk[]
   decisions?: Record<number, OpenDecision>
   more?: boolean // Earlier captures could cover a partial period.
+  proofs?: Record<string, Proof>
   frozen?: ChiefBriefingView
 }
+
+/** Every record and conversation of an objective at capture. A reason holds only while all of them are visible. */
+type Proof = { entries: number[]; threads: string[] }
 
 type CapturedAsk = Pick<Pending, 'id' | 'kind' | 'text'> & { project: string; thread: string; issue?: string }
 type BriefingAsk = Pick<Pending, 'id' | 'kind' | 'text'> & { thread: string; url: string }
 type EvidenceKind = 'objective' | 'direction' | 'report' | 'failed' | 'passed' | 'closure' | 'note' |
   'interruption' | 'refusal' | 'blocker'
-export type VerificationAtCapture = { state: 'unverified' | 'unavailable' | 'passed' | 'failed' | 'closed'; source?: number }
+export type VerificationAtCapture = {
+  state: 'unverified' | 'unavailable' | 'passed' | 'failed' | 'closed'
+  source?: number
+  /** Why the status is unavailable. Set only when nothing about the objective is hidden, pending or ambiguous. */
+  reason?: 'tracker' | 'closure'
+}
 export type BriefingEvidence = {
   id: number
   at: string
@@ -151,6 +160,7 @@ export class ChiefBriefings {
       context: [...context], asks, decisions,
     }
     const statuses = new Map<string, VerificationAtCapture>()
+    const proofs: Record<string, Proof> = {}
     const captured = new Set([...packet.changes, ...packet.context])
     const closures = new Map(changes.filter(({ kind }) => kind === 'closure')
       .map(({ row }) => [objectiveKey(row.project, row.issue, row.thread), row.id]))
@@ -160,17 +170,55 @@ export class ChiefBriefings {
       const result = verify(project, issue, checksByGroup.get(group.id) ?? new Map())
       if (result.source !== undefined && !captured.has(result.source)) packet.context.push(result.source)
       const closure = closures.get(group.id)
-      statuses.set(group.id, result.state !== 'closed' ? result :
-        closure === undefined ? { state: 'unavailable' } : { state: 'closed', source: closure })
+      const status: VerificationAtCapture = result.state !== 'closed' ? result :
+        closure === undefined ? { state: 'unavailable', reason: 'closure' } : { state: 'closed', source: closure }
+      if (status.reason) {
+        const proof = this.proof(project, issue, checksByGroup.get(group.id), status.reason)
+        if (this.proven(scope, project, proof)) proofs[group.id] = proof!
+        else delete status.reason
+      }
+      statuses.set(group.id, status)
     }
     const view = this.project(packet)
     view.offline = !this.online()
     view.partial = view.offline || this.memory.hasUncapturedBriefingEntries(projects, packet.changes)
     for (const group of view.groups) group.verification = statuses.get(group.id) ?? group.verification
+    packet.proofs = proofs
     packet.frozen = view
     this.store.set('chief/briefing/' + id, packet)
     this.store.set('chief/latest-briefing/' + session, id)
     return view
+  }
+
+  /** Undefined when a stored record leaves the reason open to doubt. */
+  private proof(project: string, issue: string, checks: Map<string, number> | undefined, reason: string): Proof | undefined {
+    const { db } = this.store
+    const runs = db.prepare(`
+      select id, receipt, thread, closure from verification_runs left join verification_sources using (id)
+      where project = ? and issue = ?
+    `).all(project, issue)
+    if (runs.some((run) => run.receipt === null || run.thread === null || !checks?.has(String(run.id)))) return
+    const rows = db.prepare('select id, thread, kind from chief_memory where project = ? and issue = ?').all(project, issue)
+    if (reason === 'closure') {
+      if (runs.some((run) => run.closure !== null)) return
+      if (rows.some((row) => row.kind === 'verified' || row.kind === 'review abandoned')) return
+      // Saved before the tracker closes, so it survives an interruption that loses the memory record.
+      if (db.prepare("select 1 from reviews where project = ? and issue = ? and json_extract(body, '$.abandoned') is not null")
+        .get(project, issue)) return
+    }
+    const targets = db.prepare(`
+      select json_extract(body, '$.target.id') thread from deliveries
+      where json_extract(body, '$.issue') = ? and json_extract(body, '$.target.projectId') = ?
+    `).all(issue, project)
+    return {
+      entries: rows.filter((row) => row.kind !== 'response' && row.kind !== 'feedback').map((row) => Number(row.id)),
+      threads: [...new Set([...runs, ...rows, ...targets].flatMap(({ thread }) => thread === null ? [] : [String(thread)]))],
+    }
+  }
+
+  private proven(scope: ReturnType<ChiefBriefings['scope']>, project: string, proof?: Proof) {
+    return !!proof && proof.threads.every((id) => scope.threadProjects[id] === project) &&
+      this.sources(scope, [project], proof.entries).length === proof.entries.length
   }
 
   private saved(id: string, session: string) {
@@ -265,7 +313,9 @@ export class ChiefBriefings {
       groups: packet.frozen.groups.flatMap((group) => {
         const current = groupsNow.get(group.id)
         if (!current) return []
-        const verification = group.verification.source !== undefined && !allowed.has(group.verification.source)
+        const { source, reason } = group.verification
+        const verification = (source !== undefined && !allowed.has(source)) ||
+          (reason && !this.proven(scope, JSON.parse(group.id)[0], packet.proofs?.[group.id]))
           ? { state: 'unavailable' as const } : group.verification
         const titleSource = group.titleSource === undefined ? undefined : allowed.get(group.titleSource)
         return [{ ...group, title: titleSource && (titleSource.kind === 'objective' || titleSource.url) ? group.title : undefined,
