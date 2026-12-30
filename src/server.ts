@@ -97,6 +97,17 @@ createServer(async (req, res) => {
           }),
         )
       const id = url.searchParams.get('id')
+      if (path === '/api/history') {
+        const task = id && observer.tasks.get(id)
+        if (!task) return end(404, null)
+        const { messages } = await source.history(task)
+        return end(200, {
+          messages: messages.map((m) => {
+            const sender = m.role === 'user' && store.sender(m.id)
+            return sender ? { ...m, sender } : m
+          }),
+        })
+      }
       if (path === '/api/chat' && id && observer.tasks.has(id)) {
         await observer.expand(id).catch(() => {})
         return end(200, store.chat(id))
