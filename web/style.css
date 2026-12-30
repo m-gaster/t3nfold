@@ -263,3 +263,9 @@ h1,.read h3,.row strong,.fact,.details,#vQuestion,#vTranscript{overflow-wrap:any
 main:has(.focus){padding-bottom:20svh}
 
 .pauseNotice{background:#f6eedb;padding:10px clamp(18px,4vw,30px);flex:none}
+.focus p.briefing,.focus p.recommend{max-width:655px;white-space:pre-line;text-wrap:pretty}
+.focus p.recommend{font-weight:500;color:var(--green);font-size:1.04rem;margin-top:14px}
+.tabs{overflow-x:auto;flex-shrink:0}
+.tabs button{white-space:nowrap}
+.moreEvidence{margin-top:15px;text-decoration:underline;text-underline-offset:4px}
+.focus:has(.briefing) h1.long{font-size:clamp(2rem,3.3vw,3.3rem);max-width:760px;margin:auto}

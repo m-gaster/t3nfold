@@ -9,7 +9,18 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Action, Chat, Decision, Mode, Pending, Preferences, Snapshot, State, Supervision, Task } from '../src/types.js'
+import type {
+  Action,
+  Chat,
+  Decision,
+  Mode,
+  Pending,
+  Preferences,
+  Snapshot,
+  State,
+  Supervision,
+  Task,
+} from '../src/types.js'
 
 const stateNames: Record<State, string> = {
   approval: 'Needs approval',
@@ -31,8 +42,8 @@ const modes = Object.keys(modeNames) as Mode[]
 const modeNotes: Record<Mode, string> = {
   manual: 'Every request comes to you.',
   supervised:
-    'Relay handles routine requests that fit the thread’s goal. Product choices and anything unclear come to you.',
-  autonomous: 'Relay also makes product choices and settles unclear requests when it is confident.',
+    't3nfold handles routine requests that fit the thread’s goal. Product choices and anything unclear come to you.',
+  autonomous: 't3nfold also makes product choices and settles unclear requests when it is confident.',
 }
 const attention: State[] = ['approval', 'decision', 'blocked', 'error', 'review']
 const laterHours = 4
@@ -53,7 +64,7 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
         },
   )
   if (!res.ok)
-    throw new Error((await res.json().catch(() => null))?.error ?? 'Relay could not do this. Try again.', {
+    throw new Error((await res.json().catch(() => null))?.error ?? 't3nfold could not do this. Try again.', {
       cause: res.status,
     })
   return res.json()
@@ -131,7 +142,7 @@ function useSnapshot() {
       },
       () => {
         setUnsaved(true)
-        version.current = '' // the next poll replaces the unsaved change with what Relay really has
+        version.current = '' // the next poll replaces the unsaved change with what t3nfold really has
       },
     )
   }
@@ -153,7 +164,7 @@ function useSnapshot() {
     doneTimer.current = window.setTimeout(setDone, 6000, '')
   }
   const notice = down
-    ? 'Relay is not responding.' + (snap ? ' Showing the last update.' : '')
+    ? 't3nfold is not responding.' + (snap ? ' Showing the last update.' : '')
     : unsaved
       ? 'That change was not saved. Try again.'
       : snap && !snap.online
@@ -292,20 +303,19 @@ const Line = ({ title, note, children }: { title: string; note?: string; childre
 
 const inherited = (s: Supervision, projectId: string) => s.projects[projectId] ?? s.mode
 const modeOf = (s: Supervision, t: Task) => s.sessions[t.id] ?? inherited(s, t.projectId)
-/** Why Relay cannot decide anything right now, whatever the mode. */
+/** Why t3nfold cannot decide anything right now, whatever the mode. */
 const onHold = (s: Snapshot) =>
   !s.online
     ? 'T3 is offline.'
     : !s.canAct
-      ? 'Relay can read T3 but not act in it.'
+      ? 't3nfold can read T3 but not act in it.'
       : !s.supervisor
         ? 'No supervisor model is set up. See “Supervision” in the README.'
         : ''
 const waiting = (s: Snapshot) => onHold(s) + ' Every request waits for you.'
 const modeLabel = (s: Snapshot, mode: Mode) =>
   modeNames[mode] + (mode !== 'manual' && onHold(s) ? ' (paused)' : '')
-const modeNote = (s: Snapshot, mode: Mode) =>
-  mode !== 'manual' && onHold(s) ? waiting(s) : modeNotes[mode]
+const modeNote = (s: Snapshot, mode: Mode) => (mode !== 'manual' && onHold(s) ? waiting(s) : modeNotes[mode])
 function withMode(map: Record<string, Mode>, id: string, mode?: Mode) {
   const { [id]: _, ...rest } = map
   return mode ? { ...rest, [id]: mode } : rest
@@ -421,7 +431,7 @@ const Message = ({ head, children }: { head: string; children?: ReactNode }) => 
 
 // Inbox
 
-type Tab = 'Inbox' | 'All' | 'Running' | 'Later' | 'Search'
+type Tab = 'Agents' | 'Updates' | 'Inbox' | 'All' | 'Running' | 'Later' | 'Search'
 const narrowQuery = matchMedia('(max-width: 760px)')
 function useNarrow() {
   const [narrow, setNarrow] = useState(narrowQuery.matches)
@@ -465,15 +475,19 @@ function Inbox({
   const visible = tasks.filter((t) =>
     tab === 'Inbox'
       ? isOpen(t)
-      : tab === 'Later'
-        ? isLater(t)
-        : tab === 'Running'
-          ? t.status === 'running' || t.state === 'working'
-          : tab === 'All' ||
-            [t.project, t.title, t.repo, t.branch, t.agent, t.headline, t.brief, stateNames[t.state]]
-              .join(' ')
-              .toLowerCase()
-              .includes(query.trim().toLowerCase()),
+      : tab === 'Agents'
+        ? t.judgment?.agent && !isLater(t)
+        : tab === 'Updates'
+          ? (t.state === 'update' || t.state === 'uncertain') && !isLater(t)
+          : tab === 'Later'
+            ? isLater(t)
+            : tab === 'Running'
+              ? t.status === 'running' || t.state === 'working'
+              : tab === 'All' ||
+                [t.project, t.title, t.repo, t.branch, t.agent, t.headline, t.brief, stateNames[t.state]]
+                  .join(' ')
+                  .toLowerCase()
+                  .includes(query.trim().toLowerCase()),
   )
   const shown = visible.find((t) => t.id === viewed) ?? (narrow ? undefined : visible[0])
   const arrows = (e: Key<HTMLElement>) => {
@@ -544,7 +558,7 @@ function Inbox({
         />
       ) : (
         <div className="tabs">
-          {(['Inbox', 'All', 'Running', 'Later'] as const).map((name) => (
+          {(['Inbox', 'Agents', 'Updates', 'Running', 'Later', 'All'] as const).map((name) => (
             <button
               key={name}
               aria-pressed={tab === name}
@@ -659,7 +673,17 @@ function Context({
       <div className="details">
         <p>{task.brief}</p>
         <T3Link task={task} />
-        <Line title="Mode for this thread" note={modeNote(snap, modeOf(s, task)) + " Changes save automatically."}>
+        {snap.tasks
+          .filter((t) => task.judgment?.related.includes(t.id))
+          .map((t) => (
+            <p key={t.id}>
+              {t.title} · <T3Link task={t} />
+            </p>
+          ))}
+        <Line
+          title="Mode for this thread"
+          note={modeNote(snap, modeOf(s, task)) + ' Changes save automatically.'}
+        >
           <ModeSelect
             label="Mode for this thread"
             value={s.sessions[task.id]}
@@ -783,14 +807,14 @@ function Discussion({ task, context, onClose }: { task: Task; context: () => voi
   return (
     <Dialog title={task.title} className="chat" onClose={onClose}>
       <div className="subnav">
-        <span>{task.project} · Private to Relay</span>
+        <span>{task.project} · Private to t3nfold</span>
         <button className="link" onClick={context}>
           Task details
         </button>
       </div>
       <div className="messages" ref={messages} aria-live="polite">
         <article>
-          <strong>Relay</strong>
+          <strong>t3nfold</strong>
           <p>{task.brief}</p>
         </article>
         {entries?.map((e, i) => (
@@ -800,7 +824,7 @@ function Discussion({ task, context, onClose }: { task: Task; context: () => voi
               <p>{e.question}</p>
             </article>
             <article>
-              <strong>Relay</strong>
+              <strong>t3nfold</strong>
               <p>{e.answer}</p>
             </article>
           </div>
@@ -812,7 +836,7 @@ function Discussion({ task, context, onClose }: { task: Task; context: () => voi
               <p>{asking}</p>
             </article>
             <article>
-              <strong>Relay</strong>
+              <strong>t3nfold</strong>
               <p>Thinking…</p>
             </article>
           </>
@@ -847,8 +871,8 @@ function Discussion({ task, context, onClose }: { task: Task; context: () => voi
           <textarea
             ref={box}
             rows={1}
-            aria-label="Ask Relay about this task"
-            placeholder={entries ? 'Ask Relay about this task…' : 'Loading…'}
+            aria-label="Ask t3nfold about this task"
+            placeholder={entries ? 'Ask t3nfold about this task…' : 'Loading…'}
             value={draft}
             disabled={!entries}
             readOnly={!!asking}
@@ -957,7 +981,9 @@ function Primary({
         <button
           className="outline"
           disabled={busy}
-          onClick={(event) => event.detail <= 1 && send(task, { type: 'stop' }, 'Stopped. Reply to start it again.')}
+          onClick={(event) =>
+            event.detail <= 1 && send(task, { type: 'stop' }, 'Stopped. Reply to start it again.')
+          }
         >
           Stop
         </button>
@@ -1233,7 +1259,12 @@ function Autonomy({
               <legend className="policyLead">Default mode for all projects</legend>
               {modes.map((m) => (
                 <label key={m} className="choice">
-                  <input type="radio" name="mode" checked={draft.mode === m} onChange={() => set({ mode: m })} />
+                  <input
+                    type="radio"
+                    name="mode"
+                    checked={draft.mode === m}
+                    onChange={() => set({ mode: m })}
+                  />
                   <span>
                     <strong>{modeNames[m]}</strong>
                     <small>{modeNotes[m]}</small>
@@ -1244,13 +1275,14 @@ function Autonomy({
             <p className="assurance">
               <Icon name="lock" size={16} />
               <span>
-                Relay asks you about production changes, private requests and permanent data loss in every mode.
+                t3nfold asks you about production changes, private requests and permanent data loss in every
+                mode.
               </span>
             </p>
             <div className="types">
               <label htmlFor="instructions">
                 <strong>Standing instructions</strong>
-                <small>Relay follows these when it decides for you.</small>
+                <small>t3nfold follows these when it decides for you.</small>
               </label>
               <textarea
                 id="instructions"
@@ -1264,7 +1296,7 @@ function Autonomy({
               <label htmlFor="always">
                 <strong>Always ask me about</strong>
                 <small>
-                  One word or phrase per line. Relay asks you when a request contains that exact text.
+                  One word or phrase per line. t3nfold asks you when a request contains that exact text.
                 </small>
               </label>
               <textarea
@@ -1279,7 +1311,9 @@ function Autonomy({
         )}
         {page === 'Projects and threads' && (
           <>
-            <p className="muted">A thread’s mode overrides its project’s. A project’s mode overrides the default.</p>
+            <p className="muted">
+              A thread’s mode overrides its project’s. A project’s mode overrides the default.
+            </p>
             <input
               id="query"
               type="search"
@@ -1322,7 +1356,7 @@ function Autonomy({
               </section>
             ))
           ) : (
-            <p className="empty">Relay has not decided anything yet.</p>
+            <p className="empty">t3nfold has not decided anything yet.</p>
           ))}
       </div>
       <div className="policyFoot">
@@ -1593,6 +1627,26 @@ type Panel =
   | { kind: 'context' | 'chat' | 'answer' | 'reply' | 'delegate'; task: Task }
   | { kind: 'settings' | 'keys' | 'scope' | 'autonomy' | 'voice' }
 
+function Briefing({ task }: { task: Task }) {
+  const [expanded, setExpanded] = useState(false)
+  const sentences = Array.from(
+    new Intl.Segmenter('en', { granularity: 'sentence' }).segment(task.brief),
+    (s) => s.segment,
+  )
+  const long = task.brief.length > 440 && sentences.length > 2
+  return (
+    <>
+      <p className="briefing">{long && !expanded ? sentences.slice(0, 2).join('') : task.brief}</p>
+      {task.action && <p className="recommend">{task.action}</p>}
+      {long && (
+        <button aria-expanded={expanded} className="link moreEvidence" onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Show less' : 'Read full briefing'}
+        </button>
+      )}
+    </>
+  )
+}
+
 function App() {
   const { snap, notice, savePrefs, act } = useSnapshot()
   const [panel, setPanel] = useState<Panel>()
@@ -1606,7 +1660,14 @@ function App() {
       )
     : []
   const isLater = (t: Task) => Date.parse(prefs?.later[t.id] ?? '') > Date.now()
-  const isOpen = (t: Task) => attention.includes(t.state) && !isLater(t)
+  const isOpen = (t: Task) =>
+    attention.includes(t.state) &&
+    !t.judgment?.agent &&
+    (t.pending.length > 0 || prefs?.reviewed?.[t.id] !== t.revision) &&
+    !isLater(t)
+  const analyzing = tasks.filter((t) => t.analysis === 'pending').length
+  const failed = tasks.some((t) => t.analysis === 'failed')
+  const agents = tasks.filter((t) => t.judgment?.agent && !isLater(t)).length
   const queue = tasks.filter(isOpen)
   const want = picked ?? { id: prefs?.selected ?? '', open: true }
   const found = tasks.find((t) => t.id === want.id)
@@ -1712,7 +1773,7 @@ function App() {
               opacity=".8"
             />
           </svg>
-          Relay
+          t3nfold
         </div>
         <nav aria-label="Workspace">
           <button
@@ -1741,9 +1802,7 @@ function App() {
             onClick={() => setPanel({ kind: 'autonomy' })}
           >
             <Icon name="filter" />
-            <span>
-              {snap ? modeLabel(snap, snap.prefs.supervision.mode) : 'Autonomy'}
-            </span>
+            <span>{snap ? modeLabel(snap, snap.prefs.supervision.mode) : 'Autonomy'}</span>
           </button>
           <button
             className="more"
@@ -1761,7 +1820,7 @@ function App() {
       </header>
       <main aria-label="Focus mode">
         {!snap ? (
-          <Message head={notice ? 'Relay is unavailable.' : 'Catching up…'} />
+          <Message head={notice ? 't3nfold is unavailable.' : 'Catching up…'} />
         ) : paused ? (
           <Message head="Saved for later.">
             <p>{isLater(paused) ? 'Back in your inbox at ' + clock(prefs!.later[paused.id]) + '.' : ''}</p>
@@ -1781,13 +1840,30 @@ function App() {
             </div>
           </Message>
         ) : !task ? (
-          <Message head="Your inbox is clear.">
+          <Message
+            head={
+              failed
+                ? 'Some work still needs review.'
+                : analyzing
+                  ? 'Catching up on your work…'
+                  : 'Your inbox is clear.'
+            }
+          >
             <p>
-              {laterTasks.length
-                ? 'Your remaining tasks are in Later.'
-                : 'Relay will show the next decision here.'}
+              {failed
+                ? 'The AI could not read every project. See Updates for affected threads.'
+                : analyzing
+                  ? 'Checking what changed and what still needs you.'
+                  : laterTasks.length
+                    ? 'Your remaining tasks are in Later.'
+                    : 't3nfold will show the next decision here.'}
             </p>
             <div className="actions">
+              {!!agents && (
+                <button className="primary" onClick={() => setPanel({ kind: 'inbox', tab: 'Agents' })}>
+                  Agent work ({agents})
+                </button>
+              )}
               <button
                 className="outline"
                 onClick={() => setPanel({ kind: 'inbox', tab: laterTasks.length ? 'Later' : 'All' })}
@@ -1803,14 +1879,14 @@ function App() {
               <span>·</span>
               {isLater(task)
                 ? 'Later'
-                : ['decision', 'approval'].includes(task.state) && task.title.length < 55
+                : !task.judgment && ['decision', 'approval'].includes(task.state) && task.title.length < 55
                   ? task.title
                   : stateNames[task.state]}
             </div>
             <h1 className={task.headline.length > 60 ? 'long' : ''} aria-live="polite">
               {task.headline}
             </h1>
-            <p>{task.brief}</p>
+            {task.judgment ? <Briefing key={task.revision} task={task} /> : <p>{task.brief}</p>}
             <Exact pending={asked(task)} />
             <div className="actions">
               <Primary
@@ -1822,6 +1898,16 @@ function App() {
               />
               {isOpen(task) ? (
                 <>
+                  {task.judgment && !task.pending.length && (
+                    <button
+                      className="quiet"
+                      onClick={() =>
+                        savePrefs({ reviewed: { ...prefs?.reviewed, [task.id]: task.revision } })
+                      }
+                    >
+                      Reviewed
+                    </button>
+                  )}
                   <button className="quiet" onClick={() => setLater(task)}>
                     Later ({laterHours}h)
                   </button>
@@ -1862,7 +1948,8 @@ function App() {
             <Peek>
               <p>{[task.action, task.tradeoff].filter(Boolean).join(' ') || task.memory.progress}</p>
               <p className="miniReview">
-                {modeLabel(snap, mode)}. {last ? `Last decision: ${last.action}. ${last.reason}` : modeNote(snap, mode)}
+                {modeLabel(snap, mode)}.{' '}
+                {last ? `Last decision: ${last.action}. ${last.reason}` : modeNote(snap, mode)}
               </p>
               <button className="link" onClick={() => setPanel({ kind: 'context', task })}>
                 See details and evidence
@@ -1912,9 +1999,7 @@ function App() {
         <Compose task={live(panel.task)} delegate={panel.kind === 'delegate'} act={act} onClose={close} />
       )}
       {snap && panel?.kind === 'scope' && <Scope snap={snap} savePrefs={savePrefs} onClose={close} />}
-      {snap && panel?.kind === 'autonomy' && (
-        <Autonomy snap={snap} savePrefs={savePrefs} onClose={close} />
-      )}
+      {snap && panel?.kind === 'autonomy' && <Autonomy snap={snap} savePrefs={savePrefs} onClose={close} />}
       {snap && panel?.kind === 'voice' && (
         <Voice
           snap={snap}

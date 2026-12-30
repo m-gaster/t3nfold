@@ -1,25 +1,25 @@
-# Relay
+# t3nfold
 
-A companion to the local T3 Code desktop app. Open [Relay](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to an agent.
+A companion to the local T3 Code desktop app. Open [t3nfold](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to an agent.
 
 ## Start
 
-From this repository, with T3 running and a session installed, run `npm start`. This builds the application and serves it at **http://127.0.0.1:4189/**. Stop just Relay with Control-C in its terminal. Keep the same host and port when reopening it.
+From this repository, with T3 running and a session installed, run `npm start`. This builds the application and serves it at **http://127.0.0.1:4189/**. Stop just t3nfold with Control-C in its terminal. Keep the same host and port when reopening it.
 
 For a fresh installation use Node.js 22.12 or later and run `npm ci`. Node 22 may print an experimental SQLite notice. The browser test additionally needs `npx playwright install chromium`.
 
 ### Connect or renew access
 
-The initial 30-day grant was created on this machine on December 29, 2026 and can only read. **To act from Relay, replace it once** with the command below. The same command renews an expired grant or authorizes another installation. Run it in the account that owns T3. A grant is a private credential. Keep both explicit scopes because the command's defaults are much broader. Leave out `--scope orchestration:operate` to keep Relay read-only.
+The service uses a private T3 session in the existing local settings directory. To renew the session with permission to operate your agents, use the following command. This grants access to send messages, answer requests and launch tasks. Supervised mode is the default. Starting the server can trigger actions on existing work.
 
 ```sh
 umask 077
 mkdir -p "$HOME/.relay"
-t3 auth session issue --scope orchestration:read --scope orchestration:operate --ttl 30d --label Relay --token-only > "$HOME/.relay/session.new" &&
+t3 auth session issue --scope orchestration:read --scope orchestration:operate --ttl 30d --label t3nfold --token-only > "$HOME/.relay/session.new" &&
   mv "$HOME/.relay/session.new" "$HOME/.relay/session"
 ```
 
-Relay reads the file on each request and shows the action buttons within 30 seconds of the change. If the screen says T3 is offline, check that T3 desktop is open, the grant is current and the installed protocol is supported. A cached view can outlive a disconnected session. To revoke access, identify the Relay session with `t3 auth session list` and follow `t3 auth session revoke --help` for that session only.
+t3nfold reads the file on each request and shows the action buttons within 30 seconds of the change. If the screen says T3 is offline, check that T3 desktop is open, the grant is current and the installed protocol is supported. A cached view can outlive a disconnected session. To revoke access, identify the t3nfold session with `t3 auth session list` and follow `t3 auth session revoke --help` for that session only.
 
 ## Use
 
@@ -27,7 +27,7 @@ Relay reads the file on each request and shows the action buttons within 30 seco
 2. **Inbox** previews on hover or keyboard focus. Tap a row on narrow screens to preview. **Running** shows active work. **All** includes settled threads and uncertain updates.
 3. **Approve** and **Reject** decide the one request on screen. The headline summarizes what it allows and the box shows the exact text. **Answer** opens the agent's questions. **Reply** sends an instruction and starts an idle agent. For a running task, **Redirect** delivers it now or after the current turn, and **Stop** ends the run and holds queued messages. **Delegate** starts a new T3 thread with the same model, permissions and folder. It does not inherit the conversation. Replies appear in the new thread.
 4. **Context** opens the suggested next step, thread mode and latest decision. **See details and evidence** shows the source excerpts, branch and working directory. **Discuss privately** keeps a separate conversation and draft for each task. Opening a discussion fetches available context for older settled work.
-5. **… → Projects, threads and priority** controls what appears. Turning an item off drops its Relay summary and copied source. Titles remain in preferences so you can switch it back on. Local discussions and drafts are retained.
+5. **… → Projects, threads and priority** controls what appears. Turning an item off drops its t3nfold summary and copied source. Titles remain in preferences so you can switch it back on. Local discussions and drafts are retained.
 6. **Autonomy** controls supervision and shows decision history. **Voice** uses an independent cursor, typed commands and a local browser voice if available. There is no microphone or remote speech service.
 
 Press **I** for Inbox, **J/K** for next or previous, **R** to reply or answer, **C** for Discuss, **D** for details, **L** for Later, **V** for Voice, **T** for the original thread, and **?** for help. Command-K searches.
@@ -40,36 +40,20 @@ Open the mode control in the header to choose the default. Under **Projects and 
 - **Supervised** is the default. It handles routine questions and checks within the goal. Product decisions and unclear requests come to you.
 - **Autonomous** also lets the supervisor make product decisions when confident.
 
-Standing instructions guide the model. **Always ask me about** matches phrases without regard to case. See **History** for decisions, reasons and delivery problems. A review marked complete leaves the Relay inbox without settling the original T3 thread. Delegation starts a separate thread in the same project, which inherits the project's mode.
+Standing instructions guide the model. **Always ask me about** matches phrases without regard to case. See **History** for decisions, reasons and delivery problems. A review marked complete leaves the t3nfold inbox without settling the original T3 thread. Delegation starts a separate thread in the same project, which inherits the project's mode.
 
-Automatic action needs both an operating grant and a locally installed Ollama supervisor. With Ollama running, start Relay with the following command using your chosen model name.
+Automatic action requires the operating grant and a supervisor model. A second decision checks the proposed work before delivery. Always-ask rules and thread modes still apply. Decisions are recorded in History. Reviewed acknowledges the current briefing in t3nfold only. Agents shows recommended work. Updates includes informational and uncertain items.
 
-```sh
-RELAY_SUPERVISOR=gemma4:e2b-it-q4_K_M npm start
-```
+## Models and privacy
 
-This enables supervision for existing open requests as well as new ones, even with no browser open. Set any Manual overrides before enabling it. An unset supervisor or a read-only grant pauses automatic action. The separate `RELAY_MODEL` setting below controls summaries and private discussion only.
+`npm start` uses the installed Codex login and GPT-6.3 Astra for project briefings, private discussion and supervision. Conversation text and pending requests are sent to OpenAI and consume plan allowance. "Private" means the discussion is not sent into T3. It is processed by the configured provider.
 
-Relay can answer questions, send instructions, delegate, review reports and approve routine checks or file reads. Other permissions, private requests, production changes and irreversible operations require a person. The supervisor reads conversation excerpts, not the repository. It can misinterpret a request, and even a test script may have side effects. Keep production approval enforced separately in your deployment system. Relay cannot control actions an agent can already perform independently.
+Set `RELAY_MODEL=claude` for Claude Opus 5.6 through the installed Claude command line, or supply an installed Ollama model name to use local inference. `RELAY_SUPERVISOR` inherits the briefing model unless set explicitly. An empty supervisor disables automatic actions. Existing environment names and the local storage directory are retained for compatibility.
 
-### Optional local language model
-
-The default uses T3 state and English text extraction. For richer summaries and answers, use an installed local Ollama model. On this machine the following configuration was tested with synthetic material. If Ollama is already listening on the local port, skip the first command. Otherwise run it in a separate terminal.
-
-```sh
-OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11434 ollama serve
-```
-
-Launch Relay with the model name in the same shell command.
-
-```sh
-RELAY_MODEL=gemma4:e2b-it-q4_K_M npm start
-```
-
-`RELAY_MODEL` chooses the local model. Omit it to disable inference. The provider checks model metadata for remote execution, refuses redirects, and has no access to tools. Use only a trusted local server. No subscription or external model credential is used. Generated summaries can be wrong. Check the original conversation before acting.
+The service reconciles changed conversations within a T3 project. It receives the message history available in T3's bounded response and can miss older context. It cannot verify files or test results independently. Failed analysis appears in Updates for retry. Inspect consequential decisions against the source.
 
 ### Privacy and verification
 
-Relay uses a private directory at `~/.relay`. The session and SQLite file are sensitive and are not encrypted by Relay. Do not share that directory or forward the port. Any local process able to browse the site can access its summaries and, with an operate grant, act on your agents. `RELAY_HOME` overrides the private directory and `RELAY_PORT` changes the local listening port.
+t3nfold uses a private directory at `~/.relay`. The session and SQLite file are sensitive and are not encrypted by t3nfold. Do not share that directory or forward the port. Any local process able to browse the site can access its summaries and, with an operate grant, act on your agents. `RELAY_HOME` overrides the private directory and `RELAY_PORT` changes the local listening port.
 
-Run `npm test` for deterministic tests. `npm run test:browser` runs Relay on port 4197 against a stand-in T3 server with sample threads, so it never reads or messages real agents. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).
+Run `npm test` for deterministic tests. `npm run test:browser` runs t3nfold on port 4197 against a stand-in T3 server with sample threads, so it never reads or messages real agents. Set `RELAY_SHOTS` to a folder to keep screenshots. See [architecture and validation](ARCHITECTURE.md) and [implementation log](PLAN.md).
