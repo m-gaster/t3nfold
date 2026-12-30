@@ -286,6 +286,158 @@ test('restart retries an undispatched supervisor launch with the original comman
   assert.equal(f.fleet.thread(thread).messages.filter((message) => message.id === id).length, 1)
 })
 
+test('a whole-period briefing prioritizes a verified correction across intervening work', async (t) => {
+  const f = fixture(t)
+  const { chief, fleet } = f
+  const session = await supervisor(chief)
+  const issue = await create(chief, 'Match the documented date range')
+  const current = await generation(chief)
+  const { thread } = await assign(chief, issue, current)
+  const target = fleet.thread(thread)
+  const report = chief.memory.record({
+    project, issue: issue.id, thread, kind: 'event', key: project + '/' + issue.id + '/result/first',
+    text: 'The worker claimed all date range tests were green.',
+  })
+  const otherProject = 'docs-project'
+  fleet.projects.push({ id: otherProject, name: 'Documentation' })
+  const docsThread = environment + '/docs'
+  fleet.remote.set(docsThread, {
+    ...target, id: docsThread, projectId: otherProject, title: 'Documentation format', messages: [],
+    pending: [{ id: 'locale', text: 'Which locale should the examples use?', kind: 'question' }],
+  })
+  const notes = Array.from({ length: 120 }, (_, index) => chief.memory.record({
+    project: otherProject, issue: 'docs-format', thread: docsThread, kind: 'note',
+    text: 'Intervening revision ' + index + ' ' + 'Routine formatting details. '.repeat(80),
+  }))
+  const note = chief.memory.record({
+    project, issue: 'cache', kind: 'note', text: 'Unrelated cache migration reached staging.',
+  })
+  const fixtureFile = join(chief.cwd, 'date-range.txt')
+  const verify = () => chief.tool({
+    op: 'verify', issue: issue.id, generation: current,
+    argv: [process.execPath, '-e',
+      'const range = require("node:fs").readFileSync("date-range.txt", "utf8"); console.log(range); if (range !== "monthly") process.exitCode = 1'],
+  }) as Promise<{ id: string; passed: boolean }>
+  writeFileSync(fixtureFile, 'wrong range')
+  fleet.finish(thread)
+  const failed = await verify()
+  assert.equal(failed.passed, false)
+  const correction = chief.memory.record({
+    project, issue: issue.id, thread, kind: 'note', text: 'Correction restores the monthly range.',
+  })
+  writeFileSync(fixtureFile, 'monthly')
+  const passed = await verify()
+  assert.equal(passed.passed, true)
+  await chief.tool({
+    op: 'close', issue: issue.id, generation: current, receipt: passed.id,
+    text: 'The corrected range now matches the documented contract.',
+  })
+
+  const id = randomUUID()
+  fleet.loseNext = 'after dispatch'
+  await assert.rejects(chief.requestBriefing(id), /Acknowledgement lost/)
+  const first = chief.view().briefing!
+  assert.equal(first.id, id)
+  assert.equal(first.partial, false)
+  assert.ok(first.evidence.every((source) => !source.reviewed))
+  const shown = first.evidence.map((source) => source.id)
+  assert.ok([...notes, note, correction, report].every((source) => shown.includes(source)))
+  const call = fleet.calls.find((command) => command.id === id)!
+  assert.equal(call.action.type, 'reply')
+  const synthesis = JSON.parse(call.action.text.split('Grouped briefing evidence:\n')[1])
+  const csv = synthesis.groups.find((group: { objective: string }) => group.objective === issue.id)
+  const closure = first.evidence.find((source) => source.kind === 'closure')!
+  const failedSource = first.evidence.find((source) => source.ref === failed.id)!
+  assert.deepEqual(
+    csv.timeline.filter((source: { id: number }) => [report, failedSource.id, correction, closure.id].includes(source.id))
+      .map((source: { id: number }) => source.id),
+    [report, failedSource.id, correction, closure.id],
+  )
+  assert.equal(csv.timeline.at(-1).ref, passed.id)
+  assert.match(csv.timeline.at(-1).excerpt, /Verification passed/)
+  assert.match(csv.timeline.at(-1).closureExplanation, /documented contract/)
+  const documentation = synthesis.groups.find((group: { objective: string }) => group.objective === 'docs-format')
+  assert.equal(documentation.sourceCount, notes.length)
+  assert.equal(documentation.asksAtCapture[0].text, 'Which locale should the examples use?')
+  assert.ok(synthesis.groups.some((group: { objective: string }) => group.objective === 'cache'))
+  assert.doesNotMatch(call.action.text, /Intervening revision 40/)
+  assert.ok(call.action.text.length < 12000)
+
+  const late = chief.memory.record({
+    project, issue: issue.id, kind: 'note', text: 'A new export fixture arrived after capture.',
+  })
+  const restarted = f.restart()
+  await restarted.requestBriefing(id)
+  assert.equal(fleet.calls.filter((command) => command.id === id).length, 1)
+  assert.equal(fleet.thread(session).messages.find((message) => message.id === id)?.role, 'user')
+  assert.deepEqual(restarted.view().briefing, first)
+  await assert.rejects(restarted.reviewBriefing(id, [...shown, late]), /displayed/)
+  await restarted.reviewBriefing(id, [closure.id])
+  assert.ok(restarted.view().briefing!.evidence.find((source) => source.id === closure.id)?.reviewed)
+  assert.ok(restarted.view().briefing!.evidence.some((source) => !source.reviewed))
+  await restarted.reviewBriefing(id, shown)
+  assert.ok(restarted.view().briefing!.evidence.every((source) => source.reviewed))
+
+  const second = (await restarted.requestBriefing(randomUUID())).briefing!
+  assert.deepEqual(second.evidence.filter((source) => !source.context).map((source) => source.id), [late])
+  assert.ok(second.evidence.some((source) => source.context && source.reviewed))
+})
+
+test('only a scoped, bound receipt supports a verified outcome after its thread disappears', async (t) => {
+  const f = fixture(t)
+  const { chief, fleet } = f
+  const session = await supervisor(chief)
+  const issue = await create(chief, 'Keep the verified outcome')
+  const current = await generation(chief)
+  const { thread } = await assign(chief, issue, current)
+  fleet.finish(thread)
+  const receipt = await chief.tool({
+    op: 'verify', issue: issue.id, generation: current,
+    argv: [process.execPath, '-e', 'console.log("Actual CLI test result")'],
+  }) as { id: string; passed: boolean }
+  assert.equal(receipt.passed, true)
+  const actual = chief.memory.search('Actual CLI test result', [project])[0]
+  const forged = chief.memory.record({ ...actual, key: undefined, thread: session })
+  const parent = environment + '/parent'
+  const grandparent = environment + '/grandparent'
+  const root = environment + '/root'
+  const worker = fleet.thread(thread)
+  fleet.remote.set(parent, { ...worker, id: parent, parentId: grandparent, rootId: root })
+  fleet.remote.set(grandparent, { ...worker, id: grandparent, parentId: root, rootId: root })
+  worker.parentId = parent
+  worker.rootId = root
+  await chief.tool({ op: 'close', issue: issue.id, generation: current, receipt: receipt.id, text: 'Closure narrative' })
+  const first = (await chief.requestBriefing(randomUUID())).briefing!
+  const closed = first.evidence.find((source) => source.label === 'Verified outcome and closure')!
+  assert.equal(closed.url, fleet.thread(thread).url)
+  assert.equal(closed.explanation, 'Closure narrative')
+  assert.doesNotMatch(closed.text, /Closure narrative/)
+  assert.equal(first.evidence.find((source) => source.id === forged)?.label, 'Recorded note')
+
+  fleet.remote.delete(thread)
+  fleet.remote.delete(parent)
+  fleet.remote.delete(grandparent)
+  await chief.tool({ op: 'briefing', ref: first.id })
+  const recovered = chief.view().briefing!
+  const local = recovered.evidence.find((source) => source.id === closed.id)!
+  assert.equal(local.label, 'Verified outcome and closure · Local receipt only')
+  assert.match(local.text, /Actual CLI test result/)
+  assert.doesNotMatch(local.text, /Closure narrative/)
+  assert.equal(local.thread, undefined)
+  assert.equal(local.url, undefined)
+  assert.equal(local.explanation, undefined)
+  assert.equal(recovered.evidence.some((source) => source.id === actual.id), false)
+
+  chief.store.set('prefs', { ...chief.store.prefs(), excludedThreads: [grandparent] })
+  await assert.rejects(chief.tool({ op: 'briefing', ref: first.id, source: closed.id }), /unavailable/)
+  const filtered = chief.view().briefing!
+  assert.equal(filtered.scopeChanged, true)
+  assert.equal(filtered.evidence.some((source) => source.id === closed.id), false)
+  await chief.reviewBriefing(first.id, [closed.id])
+  const untouched = chief.store.db.prepare('select reviewed from chief_memory where id = ?').get(closed.id)
+  assert.equal(untouched?.reviewed, 0)
+})
+
 for (const loss of ['before dispatch', 'after dispatch'] as const) {
   test('restart recovers a worker launch interrupted ' + loss, async (t) => {
     const f = fixture(t)

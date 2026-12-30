@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
+import { ChiefBriefings } from './chief-briefing.js'
+import { briefingOverview, briefingPrompt } from './chief-briefing-synthesis.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
 import type { Fleet } from './fleet.js'
@@ -16,7 +18,7 @@ type Delivery = {
   id: string
   target: Target
   action: Action
-  origin: 'owner' | 'event' | 'worker'
+  origin: 'owner' | 'event' | 'worker' | 'briefing'
   issue?: string
   generation: number
   criteria?: string
@@ -50,6 +52,7 @@ const error = (e: unknown) => redact((e as Error).message)
 export class Chief {
   memory: ChiefMemory
   verification: Verification
+  private briefings: ChiefBriefings
   socket: string
   private tail = Promise.resolve()
   private live?: Thread
@@ -65,6 +68,7 @@ export class Chief {
   ) {
     this.memory = new ChiefMemory(store)
     this.verification = new Verification(store)
+    this.briefings = new ChiefBriefings(store, this.memory, this.verification, fleet, () => this.online)
     this.socket = join(home, 'chief.sock')
     store.db.exec(`
       create table if not exists deliveries(id text primary key, body text not null);
@@ -195,6 +199,15 @@ export class Chief {
       }
       this.permitted(t, '')
     }
+    let action = a
+    if (d.origin === 'briefing' && a.type === 'reply') {
+      try {
+        action = { ...a, text: briefingPrompt(this.briefings.forDelivery(id, t.id)) }
+      } catch (e) {
+        this.reject(d, error(e))
+        throw new Rejected(error(e))
+      }
+    }
     if (d.origin === 'worker' && a.type !== 'stop') {
       const link = this.links.find((l) => l.project === t.projectId && l.issue === d.issue)!
       const bd = this.tracker(link.project)
@@ -215,7 +228,7 @@ export class Chief {
       if (i.status === 'open') await bd.claim(i.id, link.actor)
     }
     try {
-      await this.fleet.send(t, a, id)
+      await this.fleet.send(t, action, id)
       d.sent = true
       this.save(d)
     } catch (e) {
@@ -226,7 +239,12 @@ export class Chief {
     }
   }
   private async refresh() {
-    await this.fleet.refresh()
+    try {
+      await this.fleet.refresh()
+    } catch (e) {
+      this.online = false
+      throw e
+    }
     this.online = this.fleet.canAct
     if (!this.online) throw Error('T3 operate access unavailable')
     if (!this.session) return
@@ -245,6 +263,23 @@ export class Chief {
     }
     if (this.live?.revision !== row.revision) this.live = await this.fleet.read(row.id)
     this.observe(this.live)
+  }
+  private closureAncestry(thread: Thread) {
+    const known = new Map(this.fleet.threads.map((row) => [row.id, row]))
+    const ancestors = new Set(thread.rootId ? [thread.rootId] : [])
+    const visited = new Set([thread.id])
+    let child = thread
+    while (child.parentId) {
+      const id = child.parentId
+      ancestors.add(id)
+      if (visited.has(id)) return { ancestors: [...ancestors], ancestryComplete: false }
+      if (id === thread.rootId) return { ancestors: [...ancestors], ancestryComplete: true }
+      visited.add(id)
+      const parent = known.get(id)
+      if (!parent) return { ancestors: [...ancestors], ancestryComplete: false }
+      child = parent
+    }
+    return { ancestors: [...ancestors], ancestryComplete: !thread.rootId && !child.rootId }
   }
   private observe(t: Thread, issue?: string) {
     for (const m of t.messages) {
@@ -293,6 +328,7 @@ export class Chief {
       messages,
       error: this.lastError,
       summary: project ? this.memory.summary(project) : '',
+      briefing: this.briefings.latest(this.session),
     }
   }
   editSummary(text: string) {
@@ -304,11 +340,49 @@ export class Chief {
       this.memory.record({ project, kind: 'summary edit', text })
     })
   }
+  requestBriefing(id: string) {
+    return this.serial(async () => {
+      if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error('Expected a command UUID')
+      await this.refresh()
+      if (!this.live) throw Error('Open the Astra conversation before requesting a briefing')
+      const previous = this.deliveries.find((d) => d.id === id)
+      if (previous) {
+        if (previous.origin !== 'briefing') throw Error('Command ID already used')
+        await this.deliver(previous)
+        if (previous.rejected) throw new Rejected(previous.rejected)
+      } else if (!this.briefings.exists(id, this.session)) {
+        const target = this.fleet.target(this.project, this.cwd, 'astra')
+        target.id = this.session
+        let delivery: Delivery | undefined
+        this.transaction(() => {
+          const packet = this.briefings.capture(id, target.id)
+          if (!packet.evidence.length && !packet.groups.some((group) => group.asks.length)) return
+          delivery = {
+            id, target, origin: 'briefing', generation: this.generation,
+            action: { type: 'reply', text: '', when: 'next' },
+          }
+          this.store.set('owner/' + id, 'Get a briefing since my last review.')
+          this.save(delivery)
+        })
+        if (delivery) await this.deliver(delivery)
+      }
+      await this.refresh()
+      return this.view()
+    })
+  }
+  reviewBriefing(id: string, ids: unknown) {
+    return this.serial(async () => {
+      await this.refresh()
+      this.briefings.review(id, this.session, ids)
+      return this.view()
+    })
+  }
   owner(text: string, id: string) {
     return this.serial(async () => {
       required(text)
       if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error('Expected a command UUID')
       await this.refresh()
+      if (this.briefings.exists(id, this.session)) throw Error('Command ID already used')
       const previous = this.deliveries.find((d) => d.id === id)
       if (previous) {
         if (previous.origin !== 'owner' || this.store.get('owner/' + id, '') !== redact(text))
@@ -423,6 +497,13 @@ export class Chief {
     const prepared = await this.serial(async () => {
       await this.refresh()
       if (!this.live) throw Error('No active supervisor conversation')
+      if (r.op === 'briefing') {
+        const packet = this.briefings.open(required(r.ref), this.session)
+        if (r.source === undefined) return { result: briefingOverview(packet, true) }
+        const result = packet.evidence.find((entry) => entry.id === r.source)
+        if (!result) throw Error('Source unavailable in this briefing')
+        return { result }
+      }
       const project = r.project || this.project
       const bd = this.tracker(project)
       const { op } = r
@@ -678,8 +759,9 @@ export class Chief {
       if (op === 'verify' && Array.isArray(r.argv)) return { subject, thread: row.id }
       if (op === 'close') {
         const receipt = this.verification.require(subject, required(r.receipt))
+        const explanation = required(r.text)
         const evidence =
-          required(r.text) +
+          explanation +
           '\n' +
           row.url +
           '\n' +
@@ -690,13 +772,15 @@ export class Chief {
           receipt.id +
           (round ? '\n' + stamp({ ...round, disposed: true }) : '')
         await bd.close(issue, link.actor, evidence)
-        this.memory.record({
-          project,
-          issue,
-          thread: row.id,
-          kind: 'verified',
-          text: evidence,
-          ref: receipt.id,
+        this.transaction(() => {
+          this.verification.recordClosure(receipt.id, row.id, redact(evidence), {
+            explanation: redact(explanation),
+            ...this.closureAncestry(row),
+          })
+          this.memory.record({
+            project, issue, thread: row.id, kind: 'verified', text: evidence, ref: receipt.id,
+            key: 'verification-closed/' + receipt.id,
+          })
         })
         this.consume(project, issue, 'verified/' + receipt.id)
         return { result: { closed: issue, evidence } }
@@ -704,7 +788,7 @@ export class Chief {
       throw Error('Unknown operation or missing arguments')
     })
     if (!prepared.subject) return prepared.result
-    const receipt = await this.verification.run(prepared.subject, r.argv!)
+    const receipt = await this.verification.run(prepared.subject, r.argv!, prepared.thread)
     this.memory.record({
       project: receipt.project,
       issue: receipt.issue,

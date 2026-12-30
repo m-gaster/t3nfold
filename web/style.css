@@ -342,6 +342,16 @@ dialog.chief[open]{margin:0 0 0 auto;width:min(620px,100vw);height:100dvh;max-wi
 .chiefSummary .act{margin:6px 0;gap:10px}
 .chiefSummary .note{max-height:16dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .chiefSummary .act :is(.primary,.quiet){min-height:40px;padding:0 18px}
+.chiefBriefing{padding:8px 0;border-bottom:1px solid var(--line)}
+.briefingActions{display:flex;flex-wrap:wrap;gap:4px 20px}
+.briefingActions button{min-height:32px}
+.briefingSources{max-height:27dvh;overflow:auto;overscroll-behavior:contain;font-size:.9rem;color:var(--sub);overflow-wrap:anywhere}
+.briefingSources p{margin:6px 0}
+.briefingSources details{padding:6px 0}
+.briefingSources summary{cursor:pointer;color:var(--ink)}
+.briefingSources .sourceText{white-space:pre-wrap;color:var(--ink)}
+.briefingGroup>summary{font-weight:600}
+.briefingGroup>details{margin-left:14px}
 .chief article{margin-bottom:22px}
 .chief article p{color:var(--ink)}
 .chief article p strong{font-size:inherit}

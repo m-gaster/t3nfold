@@ -30,7 +30,10 @@ const thread = (id, title, status, text, extra = {}) => ({
     turnItems: extra.item ? [{ requestId: extra.request.id, ...extra.item }] : [],
   },
 })
-export async function startT3(home) {
+export async function startT3(home, projects = [
+  { id: 'p', title: 'Sample app', workspaceRoot: '/sample' },
+  { id: 'docs', title: 'Documentation', workspaceRoot: '/docs' },
+]) {
   const threads = [
     thread('approve', 'Ship the CSV export', 'waiting', 'The export is ready and tests passed.', {
       age: 40,
@@ -75,6 +78,19 @@ export async function startT3(home) {
   }
   const calls = []
   const fixture = { calls, scopes: ['orchestration:read', 'orchestration:operate'], fail: '' }
+  fixture.clearPending = (id) => {
+    const t = threads.find((t) => t.row.id === id)
+    t.row.pendingRuntimeRequest = undefined
+    t.row.status = 'completed'
+    t.row.updatedAt = at(0)
+  }
+  fixture.assistantReply = (id, text) => {
+    const t = threads.find((t) => t.row.id === id)
+    t.projection.messages.push({ id: id + '/answer/' + t.row.itemCount, role: 'assistant', createdBy: 'agent', text, createdAt: at(0) })
+    t.row.status = 'completed'
+    t.row.itemCount++
+    t.row.updatedAt = at(0)
+  }
   // Sample app has the latest update, but Documentation has the latest user message.
   fixture.conflictingOrder = () => {
     for (const { row } of threads) {
@@ -89,8 +105,15 @@ export async function startT3(home) {
   const apply = ({ tag, payload: c }) => {
     calls.push({ tag, ...c })
     if (fixture.fail === 'reject') return { message: 'This thread cannot take that right now.' }
-    if (tag === 'orchestration.launchThread')
-      return void threads.push(thread(c.threadId, c.title, 'running', 'Starting.', { projectId: c.projectId }))
+    if (tag === 'orchestration.launchThread') {
+      const t = thread(c.threadId, c.title, 'running', 'Starting.', { projectId: c.projectId })
+      Object.assign(t.row, { modelSelection: c.modelSelection, providerInstanceId: c.modelSelection.instanceId, runtimeMode: c.runtimeMode })
+      t.projection.messages = [{
+        id: c.initialMessage.messageId, role: 'user', createdBy: 'user', text: c.initialMessage.text, createdAt: at(0),
+      }]
+      threads.push(t)
+      return
+    }
     const t = threads.find((t) => t.row.id === c.threadId)
     if (!t) return { message: 'Unknown thread' }
     if (c.type === 'thread.settle') {
@@ -132,7 +155,7 @@ export async function startT3(home) {
       '/api/auth/websocket-ticket': { ticket: 'fixture' },
       '/api/orchestration/shell': {
         snapshotSequence: 1,
-        projects: [{ id: 'p', title: 'Sample app', workspaceRoot: '/sample' }, { id: 'docs', title: 'Documentation', workspaceRoot: '/docs' }],
+        projects,
         threads: threads.map((t) => t.row),
       },
     }[path] ?? (path.endsWith('/threads/ask') ? {projection: history} : id && { projection: threads.find((t) => t.row.id === id).projection })

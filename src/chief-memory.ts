@@ -119,6 +119,25 @@ export class ChiefMemory {
     `).run(through, ...this.scope(projects).map((ids) => JSON.stringify(ids)))
   }
 
+  briefingEntries(projects: string[], threads: Record<string, string>, ids?: number[]): Entry[] {
+    const [allowed, hidden] = this.scope(projects).map((scope) => JSON.stringify(scope))
+    return this.store.db.prepare(`
+      select ${columns} from chief_memory where ${inScope}
+      and (thread is null or kind = 'verified' or exists (
+        select 1 from json_each(?) where key = chief_memory.thread and value = chief_memory.project
+      ))
+      and kind <> 'response'
+      and (? is null or id in (select value from json_each(?)))
+      order by id
+    `).all(allowed, hidden, JSON.stringify(threads), ids ? 1 : null, JSON.stringify(ids ?? [])).map(entry)
+  }
+
+  reviewEntries(ids: number[]) {
+    this.store.db.prepare(`
+      update chief_memory set reviewed = 1 where id in (select value from json_each(?))
+    `).run(JSON.stringify(ids))
+  }
+
   recent(projects: string[], limit = 20): Entry[] {
     return this.store.db.prepare(`
       select ${columns} from chief_memory where ${inScope} order by id desc limit ?
