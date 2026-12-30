@@ -45,6 +45,13 @@ export type Thread = {
   pending: Pending[]
   messages: Message[]
 }
+/** What an action needs to know about the thread it is sent to. */
+export type Target = Pick<
+  Thread,
+  'id' | 'environmentId' | 'projectId' | 'cwd' | 'repo' | 'branch' | 'launch'
+>
+// `start` is where a new chat goes. It is absent until T3 has a model to start it with.
+export type Project = { id: string; name: string; start?: Target }
 export type State =
   'working' | 'decision' | 'approval' | 'review' | 'blocked' | 'error' | 'completed' | 'update' | 'uncertain'
 export type Rules = { delegate: boolean; review: boolean; always: string[]; reviewer: string }
@@ -100,7 +107,7 @@ export type Snapshot = {
   history: Decision[]
   supervisor: string
   tasks: Task[]
-  projects: { id: string; name: string }[]
+  projects: Project[]
   threads: { id: string; title: string; projectId: string }[]
   prefs: Preferences
   online: boolean

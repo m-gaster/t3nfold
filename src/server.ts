@@ -81,11 +81,13 @@ createServer(async (req, res) => {
         if (data.excludedProjects || data.excludedThreads) void observer.sync()
         return end(200, observer.snapshot())
       }
-      if (path === '/api/act') {
+      if (path === '/api/act' || path === '/api/new') {
         const task = observer.tasks.get(data.id)
-        if (!task || !/^[\w-]{36}$/.test(data.command)) return end(404, null)
+        const text = typeof data.text === 'string' && data.text.trim()
+        if (!(path === '/api/new' ? text : task) || !/^[\w-]{36}$/.test(data.command)) return end(404, null)
         try {
-          await observer.act(task, check(task, data.action), data.command)
+          if (path === '/api/new') await observer.launch(data.project, text, data.command)
+          else await observer.act(task!, check(task!, data.action), data.command)
         } catch (e) {
           return end(e instanceof Rejected ? 409 : 502, { error: (e as Error).message })
         }
