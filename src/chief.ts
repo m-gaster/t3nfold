@@ -1154,8 +1154,9 @@ export class Chief {
     if (i.assignee && i.assignee !== link.actor) throw Error(issue + ' is assigned to another actor')
     const marker = this.pauseOf(project, i)
     if (!marker) throw Error(issue + ' was deferred outside t3nfold. Leave it to the owner.')
-    if (!this.authority.since(owner, marker.entry))
-      throw Error('Cite an owner message sent after the pause')
+    const reply = this.authority.since(owner, marker.entry)
+    if (!reply) throw Error('Cite an owner message sent after the pause')
+    if (declines(reply.text)) throw Error('The owner declined to resume this')
     const text = `Resumed: ${required(r.text)}\nOwner: ${this.authority.quote(owner)}`
     const status = i.assignee ? 'in_progress' : 'open'
     this.current(r)
