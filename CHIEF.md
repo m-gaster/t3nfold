@@ -30,6 +30,17 @@ Freeze verification status and coverage at capture. For open work, use only the 
 
 A gap in active coverage (`tracker`, `issue`, `worker`, `conversation`, `updates`, `delivery`) prevents a quiet answer and clears when that part is next read. Incomplete history is separate. It qualifies the heading until the lost conversation returns, and nothing dismisses it. Excluded projects and threads are left out before either is worked out, and no message mentions them. See [EXPERIENCE.md](EXPERIENCE.md).
 
+## Observed coverage gaps (t3nfold-b7c)
+
+The first refresh of each timed check can leave two kinds of record. Only the service writes `coverage gap` and `coverage confirmed`. Each episode has one of each at most, joined by an opaque `ref`. The text is fixed and holds no error, cause or duration. Nothing is added for time before the first failed check.
+
+- **T3 access**, saved for the project without a thread. It opens when T3 cannot be listed or gives no operate access, and ends when T3 is listed with it. A replacement conversation in the same project can end it.
+- **Astra's conversation**, saved with its thread. It opens only after good access, when the conversation is missing from the list or its own detail or history fails. A failed list inside that read is unknown and records nothing. It ends only when the same conversation, at its original destination, is read or still has the revision that was last read. A replacement never ends it.
+
+The stored settings decide what can be recorded, so a cold start with T3 down still leaves a record: the project has an enrolled issue, the conversation has its original launch in that project, it is not in manual mode, and neither it nor a recorded parent is excluded. This is checked again right before each write. A result that a later refresh overtook is ignored. The record and the marker of the open episode are saved in one transaction.
+
+Briefings show these records while the conversation is unavailable, without a link to it. Exclusions still hide them. A new confirmation brings back its reviewed gap as background. They wake nobody and send nothing.
+
 ## Operational contract after review
 
 The server is the only dispatcher. Astra submits high-level operations over a local Unix socket. The server serializes assignment intent, claim, dispatch and acknowledgement, renews leases on active managed work, and reconciles on startup, change and timer. Its SQLite attempt ledger records observations, not desired issue states. A claim uses one unique identity per assignment, retained across corrections. Never steal a foreign or expired claim. Revalidate the issue, owner instruction generation, allowed project, exclusion, mode and always-ask rules before dispatch and closure. No automatic permission approvals. The existing routine-command gate thus cannot become a blanket permission. The shell and T3 are trusted local tools, not a security boundary. Keep the running build separate from self-editing workers.

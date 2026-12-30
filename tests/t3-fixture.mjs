@@ -77,7 +77,7 @@ export async function startT3(home, projects = [
       result: 'The monthly report covers the last 30 days.', completedAt: at(25)}],
   }
   const calls = []
-  const fixture = { calls, scopes: ['orchestration:read', 'orchestration:operate'], fail: '' }
+  const fixture = { calls, scopes: ['orchestration:read', 'orchestration:operate'], fail: '', absent: new Set() }
   fixture.clearPending = (id) => {
     const t = threads.find((t) => t.row.id === id)
     t.row.pendingRuntimeRequest = undefined
@@ -170,7 +170,7 @@ export async function startT3(home, projects = [
       '/api/orchestration/shell': {
         snapshotSequence: 1,
         projects,
-        threads: threads.map((t) => t.row),
+        threads: threads.map((t) => t.row).filter((row) => !fixture.absent.has(row.id)),
       },
     }[path] ?? (path.endsWith('/threads/ask') ? {projection: history} : id && { projection: threads.find((t) => t.row.id === id).projection })
     res.writeHead(body ? 200 : 404, { 'content-type': 'application/json' })
