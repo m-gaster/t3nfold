@@ -1,6 +1,6 @@
 # Relay
 
-A companion to the local T3 Code desktop app. Open [Relay](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Relay acts only when you press a button. **Discuss privately** and **Voice** never send anything to an agent.
+A companion to the local T3 Code desktop app. Open [Relay](http://127.0.0.1:4189/) to see one decision at a time and act on it: approve, reject, answer, reply, stop, redirect or delegate. Configured supervision can also act while the browser is closed. **Discuss privately** and **Voice** never send anything to an agent.
 
 ## Start
 
@@ -26,11 +26,31 @@ Relay reads the file on each request and shows the action buttons within 30 seco
 1. **Focus** holds the selected decision while other work changes. **Next item** moves on. **Later** puts it aside for four hours. Use **Inbox → Later** to bring it back early.
 2. **Inbox** previews on hover or keyboard focus. Tap a row on narrow screens to preview. **Running** shows active work. **All** includes settled threads and uncertain updates.
 3. **Approve** and **Reject** decide the one request on screen. The headline summarizes what it allows and the box shows the exact text. **Answer** opens the agent's questions. **Reply** sends an instruction and starts an idle agent. For a running task, **Redirect** delivers it now or after the current turn, and **Stop** ends the run and holds queued messages. **Delegate** starts a new T3 thread with the same model, permissions and folder. It does not inherit the conversation. Replies appear in the new thread.
-4. **Context** opens the suggested next step and shadow classification. **See details and evidence** shows the source excerpts, branch and working directory. **Discuss privately** keeps a separate conversation and draft for each task. Opening a discussion fetches available context for older settled work.
+4. **Context** opens the suggested next step, thread mode and latest decision. **See details and evidence** shows the source excerpts, branch and working directory. **Discuss privately** keeps a separate conversation and draft for each task. Opening a discussion fetches available context for older settled work.
 5. **… → Projects, threads and priority** controls what appears. Turning an item off drops its Relay summary and copied source. Titles remain in preferences so you can switch it back on. Local discussions and drafts are retained.
-6. **Autonomy** simulates routing only. No model is contacted for a second opinion. **Voice** uses an independent cursor, typed commands and a local browser voice if available. There is no microphone or remote speech service.
+6. **Autonomy** controls supervision and shows decision history. **Voice** uses an independent cursor, typed commands and a local browser voice if available. There is no microphone or remote speech service.
 
 Press **I** for Inbox, **J/K** for next or previous, **R** to reply or answer, **C** for Discuss, **D** for details, **L** for Later, **V** for Voice, **T** for the original thread, and **?** for help. Command-K searches.
+
+### Supervision
+
+Open the mode control in the header to choose the default. Under **Projects and threads**, choose a project or a single conversation. A thread setting wins over its project, which wins over the default. Choose the inherited option to remove an override. **Context** also lets you change the current thread directly. These settings persist across restarts.
+
+- **Manual** leaves every decision to you.
+- **Supervised** is the default. It handles routine questions and checks within the goal. Product decisions and unclear requests come to you.
+- **Autonomous** also lets the supervisor make product decisions when confident.
+
+Standing instructions guide the model. **Always ask me about** matches phrases without regard to case. See **History** for decisions, reasons and delivery problems. A review marked complete leaves the Relay inbox without settling the original T3 thread. Delegation starts a separate thread in the same project, which inherits the project's mode.
+
+Automatic action needs both an operating grant and a locally installed Ollama supervisor. With Ollama running, start Relay with the following command using your chosen model name.
+
+```sh
+RELAY_SUPERVISOR=gemma4:e2b-it-q4_K_M npm start
+```
+
+This enables supervision for existing open requests as well as new ones, even with no browser open. Set any Manual overrides before enabling it. An unset supervisor or a read-only grant pauses automatic action. The separate `RELAY_MODEL` setting below controls summaries and private discussion only.
+
+Relay can answer questions, send instructions, delegate, review reports and approve routine checks or file reads. Other permissions, private requests, production changes and irreversible operations require a person. The supervisor reads conversation excerpts, not the repository. It can misinterpret a request, and even a test script may have side effects. Keep production approval enforced separately in your deployment system. Relay cannot control actions an agent can already perform independently.
 
 ### Optional local language model
 

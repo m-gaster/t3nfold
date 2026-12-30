@@ -18,7 +18,7 @@ let server, browser
 async function start() {
   // HOME points at the fixture, so this Relay cannot find the real T3.
   server = spawn(process.execPath, ['--experimental-sqlite', 'build/src/server.js'], {
-    env: { ...process.env, HOME: home, RELAY_MODEL: '', RELAY_HOME: home, RELAY_PORT: '4197' },
+    env: { ...process.env, HOME: home, RELAY_MODEL: '', RELAY_SUPERVISOR: '', RELAY_HOME: home, RELAY_PORT: '4197' },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   await Promise.race([
@@ -117,6 +117,127 @@ try {
   await key('c')
   await p.waitForFunction(() => document.querySelector('textarea')?.value === 'kept draft')
   await key('Escape')
+  await key('j')
+  // Supervision: the default, project and thread overrides, reset, and rules survive a restart. Nothing is sent.
+  const nav = p.locator('.autonomyNav')
+  const supervision = async () => (await state()).prefs.supervision
+  const openAutonomy = async (tab) => {
+    await nav.click()
+    if (tab) await press(tab)
+  }
+  const save = async () => {
+    const saved = p.waitForResponse((r) => r.url().endsWith('/api/prefs'))
+    await press('Save')
+    assert.equal((await saved).status(), 200)
+  }
+  assert.equal(await nav.innerText(), 'Supervised (paused)')
+  await openAutonomy()
+  assert.ok(await p.getByRole('radio', { name: /^Supervised/ }).isChecked())
+  await p.locator('.pauseNotice', { hasText: 'No supervisor model is set up' }).waitFor()
+  await shot('autonomy-paused')
+  await p.getByRole('radio', { name: /^Manual/ }).check()
+  await p.getByLabel('Standing instructions').fill('Keep changes small.')
+  await p.getByLabel('Always ask me about').fill('pricing\n\n migration ')
+  await press('Projects and threads')
+  const project = p.getByLabel('Mode for project Sample app')
+  const thread = p.getByLabel('Mode for thread Update the import guide')
+  assert.equal(await thread.locator('option:checked').innerText(), 'Default: Manual')
+  await project.selectOption('autonomous')
+  assert.equal(await thread.locator('option:checked').innerText(), 'Project: Autonomous')
+  await thread.selectOption('supervised')
+  await shot('autonomy-overrides')
+  await save()
+  assert.equal(await nav.innerText(), 'Manual')
+  await stop()
+  await start()
+  await p.reload()
+  await shows('delete files')
+  assert.deepEqual(await supervision(), {
+    mode: 'manual',
+    projects: { p: 'autonomous' },
+    sessions: { 'fixture/run': 'supervised' },
+    instructions: 'Keep changes small.',
+  })
+  assert.deepEqual((await state()).prefs.rules.always, ['pricing', 'migration'])
+  await key('d')
+  const own = p.getByLabel('Mode for this thread')
+  assert.equal(await own.locator('option:checked').innerText(), 'Project: Autonomous')
+  await own.selectOption('manual')
+  await p.waitForTimeout(300)
+  assert.equal((await supervision()).sessions['fixture/reject'], 'manual')
+  await key('Escape')
+  // A change Relay refuses is undone on screen.
+  await p.route('**/api/prefs', (r) => r.fulfill({ status: 400, json: null }))
+  await openAutonomy()
+  await p.getByRole('radio', { name: /^Autonomous/ }).check()
+  await press('Save')
+  await said('not saved')
+  await nav.filter({ hasText: 'Manual' }).waitFor()
+  await p.unroute('**/api/prefs')
+  await openAutonomy('Projects and threads')
+  await project.selectOption('')
+  await thread.selectOption('')
+  await p.getByLabel('Mode for thread Clean up old builds').selectOption('')
+  await press('Mode')
+  await p.getByRole('radio', { name: /^Supervised/ }).check()
+  await save()
+  const reset = await supervision()
+  assert.deepEqual([reset.mode, reset.projects, reset.sessions], ['supervised', {}, {}])
+  // An active supervisor and its history, shown from sample data without running a model.
+  await p.route('**/api/state*', async (r) =>
+    r.fulfill({
+      json: {
+        ...(await state()),
+        supervisor: 'sample-model',
+        history: [
+          {
+            at: new Date().toISOString(),
+            id: 'fixture/reject',
+            title: 'Clean up old builds',
+            mode: 'supervised',
+            action: 'Needs you',
+            reason: 'This may affect production, private information or existing data.',
+          },
+          {
+            at: new Date(Date.now() - 3600000).toISOString(),
+            id: 'fixture/run',
+            title: 'Update the import guide',
+            mode: 'autonomous',
+            action: 'Replied',
+            reason: 'The guide’s existing section order already answers the question.',
+          },
+        ],
+      },
+    }),
+  )
+  await p.reload()
+  await shows('delete files')
+  assert.equal(await nav.innerText(), 'Supervised')
+  await key('d')
+  await p.locator('.decision', { hasText: 'Needs you' }).waitFor()
+  await shot('thread-mode')
+  await key('Escape')
+  await press('Context')
+  await p.locator('.miniReview', { hasText: 'Last decision: Needs you.' }).waitFor()
+  await shot('focus-context')
+  await key('Escape')
+  await openAutonomy()
+  await p.getByText('Supervisor model: sample-model').waitFor()
+  await shot('autonomy')
+  await p.setViewportSize({ width: 390, height: 844 })
+  await shot('autonomy-mobile')
+  await press('Projects and threads')
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await shot('autonomy-overrides-mobile')
+  await p.setViewportSize({ width: 1360, height: 850 })
+  await press('History')
+  assert.equal(await p.locator('.decision').count(), 2)
+  await shot('autonomy-history')
+  await key('Escape')
+  await p.unroute('**/api/state*')
+  await p.reload()
+  await shows('delete files')
+  await key('k')
   assert.equal(t3.calls.length, 0)
 
   // Approve and reject. A double click must not decide the request that takes its place.
@@ -218,7 +339,7 @@ try {
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   assert.deepEqual(errors, [])
   console.log(
-    'PASS navigation, origin checks, private chat, approve, reject, answer, reply, safe retry, redirect, delegate, stop, restart, read-only grant, mobile',
+    'PASS navigation, origin checks, private chat, supervision settings and history, approve, reject, answer, reply, safe retry, redirect, delegate, stop, restart, read-only grant, mobile',
   )
 } finally {
   await browser?.close()

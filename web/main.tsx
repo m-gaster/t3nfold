@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Action, Chat, Pending, Preferences, Rules, Snapshot, State, Task } from '../src/types.js'
+import type { Action, Chat, Decision, Mode, Pending, Preferences, Snapshot, State, Supervision, Task } from '../src/types.js'
 
 const stateNames: Record<State, string> = {
   approval: 'Needs approval',
@@ -21,6 +21,18 @@ const stateNames: Record<State, string> = {
   completed: 'Completed',
   update: 'Update',
   uncertain: 'Unclear',
+}
+const modeNames: Record<Mode, string> = {
+  manual: 'Manual',
+  supervised: 'Supervised',
+  autonomous: 'Autonomous',
+}
+const modes = Object.keys(modeNames) as Mode[]
+const modeNotes: Record<Mode, string> = {
+  manual: 'Every request comes to you.',
+  supervised:
+    'Relay handles routine requests that fit the thread’s goal. Product choices and anything unclear come to you.',
+  autonomous: 'Relay also makes product choices and settles unclear requests when it is confident.',
 }
 const attention: State[] = ['approval', 'decision', 'blocked', 'error', 'review']
 const laterHours = 4
@@ -71,27 +83,27 @@ function useSnapshot() {
   const doneTimer = useRef(0)
   const latest = useRef<Snapshot>(undefined)
   const writes = useRef(0)
+  const version = useRef('')
   const put = (s: Snapshot) => {
     latest.current = s
     setSnap(s)
   }
   useEffect(() => {
     let timer = 0,
-      stopped = false,
-      version = ''
+      stopped = false
     const poll = async () => {
       const before = writes.current
       try {
         const s = await serial('state', async () => {
-          const r = await fetch('/api/state?since=' + version)
+          const r = await fetch('/api/state?since=' + version.current)
           if (r.status === 401) {
             await fetch('/')
-            version = ''
+            version.current = ''
             throw Error('Session refreshed')
           }
           if (!r.ok) throw Error('Unavailable')
           const state = await r.json()
-          if (before === writes.current) version = r.headers.get('X-Relay-Version') ?? version
+          if (before === writes.current) version.current = r.headers.get('X-Relay-Version') ?? version.current
           return state as Snapshot | null
         })
         if (s && before === writes.current) put(s)
@@ -117,7 +129,10 @@ function useSnapshot() {
         setUnsaved(false)
         if (mine === writes.current) put(r)
       },
-      () => setUnsaved(true),
+      () => {
+        setUnsaved(true)
+        version.current = '' // the next poll replaces the unsaved change with what Relay really has
+      },
     )
   }
   const act: Act = async (task, action, message) => {
@@ -272,13 +287,66 @@ const Line = ({ title, note, children }: { title: string; note?: string; childre
     {children}
   </div>
 )
-const Route = ({ task }: { task: Task }) => (
-  <details className="lastReply policyNote">
-    <summary>{task.route}</summary>
-    <p>{task.reason}</p>
-    <p className="muted">Shadow mode. Relay never acts on this label by itself.</p>
-  </details>
+
+// Supervision
+
+const inherited = (s: Supervision, projectId: string) => s.projects[projectId] ?? s.mode
+const modeOf = (s: Supervision, t: Task) => s.sessions[t.id] ?? inherited(s, t.projectId)
+/** Why Relay cannot decide anything right now, whatever the mode. */
+const onHold = (s: Snapshot) =>
+  !s.online
+    ? 'T3 is offline.'
+    : !s.canAct
+      ? 'Relay can read T3 but not act in it.'
+      : !s.supervisor
+        ? 'No supervisor model is set up. See “Supervision” in the README.'
+        : ''
+const waiting = (s: Snapshot) => onHold(s) + ' Every request waits for you.'
+const modeLabel = (s: Snapshot, mode: Mode) =>
+  modeNames[mode] + (mode !== 'manual' && onHold(s) ? ' (paused)' : '')
+const modeNote = (s: Snapshot, mode: Mode) =>
+  mode !== 'manual' && onHold(s) ? waiting(s) : modeNotes[mode]
+function withMode(map: Record<string, Mode>, id: string, mode?: Mode) {
+  const { [id]: _, ...rest } = map
+  return mode ? { ...rest, [id]: mode } : rest
+}
+const ModeSelect = ({
+  label,
+  value,
+  from,
+  onChange,
+}: {
+  label: string
+  value?: Mode
+  from: string
+  onChange: (mode?: Mode) => void
+}) => (
+  <select
+    className={'mode' + (value ? ' set' : '')}
+    aria-label={label}
+    value={value ?? ''}
+    onChange={(e) => onChange((e.target.value || undefined) as Mode | undefined)}
+  >
+    <option value="">{from}</option>
+    {modes.map((m) => (
+      <option key={m} value={m}>
+        {modeNames[m]}
+      </option>
+    ))}
+  </select>
 )
+const DecisionLine = ({ entry: h }: { entry: Decision }) => (
+  <article className="decision">
+    <p>
+      <strong>{h.action}.</strong> {h.reason}
+    </p>
+    <small>
+      {new Date(h.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · {modeNames[h.mode]}
+    </small>
+  </article>
+)
+const fromProject = (s: Supervision, projectId: string) =>
+  (s.projects[projectId] ? 'Project: ' : 'Default: ') + modeNames[inherited(s, projectId)]
 
 // Focus
 
@@ -438,7 +506,6 @@ function Inbox({
         </>
       )}
       <T3Link task={t} />
-      <Route task={t} />
       <div className="actions">
         <button className="primary" onClick={() => select(t)}>
           Open task
@@ -546,8 +613,22 @@ function Inbox({
 
 // Context and discussion
 
-function Context({ task, discuss, onClose }: { task: Task; discuss: () => void; onClose: () => void }) {
+function Context({
+  task,
+  snap,
+  savePrefs,
+  discuss,
+  onClose,
+}: {
+  task: Task
+  snap: Snapshot
+  savePrefs: SavePrefs
+  discuss: () => void
+  onClose: () => void
+}) {
   const m = task.memory
+  const s = snap.prefs.supervision
+  const last = snap.history.find((h) => h.id === task.id)
   const prose = (
     [
       ['Initial context', m.original],
@@ -578,7 +659,22 @@ function Context({ task, discuss, onClose }: { task: Task; discuss: () => void; 
       <div className="details">
         <p>{task.brief}</p>
         <T3Link task={task} />
-        <Route task={task} />
+        <Line title="Mode for this thread" note={modeNote(snap, modeOf(s, task)) + " Changes save automatically."}>
+          <ModeSelect
+            label="Mode for this thread"
+            value={s.sessions[task.id]}
+            from={fromProject(s, task.projectId)}
+            onChange={(mode) =>
+              savePrefs({ supervision: { ...s, sessions: withMode(s.sessions, task.id, mode) } })
+            }
+          />
+        </Line>
+        {last && (
+          <section>
+            <h3>Last supervisor decision</h3>
+            <DecisionLine entry={last} />
+          </section>
+        )}
         {lists.map(([name, items]) => (
           <section key={name}>
             <h3>{name}</h3>
@@ -778,7 +874,7 @@ function Discussion({ task, context, onClose }: { task: Task; context: () => voi
   )
 }
 
-// Acting in T3. Every action here starts from a button press and names one thread.
+// Acting in T3 yourself. Every action here starts from a button press and names one thread.
 
 /** The request on screen: approvals first, matching the headline. */
 const asked = (t: Task) => t.pending.find((p) => p.kind === 'approval') ?? t.pending[0]
@@ -1087,24 +1183,33 @@ function Scope({ snap, savePrefs, onClose }: { snap: Snapshot; savePrefs: SavePr
 
 function Autonomy({
   snap,
-  queue,
   savePrefs,
   onClose,
 }: {
   snap: Snapshot
-  queue: Task[]
   savePrefs: SavePrefs
   onClose: () => void
 }) {
-  const [page, setPage] = useState<'Decisions' | 'Second opinion' | 'Open tasks'>('Decisions')
-  const [rules, setRules] = useState<Rules>(snap.prefs.rules)
-  const [always, setAlways] = useState(rules.always.join('\n'))
-  const set = (patch: Partial<Rules>) => setRules({ ...rules, ...patch })
-  const could = queue.filter((t) => t.route === 'Potentially delegatable').length
+  const saved = snap.prefs.supervision
+  const [page, setPage] = useState<'Mode' | 'Projects and threads' | 'History'>('Mode')
+  const [draft, setDraft] = useState(saved)
+  const [always, setAlways] = useState(snap.prefs.rules.always.join('\n'))
+  const [query, setQuery] = useState('')
+  const set = (patch: Partial<Supervision>) => setDraft({ ...draft, ...patch })
+  const match = (s: string) => s.toLowerCase().includes(query.trim().toLowerCase())
+  const projectName = (id: string) => snap.projects.find((x) => x.id === id)?.name ?? ''
+  // Saved exceptions come first. Sorting by the draft would move a row while it is being changed.
+  const first = <T extends { id: string }>(list: T[], map: Record<string, Mode>) =>
+    list.toSorted((a, b) => Number(!!map[b.id]) - Number(!!map[a.id]))
+  const projects = first(snap.projects, saved.projects).filter((x) => match(x.name))
+  const threads = first(snap.threads, saved.sessions).filter((x) =>
+    match(x.title + ' ' + projectName(x.projectId)),
+  )
+  const exceptions = Object.keys(saved.projects).length + Object.keys(saved.sessions).length
   return (
     <Dialog title="Autonomy" className="policy" onClose={onClose}>
       <div className="policyTabs tabs">
-        {(['Decisions', 'Second opinion', 'Open tasks'] as const).map((x) => (
+        {(['Mode', 'Projects and threads', 'History'] as const).map((x) => (
           <button
             key={x}
             aria-pressed={page === x}
@@ -1115,87 +1220,118 @@ function Autonomy({
           </button>
         ))}
       </div>
-      <div className="policyBody">
-        {page === 'Decisions' && (
+      {onHold(snap) && (
+        <div className="pauseNotice" role="status">
+          <strong>Supervision paused for all projects</strong>
+          <small>{onHold(snap)}</small>
+        </div>
+      )}
+      <div className="policyBody" key={page}>
+        {page === 'Mode' && (
           <>
-            <p className="policyLead">What could agents handle on their own?</p>
-            <p className="muted">
-              Shadow mode. Relay shows how it would route each decision and never acts on its own.
+            <fieldset className="modes">
+              <legend className="policyLead">Default mode for all projects</legend>
+              {modes.map((m) => (
+                <label key={m} className="choice">
+                  <input type="radio" name="mode" checked={draft.mode === m} onChange={() => set({ mode: m })} />
+                  <span>
+                    <strong>{modeNames[m]}</strong>
+                    <small>{modeNotes[m]}</small>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            <p className="assurance">
+              <Icon name="lock" size={16} />
+              <span>
+                Relay asks you about production changes, private requests and permanent data loss in every mode.
+              </span>
             </p>
-            <Line title="Flag work I could delegate" note="Questions with no risky action or tradeoff.">
-              <Flip
-                on={rules.delegate}
-                label="Flag work I could delegate"
-                onClick={() => set({ delegate: !rules.delegate })}
+            <div className="types">
+              <label htmlFor="instructions">
+                <strong>Standing instructions</strong>
+                <small>Relay follows these when it decides for you.</small>
+              </label>
+              <textarea
+                id="instructions"
+                rows={3}
+                placeholder="Prefer small changes. Keep existing wording."
+                value={draft.instructions}
+                onChange={(e) => set({ instructions: e.target.value })}
               />
-            </Line>
+            </div>
             <div className="types">
               <label htmlFor="always">
                 <strong>Always ask me about</strong>
-                <small>One topic per line.</small>
+                <small>
+                  One word or phrase per line. Relay asks you when a request contains that exact text.
+                </small>
               </label>
               <textarea
                 id="always"
                 rows={3}
-                placeholder={'Database migrations\nPublic wording'}
+                placeholder={'migration\npricing'}
                 value={always}
                 onChange={(e) => setAlways(e.target.value)}
               />
             </div>
-            <p className="assurance">
-              <Icon name="lock" size={16} />
-              <span>Spending, trades, restarts and other live changes always need your approval.</span>
-            </p>
           </>
         )}
-        {page === 'Second opinion' && (
+        {page === 'Projects and threads' && (
           <>
-            <p className="policyLead">When would you want a second opinion?</p>
-            <p className="muted">Relay marks these decisions. It does not contact a reviewer.</p>
-            <Line
-              title="Suggest an independent review"
-              note="When work is ready for review or a decision has a tradeoff."
-            >
-              <Flip
-                on={rules.review}
-                label="Suggest an independent review"
-                onClick={() => set({ review: !rules.review })}
-              />
-            </Line>
-            <Line title="Independent reviewer" note="Must differ from the first model.">
-              <input
-                id="reviewer"
-                type="text"
-                aria-label="Independent reviewer"
-                placeholder="Any other model"
-                value={rules.reviewer}
-                onChange={(e) => set({ reviewer: e.target.value })}
-              />
-            </Line>
-            <p className="assurance">
-              <Icon name="chat" size={16} />
-              <span>Agreement between models never overrides your approval.</span>
-            </p>
-          </>
-        )}
-        {page === 'Open tasks' && (
-          <>
-            <p className="policyLead">How your saved rules route today’s work</p>
-            {queue.map((t) => (
-              <Line key={t.id} title={t.headline} note={t.reason}>
-                <small>{t.route}</small>
+            <p className="muted">A thread’s mode overrides its project’s. A project’s mode overrides the default.</p>
+            <input
+              id="query"
+              type="search"
+              aria-label="Search projects and threads"
+              placeholder="Search projects and threads"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {projects.length > 0 && <h3>Projects</h3>}
+            {projects.map((x) => (
+              <Line key={x.id} title={x.name}>
+                <ModeSelect
+                  label={'Mode for project ' + x.name}
+                  value={draft.projects[x.id]}
+                  from={'Default: ' + modeNames[draft.mode]}
+                  onChange={(mode) => set({ projects: withMode(draft.projects, x.id, mode) })}
+                />
               </Line>
             ))}
-            {!queue.length && <p className="empty">Nothing needs you right now.</p>}
+            {threads.length > 0 && <h3>Threads</h3>}
+            {threads.map((x) => (
+              <Line key={x.id} title={x.title} note={projectName(x.projectId)}>
+                <ModeSelect
+                  label={'Mode for thread ' + x.title}
+                  value={draft.sessions[x.id]}
+                  from={fromProject(draft, x.projectId)}
+                  onChange={(mode) => set({ sessions: withMode(draft.sessions, x.id, mode) })}
+                />
+              </Line>
+            ))}
+            {!projects.length && !threads.length && <p className="empty">No matches.</p>}
           </>
         )}
+        {page === 'History' &&
+          (snap.history.length ? (
+            snap.history.map((h, i) => (
+              <section key={h.at + i}>
+                <h3>{h.title}</h3>
+                <DecisionLine entry={h} />
+              </section>
+            ))
+          ) : (
+            <p className="empty">Relay has not decided anything yet.</p>
+          ))}
       </div>
       <div className="policyFoot">
-        <div id="impact">
+        <div id="impact" role="status">
           <strong>
-            {queue.length - could} for you · {could} could be delegated
+            Saved default: {modeNames[saved.mode]}
+            {exceptions > 0 && ` · ${exceptions} ${exceptions === 1 ? 'exception' : 'exceptions'}`}
           </strong>
-          <small>Using your saved rules</small>
+          {!onHold(snap) && <small>Supervisor model: {snap.supervisor}</small>}
         </div>
         <div>
           <button className="quiet" onClick={onClose}>
@@ -1205,8 +1341,9 @@ function Autonomy({
             className="primary"
             onClick={() => {
               savePrefs({
+                supervision: draft,
                 rules: {
-                  ...rules,
+                  ...snap.prefs.rules,
                   always: always
                     .split('\n')
                     .map((x) => x.trim())
@@ -1216,7 +1353,7 @@ function Autonomy({
               onClose()
             }}
           >
-            Save rules
+            Save
           </button>
         </div>
       </div>
@@ -1250,6 +1387,7 @@ function localVoice() {
 const listed = (items: string[], none: string) => (items.length ? items.join(' ') : none)
 function Voice({
   start,
+  snap,
   tasks,
   queue,
   laterCount,
@@ -1258,6 +1396,7 @@ function Voice({
   onClose,
 }: {
   start?: Task
+  snap: Snapshot
   tasks: Task[]
   queue: Task[]
   laterCount: number
@@ -1342,7 +1481,10 @@ function Voice({
       )
     if (!t) return say('Nothing needs you right now.')
     setTask(t)
-    if (/\b(opinion|reviewer|autonomy|route|second look)\b/.test(q)) return say(t.route + '. ' + t.reason)
+    if (/\b(autonomy|mode|manual|supervis\w*|autonomous)\b/.test(q)) {
+      const mode = modeOf(snap.prefs.supervision, t)
+      return say(modeLabel(snap, mode) + '. ' + modeNote(snap, mode))
+    }
     if (/\b(recap|repeat|summary|brief|catch me up|status)\b/.test(q)) return say(t.brief)
     if (/risk|downside|wrong|concern/.test(q))
       return say(listed(t.memory.risks, 'No risks are recorded for this task.'))
@@ -1353,7 +1495,7 @@ function Voice({
     if (/goal/.test(q))
       return say(t.memory.current || t.memory.original || 'No goal is recorded for this task.')
     if (/thread|open in t3/.test(q)) return say('Use Open in T3 below to view the source thread.')
-    say('I understand recap, progress, goal, risks, tradeoff, second opinion, inbox, previous and next task.')
+    say('I understand recap, progress, goal, risks, tradeoff, autonomy, inbox, previous and next task.')
   }
   return (
     <Dialog id="voice" aria-label="Voice mode" data-phase={speaking ? 'speaking' : 'idle'} onClose={onClose}>
@@ -1382,7 +1524,7 @@ function Voice({
           {copy}
         </p>
         <div id="vPrompts">
-          {['Recap', 'Risks', 'Second opinion', 'Next task'].map((x) => (
+          {['Recap', 'Risks', 'Autonomy', 'Next task'].map((x) => (
             <button key={x} className="voicePrompt" onClick={() => command(x)}>
               {x}
             </button>
@@ -1474,6 +1616,8 @@ function App() {
     if (task && task.id !== picked?.id) setPicked({ id: task.id, open: true })
   }, [task?.id, picked?.id])
 
+  const mode = snap && task ? modeOf(snap.prefs.supervision, task) : 'manual'
+  const last = snap?.history.find((h) => h.id === task?.id)
   const close = () => setPanel(undefined)
   const live = (t: Task) => tasks.find((x) => x.id === t.id) ?? t
   const step = (dir: number, id: string) => {
@@ -1591,12 +1735,15 @@ function App() {
           </button>
           <button
             className="autonomyNav"
-            aria-label="Autonomy"
+            aria-label={'Autonomy' + (snap ? ': ' + modeLabel(snap, snap.prefs.supervision.mode) : '')}
+            title="Autonomy"
             disabled={!snap}
             onClick={() => setPanel({ kind: 'autonomy' })}
           >
             <Icon name="filter" />
-            <span>Autonomy</span>
+            <span>
+              {snap ? modeLabel(snap, snap.prefs.supervision.mode) : 'Autonomy'}
+            </span>
           </button>
           <button
             className="more"
@@ -1715,7 +1862,7 @@ function App() {
             <Peek>
               <p>{[task.action, task.tradeoff].filter(Boolean).join(' ') || task.memory.progress}</p>
               <p className="miniReview">
-                {task.route}. {task.reason}
+                {modeLabel(snap, mode)}. {last ? `Last decision: ${last.action}. ${last.reason}` : modeNote(snap, mode)}
               </p>
               <button className="link" onClick={() => setPanel({ kind: 'context', task })}>
                 See details and evidence
@@ -1743,9 +1890,11 @@ function App() {
           onClose={close}
         />
       )}
-      {panel?.kind === 'context' && (
+      {snap && panel?.kind === 'context' && (
         <Context
           task={live(panel.task)}
+          snap={snap}
+          savePrefs={savePrefs}
           discuss={() => setPanel({ kind: 'chat', task: panel.task })}
           onClose={close}
         />
@@ -1764,10 +1913,11 @@ function App() {
       )}
       {snap && panel?.kind === 'scope' && <Scope snap={snap} savePrefs={savePrefs} onClose={close} />}
       {snap && panel?.kind === 'autonomy' && (
-        <Autonomy snap={snap} queue={queue} savePrefs={savePrefs} onClose={close} />
+        <Autonomy snap={snap} savePrefs={savePrefs} onClose={close} />
       )}
-      {panel?.kind === 'voice' && (
+      {snap && panel?.kind === 'voice' && (
         <Voice
+          snap={snap}
           start={paused ? queue[0] : task}
           tasks={tasks}
           queue={queue}
@@ -1786,9 +1936,8 @@ function App() {
             {row('Keyboard shortcuts', { kind: 'keys' })}
           </div>
           <p className="note">
-            {snap.canAct
-              ? 'Relay acts in T3 only when you press a button.'
-              : 'Relay can read T3 but not act in it. See “Connect or renew access” in the README.'}
+            {modeLabel(snap, snap.prefs.supervision.mode)}. {modeNote(snap, snap.prefs.supervision.mode)}
+            {!snap.canAct && ' See “Connect or renew access” in the README.'}
             {snap.lastSync && ' Last synced ' + clock(snap.lastSync) + '.'}
             {snap.model && ' Summaries: ' + snap.model + '.'}
           </p>
