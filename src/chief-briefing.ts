@@ -75,7 +75,7 @@ export type ChiefBriefingView = {
   scopeChanged: boolean
 }
 
-function objectiveKey(project: string, issue?: string, thread?: string) {
+export function objectiveKey(project: string, issue?: string, thread?: string) {
   return JSON.stringify([project, issue ? ['issue', issue] : thread ? ['thread', thread] : ['project']])
 }
 

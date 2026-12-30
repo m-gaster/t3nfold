@@ -439,6 +439,15 @@ main.astra{flex:1;min-height:0;width:min(780px,100%);margin:0 auto;padding:0 22p
 .objectiveHead[aria-expanded=true] svg{transform:rotate(90deg)}
 .briefingSources .objective>p{margin:2px 0}.objective strong{color:var(--ink)}
 .rowLinks{display:flex;flex-wrap:wrap;gap:0 18px}.rowLinks>*{min-height:32px}
+.direction{margin:6px 0;padding:8px 12px;border-radius:10px;background:#eef3ea}.briefingSources .direction p{margin:0}.direction p span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}
+/* What the message is about. In a short window it sits beside the text, or on a phone beside Latest. */
+.about{display:flex;align-items:center;gap:6px;min-width:0;font-weight:600}.about>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.about .icon{flex:none;margin-left:auto}.aboutRest{font-weight:400;color:var(--sub)}.aboutRest:before{content:' · '}
+@media(max-height:749px) and (min-width:621px){.chief .reply:has(.about){grid-template-columns:fit-content(40%) minmax(0,1fr) auto}}
+@media(max-height:749px) and (max-width:620px){
+ .chief .reply:has(.about){grid-template-columns:minmax(0,1fr) auto auto;gap:0 8px}.reply:has(.about) .replyFoot{display:contents}
+ .about{grid-area:1/1}.about .icon{min-height:28px;height:28px;margin-left:0}.reply:has(.about) .latest{grid-area:1/2/2/4;min-height:28px}
+ .reply:has(.about) textarea{grid-area:2/1/3/3}.reply:has(.about) .primary{grid-area:2/3}
+}
 .objectiveBody{margin-top:8px;padding-left:14px;border-left:2px solid var(--line)}
 .objectiveBody table{width:100%;border-collapse:collapse;table-layout:fixed}.objectiveBody :is(th,td){padding:6px 8px 6px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-weight:500;overflow-wrap:anywhere}
 .objectiveBody td .link{display:inline;min-height:28px;font-size:inherit;text-align:left}.objectiveBody td .link span{display:-webkit-inline-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;vertical-align:bottom}

@@ -7,7 +7,7 @@ Status, 2026-12-30: the design is accepted and is being built in stages on `chie
 | 1. State | Built. See [What each stage showed](#what-each-stage-showed) |
 | 2. Pages and layout | Built |
 | 3. Evidence | Built |
-| 4. Redirect | Not started |
+| 4. Redirect | Built |
 | 5. Grouping | Not started |
 
 **Settled since the first review**
@@ -140,10 +140,10 @@ Opening a row starts with a comparison. Every cell links to its record.
 | Worker's claim | Export passes · 51 | Fixed the range · 64 |
 | Independent check | Failed · 52 | Passed at `3d767b7` · 66 |
 | Astra's direction | – | Restore the monthly range · 60 |
-| Closure | – | None recorded |
+| Closure | – | No closure receipt in this briefing |
 | Test setup | First report was staged · 49 | – |
 
-Each cell shows the latest record of that kind and "+2" if there are more. A dash means none in this briefing. It does not mean none exists. On phones the two columns stack under each label. Below it, all records follow in time order. Routine notes are collapsed as "Show 7 notes". A setup's full text is always open.
+Each cell shows the latest record of that kind and "+2" if there are more. A dash means none in this briefing. It does not mean none exists. The closure cell says "No closure receipt in this briefing" when neither column holds one. Earlier checks and notes stay in the row even when the present verification is unavailable. On phones the two columns stack under each label. Below it, all records follow in time order. Routine notes are collapsed as "Show 7 notes". A setup's full text is always open.
 
 Rows with questions come first, then failed, unavailable and unverified, then the rest.
 
@@ -170,7 +170,7 @@ Drafts and unconfirmed command IDs are kept in `sessionStorage`, so they survive
 1. The page sends an ordinary owner message to Astra that starts "About issue app-7 in project p, briefing <id>:". The label shows the title. The message relies on the ID.
 2. Astra reads the issue's current worker from `status` and calls the existing `redirect` with the issue, that thread and the new generation.
 3. The service refuses a thread that is not that issue's current worker, an old generation, a paused issue, and work under an always-ask rule. A held issue refuses it only if the worker can edit. A read-only investigation can still be redirected during a hold, as now.
-4. The objective then shows the recorded direction and whether T3 confirmed it. Until then it says "Sent to Astra", never "Worker redirected". It also says: "Your message means earlier passing checks on all open work need checking again."
+4. The objective then shows the latest direction recorded for that issue's worker after the message, and whether T3 confirmed or refused it. Until then it says "Sent to Astra", never "Worker redirected". Closed objectives have no **Redirect**. It also says: "Your message means earlier passing checks on all open work need checking again."
 
 I ran steps 1 to 3 in a temporary test with two issues of the same title. The old generation and the other worker's thread were refused. The only worker message went to the intended thread, marked for delivery now. The Astra call was scripted, so this shows the rules work, not that Astra picks the right issue.
 
@@ -263,6 +263,13 @@ All figures here come from mocked or isolated runs on 2026-12-30.
 - `tests/briefing-browser.mjs` runs the real service with an invented tracker that fails with a marker word in its error. The marker is absent from `/api/chief` and from the page during the failure, after a restart and in an earlier briefing. An unreadable tracker and a missing closure keep their different explanations through the restart. Excluding the thread, or a check still running, gives the generic one at once. A tracked issue that is gone reads "A tracked issue is missing from its task tracker.", without its ID.
 - The number on **Mark new records reviewed** equals the number of records that change in the database.
 
+### Stage 4: redirect
+
+- `tests/redirect-browser.mjs` runs a redirect from the page through the real service, command socket and an isolated Beads tracker, against the stand-in T3. Two objectives share a title. The page sends one message, to Astra only. An old generation and the other worker's thread are refused, and the row still says that no new direction is recorded. The accepted redirect is one message to the intended worker. Astra is scripted, so this does not show which issue the real model would pick.
+- `tests/chief.test.ts` covers the hold, where a worker that can edit is refused and a read-only one is not, a paused issue, an unconfirmed direction across a restart, both exclusions, and the other objective's pass reading unverified afterwards.
+- `tests/experience-browser.mjs` covers separate drafts, a reload, a lost answer retried with the same command ID, and every wording of the result.
+- The issue ID in the label is never cut at any of the seven sizes. The label costs a line on phones. At 360 × 380 with a late banner and Talk on, the conversation is then 112 pixels high instead of 140.
+
 ## Acceptance criteria
 
 All use mocked responses, or the isolated service with the stand-in T3. None uses live data. Sizes are 1360 × 850, 1024 × 768, 390 × 844, 360 × 640, 390 × 500, 844 × 390 and 360 × 380. The last stands for a small phone with its keyboard open. From stage 1 on, the composer and Send must be in reach at all of them with a late banner and Talk on.
@@ -290,7 +297,7 @@ All use mocked responses, or the isolated service with the stand-in T3. None use
 | 19 | Reload with a message, an answer, feedback and an unconfirmed send | All drafts return. The retry uses the same command ID |
 | 20 | Every size, every panel, with a late banner, a **Needs you** card with its answer form, Talk on with its longest notice, feedback open and the summary editor open | Banner, **Answer**, composer, Send, End and the whole Talk notice can be reached without page scroll. The question can be read in full and answered. No sideways scroll |
 | 21 | Narrow, 750 high or more, panel open, everything in case 20 | Conversation at least 160 pixels high |
-| 22 | Under 750 high, everything in case 20 | Status, Conversation and the panel are each one tap away, and whichever is shown is at least 130 pixels high |
+| 22 | Under 750 high, everything in case 20 | Status, Conversation and the panel are each one tap away, and whichever is shown is at least 130 pixels high. With a redirect label at 360 × 380, 110 |
 | 23 | Resize 390 × 844 to 390 × 500 to 844 × 390 and back, while typing, with a panel open and Talk on | Same text, cursor, panel, record and reading position. Talk is still the same session |
 | 24 | Longest Talk notices: a long sentence, a failed message, an ending with unsent words | Full text can be read. The unsent warning is still there after visiting Focus and reloading |
 | 25 | Feedback | Closed at first, saved or dismissed once, sends no message |
