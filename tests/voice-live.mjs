@@ -44,30 +44,50 @@ try {
     ],
   })
   const p = await browser.newPage({ viewport: { width: 1360, height: 850 } })
+  await p.addInitScript(() => {
+    const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia = async (options) => (window.input = await capture(options))
+  })
   await p.goto('http://127.0.0.1:4198/#focus')
-  await p.locator('main h1', { hasText: 'push csv-export' }).waitFor()
+  await p.locator('main h1', { hasText: /push csv-export|delete files/i }).waitFor()
   await p.keyboard.press('c')
   await p.getByRole('button', { name: 'Talk with Codex' }).click()
   await p.locator('#voice').waitFor()
+  const started = Date.now()
   await p.getByRole('button', { name: 'Talk with Codex' }).click()
   await p.getByText('Codex is listening').waitFor({ timeout: 20000 })
+  console.log('Click to connected (ms)', Date.now() - started)
   assert.equal(children().length, 1)
-  const loudest = await p.evaluate(async () => {
+  const latency = await p.evaluate(async () => {
     const audio = new AudioContext()
     const meter = audio.createAnalyser()
     audio.createMediaStreamSource(document.querySelector('audio').srcObject).connect(meter)
     const wave = new Float32Array(meter.fftSize)
-    let peak = 0
+    const mic = audio.createAnalyser()
+    audio.createMediaStreamSource(window.input).connect(mic)
+    let lastSpeech
     for (const end = Date.now() + 28000; Date.now() < end; await new Promise((done) => setTimeout(done, 40))) {
+      mic.getFloatTimeDomainData(wave)
+      if (wave.some((x) => Math.abs(x) > 0.01)) lastSpeech = performance.now()
       meter.getFloatTimeDomainData(wave)
-      peak = Math.max(peak, ...wave)
+      if (lastSpeech && wave.some((x) => Math.abs(x) > 0.01)) return Math.round(performance.now() - lastSpeech)
     }
-    return peak
+    return null
   })
-  assert.ok(loudest > 0.01, 'no spoken reply arrived')
+  assert.ok(latency !== null, 'no audible question and reply detected')
+  console.log('Last microphone speech to first reply audio (ms)', latency)
+  await p.waitForTimeout(5000)
   console.log(await p.locator('#voiceStatus').innerText())
   console.log(await p.locator('#vSaid').innerText())
   if (shot) await p.screenshot({ path: shot })
+  const pid = children()
+  const change = p.waitForResponse((r) => r.url().endsWith('/api/voice') && r.request().postDataJSON().session && r.request().postDataJSON().id)
+  const switched = Date.now()
+  await p.getByRole('button', { name: 'Next task' }).click()
+  assert.equal((await change).status(), 200)
+  console.log('Task switch acknowledged (ms)', Date.now() - switched)
+  assert.deepEqual(children(), pid)
+  await p.getByText('Codex is listening').waitFor()
   await p.getByRole('button', { name: 'End conversation' }).click()
   await p.getByText('Conversation ended').waitFor()
   await p.waitForTimeout(4000)

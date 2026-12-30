@@ -2888,14 +2888,6 @@ const shortcuts = [
   ['Keyboard shortcuts', '?'],
 ]
 
-// One task by voice. Commands are read aloud with on-device voices only. Talking is a separate, private Codex session.
-// Neither is ever treated as permission to act.
-
-function localVoice() {
-  const local = ('speechSynthesis' in window ? speechSynthesis.getVoices() : []).filter((v) => v.localService)
-  const english = local.filter((v) => v.lang.startsWith('en'))
-  return english.find((v) => v.default) ?? english[0] ?? local[0]
-}
 const listed = (items: string[], none: string) => (items.length ? items.join(' ') : none)
 function Voice({
   start,
@@ -2922,7 +2914,7 @@ function Voice({
   const [note, setNote] = useState('Ready')
   const [muted, setMuted] = useState(false)
   const [text, setText] = useState('')
-  const turn = useRef<SpeechSynthesisUtterance>(undefined)
+  const send = useRef<(change: { id: string } | { read: string }) => Promise<void>>(undefined)
   const [call, setCall] = useState<'' | 'connecting' | 'live'>('')
   const [said, setSaid] = useState<Turn[]>([])
   const speaker = useRef<HTMLAudioElement>(null)
@@ -2931,67 +2923,49 @@ function Voice({
     if (!session.current) return
     session.current.abort(Error(why))
     session.current = undefined
+    send.current = undefined
+    setSpeaking(false)
     setCall('')
     setNote(why)
   }
-  const talk = (id: string) => {
-    stop()
+  const update = async (change: { id: string } | { read: string }) => {
+    const mine = session.current
+    try {
+      await send.current!(change)
+    } catch {
+      if (mine === session.current) hangUp('Could not update the voice session.')
+    }
+  }
+  const talk = (id: string, read?: string) => {
+    hangUp('Ready')
     const mine = (session.current = new AbortController())
     const ended = (why: string) => {
       if (session.current === mine) hangUp(why)
     }
-    setCall('connecting')
+    setSpeaking(read !== undefined)
+    if (read === undefined) setCall('connecting')
+    else setNote('Connecting for playback…')
     setSaid([])
     converse(id, mine.signal, ended, speaker.current!, {
-      connected: () => setCall('live'),
-      turns: setSaid,
+      playback: read !== undefined,
+      connected: (change) => {
+        if (mine !== session.current || send.current) return
+        send.current = change
+        if (read === undefined) setCall('live')
+        else {
+          setNote('Playback only · microphone off')
+          void update({ read })
+        }
+      },
+      turns: (turns) => {
+        if (mine === session.current && read === undefined) setSaid(turns)
+      },
     }).catch((e: Error) => ended(e.message))
   }
-  // A conversation knows one task, so moving to another ends it. So does closing Voice.
-  useEffect(() => () => hangUp('Conversation ended'), [task?.id])
-  const stop = (why = 'Ready') => {
-    if (turn.current) {
-      turn.current = undefined
-      speechSynthesis.cancel()
-    }
-    setSpeaking(false)
-    setNote(why)
-  }
-  useEffect(() => {
-    localVoice() // the first call starts loading the voice list
-    const hidden = () => {
-      if (document.hidden) stop()
-    }
-    document.addEventListener('visibilitychange', hidden)
-    return () => {
-      document.removeEventListener('visibilitychange', hidden)
-      stop()
-    }
-  }, [])
-  const speak = (words: string) => {
-    stop()
-    const voice = localVoice()
-    if (!voice) return setNote('No on-device voice is available. Read the transcript below.')
-    const u = new SpeechSynthesisUtterance(words)
-    u.voice = voice
-    u.lang = voice.lang
-    u.rate = 0.96
-    u.onend = () => {
-      if (turn.current === u) stop()
-    }
-    u.onerror = () => {
-      if (turn.current === u) stop('Playback unavailable. You can still use the transcript.')
-    }
-    turn.current = u
-    setSpeaking(true)
-    setNote('Speaking')
-    speechSynthesis.speak(u)
-  }
+  useEffect(() => () => hangUp('Conversation ended'), [])
   const say = (words: string) => {
     setCopy(words)
-    if (session.current) return // reading aloud would be heard by the microphone
-    if (muted) stop('Muted')
-    else speak(words)
+    if (send.current && !muted) void update({ read: words })
   }
   const command = (raw: string) => {
     const q = raw
@@ -3005,8 +2979,19 @@ function Voice({
     if (/^(next|skip|next task|next decision|previous|previous task|go back)$/.test(q)) {
       const dest = step(/previous|back/.test(q) ? -1 : 1, t?.id ?? '')
       if (!dest) return say('There are no other open decisions.')
+      if (session.current && !send.current) return
       setTask(dest)
-      return say(dest.brief)
+      setCopy(dest.brief)
+      setSaid([])
+      if (send.current) {
+        const mine = session.current
+        send.current({ id: dest.id }).then(() => {
+          if (mine === session.current && !muted) void update({ read: dest.brief })
+        }).catch(() => {
+          if (mine === session.current) hangUp('Could not switch tasks.')
+        })
+      }
+      return
     }
     if (
       /\b(approve|resume|accept|confirm|restart now|deploy|buy|trade|delete|go ahead|do it|cancel|send|merge)\b/.test(
@@ -3040,7 +3025,7 @@ function Voice({
     <Dialog id="voice" aria-label="Talk with Codex" data-phase={speaking || call === 'live' ? 'speaking' : 'idle'} onClose={onClose}>
       <div className="voiceBar">
         <span>
-          <Icon name="wave" size={20} /> One task with Codex
+          <Icon name="wave" size={20} /> Talk with Codex
         </span>
         <button className="quiet" onClick={onClose}>
           <Icon name="close" size={20} /> Exit
@@ -3084,8 +3069,7 @@ function Voice({
               <Icon name={call ? 'stop' : 'mic'} /> {call ? 'End conversation' : 'Talk with Codex'}
             </button>
             <small>
-              t3nfold sends your voice and this task’s notes to OpenAI through your Codex account. Nothing goes to the
-              coding agent.
+              OpenAI receives notes for tasks you select and audio when you talk. Read aloud keeps the microphone off. Nothing goes to the coding agent.
             </small>
           </div>
         )}
@@ -3099,12 +3083,12 @@ function Voice({
         <div className="voiceControls">
           <button
             aria-label={speaking ? 'Stop playback' : 'Read aloud'}
-            disabled={!!call}
+            disabled={!!call || !task}
             onClick={() => {
-              if (speaking) stop()
+              if (speaking) hangUp('Ready')
               else {
                 setMuted(false)
-                speak(copy)
+                if (task) talk(task.id, copy)
               }
             }}
           >
@@ -3115,7 +3099,7 @@ function Voice({
             aria-pressed={muted}
             onClick={() => {
               setMuted(!muted)
-              stop(muted ? 'Ready' : 'Muted')
+              setNote(muted ? 'Ready' : 'Muted')
             }}
           >
             <Icon name={muted ? 'quiet' : 'audio'} size={20} />
@@ -3145,7 +3129,7 @@ function Voice({
             <button className="link" onClick={() => focus(task)}>
               Review in Focus
             </button>
-            <T3Link task={task} onClick={() => stop()} />
+            <T3Link task={task} onClick={() => hangUp('Conversation ended')} />
           </div>
         )}
       </div>

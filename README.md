@@ -83,13 +83,15 @@ The service and its Unix socket assume a trusted local account. A coding agent w
 
 ### Talk with Codex
 
-For a spoken conversation about one task only, open **Discuss privately**, choose **Talk with Codex**, press the button there and allow the microphone. Ask about the task on screen and Codex answers aloud, with the last exchange shown as text. This needs the `codex` command (tested with 0.180.0) signed in with a ChatGPT account. Run `codex login` if it is not. It uses that account's Codex allowance and no API key.
+For a private spoken conversation about the selected task, open **Discuss privately**, choose **Talk with Codex**, press the button there and allow the microphone. Ask about the task on screen and Codex answers aloud, with the last exchange shown as text. This needs the `codex` command (tested with 0.180.0) signed in with a ChatGPT account. Run `codex login` if it is not. It uses that account's Codex allowance and no API key.
 
 - **It only talks.** t3nfold gives the voice no way to approve, reply or delegate in T3. Saying “approve” does nothing. Use **Review in Focus** to act. The voice can still misstate what it did or what the notes say, so trust the screen.
 - **What leaves this machine.** While a conversation is open, your microphone audio and the task's notes go to OpenAI. The notes hold its title, project, branch, summary, pending requests and recent message excerpts. Nothing is sent before you press the button. t3nfold does not save the audio or the words.
-- **When it ends.** Press **End conversation**, choose **Exit**, move to another task or close the page. The microphone and the Codex process stop. **Mute** silences the reply, not your microphone.
+- **When it ends.** Press **End conversation**, choose **Exit** or close the page. The microphone and the Codex process stop. **Mute** silences the reply, not your microphone.
 
-Typed commands and prompts work during a conversation, but are shown and not read aloud.
+**Next task** sends the new notes into the same connection. Earlier notes remain in the session history. End the call first to keep tasks separate.
+
+**Read aloud** starts playback through OpenAI without opening your microphone. Press **Stop playback** to disconnect. Prompts and typed commands appear as text and are also read during an active, unmuted session.
 
 
 ### Privacy and verification

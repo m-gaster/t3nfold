@@ -37,19 +37,29 @@ export async function converse(
   signal: AbortSignal,
   end: (why: string) => void,
   speaker: HTMLAudioElement,
-  on: { connected: () => void; turns: (turns: Turn[]) => void },
+  on: { playback: boolean; connected: (send: (change: { id: string } | { read: string }) => Promise<void>) => void; turns: (turns: Turn[]) => void },
 ) {
   const peer = new RTCPeerConnection()
   let mic: MediaStream | undefined
   let turns: Turn[] = []
   try {
-    mic = await microphone(true)
-    signal.throwIfAborted()
-    for (const track of mic.getTracks()) peer.addTrack(track, mic)
+    if (on.playback) peer.addTransceiver('audio', { direction: 'recvonly' })
+    else {
+      mic = await microphone(true)
+      signal.throwIfAborted()
+      for (const track of mic.getTracks()) peer.addTrack(track, mic)
+    }
+    let session = ''
     peer.createDataChannel('oai-events')
     peer.ontrack = (e) => (speaker.srcObject = e.streams[0])
     peer.onconnectionstatechange = () => {
-      if (peer.connectionState === 'connected') on.connected()
+      if (peer.connectionState === 'connected') on.connected(async (change) => {
+        const result = await fetch('/api/voice', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session, ...change }), signal,
+        })
+        if (!result.ok) throw Error('Could not update the voice session.')
+      })
       if (peer.connectionState === 'failed') end('The voice connection was lost.')
     }
     await peer.setLocalDescription()
@@ -60,7 +70,11 @@ export async function converse(
       signal,
     })
     if (!res.ok) throw Error('t3nfold could not start the conversation. Try again.')
-    for await (const event of lines<VoiceEvent>(res)) {
+    for await (const event of lines<VoiceEvent | { session: string }>(res)) {
+      if ('session' in event) {
+        session = event.session
+        continue
+      }
       if ('error' in event) throw Error(event.error)
       if ('sdp' in event) await peer.setRemoteDescription({ type: 'answer', sdp: event.sdp })
       else on.turns((turns = heard(turns, event)))

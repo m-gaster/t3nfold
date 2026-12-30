@@ -23,6 +23,7 @@ const source = new T3(home, process.env.T3NFOLD_ROOTS ? roots : undefined)
 const chief = new Chief(store, new Fleet(source, store, roots), home, process.cwd())
 await listen(chief.socket, (r) => chief.tool(r))
 let voice: ReturnType<typeof talkToAstra> | undefined
+const calls = new Map<string, ReturnType<typeof talk>>()
 const observer = new Observer(store, source)
 const memory = new MemorySearch(store, source, observer.tasks)
 const port = Number(process.env.RELAY_PORT || 4189)
@@ -177,6 +178,18 @@ createServer(async (req, res) => {
         return end(200, observer.snapshot(chief.cancelledRuns()))
       }
       if (path === '/api/voice') {
+        if (data.session) {
+          const active = calls.get(data.session)
+          if (!active) return end(404, null)
+          if (typeof data.read === 'string') await active.read(data.read)
+          else {
+            await observer.expand(data.id).catch(() => {})
+            const next = observer.tasks.get(data.id)
+            if (!next || !calls.has(data.session)) return end(404, null)
+            await active.select(next)
+          }
+          return end(calls.has(data.session) ? 200 : 409, null)
+        }
         if (typeof data.sdp !== 'string') return end(400, null)
         await observer.expand(data.id).catch(() => {})
         const task = observer.tasks.get(data.id)
@@ -184,14 +197,20 @@ createServer(async (req, res) => {
         if (res.closed) return
         // The session lasts exactly as long as this response, so closing the page ends it too.
         res.writeHead(200, { 'content-type': 'application/x-ndjson' })
-        const stop = talk(
+        const session = randomUUID()
+        res.write(JSON.stringify({ session }) + '\n')
+        const active = talk(
           task,
           data.sdp,
           home,
           (event) => res.write(JSON.stringify(event) + '\n'),
           () => res.end(),
         )
-        res.on('close', stop)
+        calls.set(session, active)
+        res.on('close', () => {
+          calls.delete(session)
+          active.stop()
+        })
         return
       }
       if (path === '/api/chat') {
