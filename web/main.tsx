@@ -20,7 +20,7 @@ import { attention as standingOf, incomplete, type Attention, type ChiefAsk, typ
 import { MemorySearch } from './MemorySearch.js'
 import { Rich } from './Rich.js'
 import { talkToAstra } from './chief-voice.js'
-import { converse, type Turn } from './voice.js'
+import { converse, type Turn, type VoiceChange } from './voice.js'
 
 const stateNames: Record<State, string> = {
   approval: 'Needs approval',
@@ -2969,7 +2969,7 @@ function Voice({
   const [note, setNote] = useState('Ready')
   const [muted, setMuted] = useState(false)
   const [text, setText] = useState('')
-  const send = useRef<(change: { id: string } | { read: string }) => Promise<void>>(undefined)
+  const send = useRef<(change: VoiceChange) => Promise<void>>(undefined)
   const [call, setCall] = useState<'' | 'connecting' | 'live'>('')
   const [said, setSaid] = useState<Turn[]>([])
   const speaker = useRef<HTMLAudioElement>(null)
@@ -2983,7 +2983,7 @@ function Voice({
     setCall('')
     setNote(why)
   }
-  const update = async (change: { id: string } | { read: string }) => {
+  const update = async (change: VoiceChange) => {
     const mine = session.current
     try {
       await send.current!(change)
@@ -3038,14 +3038,7 @@ function Voice({
       setTask(dest)
       setCopy(dest.brief)
       setSaid([])
-      if (send.current) {
-        const mine = session.current
-        send.current({ id: dest.id }).then(() => {
-          if (mine === session.current && !muted) void update({ read: dest.brief })
-        }).catch(() => {
-          if (mine === session.current) hangUp('Could not switch tasks.')
-        })
-      }
+      if (send.current) void update({ id: dest.id, read: muted ? undefined : dest.brief })
       return
     }
     if (

@@ -192,13 +192,13 @@ createServer(async (req, res) => {
         if (data.session) {
           const active = calls.get(data.session)
           if (!active) return end(404, null)
-          if (typeof data.read === 'string') await active.read(data.read)
-          else {
+          if (typeof data.id === 'string') {
             await observer.expand(data.id).catch(() => {})
             const next = observer.tasks.get(data.id)
             if (!next || !calls.has(data.session)) return end(404, null)
             await active.select(next)
-          }
+          } else if (typeof data.read !== 'string') return end(400, null)
+          if (typeof data.read === 'string' && calls.has(data.session)) await active.read(data.read)
           return end(calls.has(data.session) ? 200 : 409, null)
         }
         if (typeof data.sdp !== 'string') return end(400, null)

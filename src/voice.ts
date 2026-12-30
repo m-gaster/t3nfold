@@ -117,6 +117,7 @@ export function talk(
       })
     },
     read(text: string) {
+      if (over) return
       return call('thread/realtime/appendSpeech', { threadId: thread, text: '<read>' + text.replace(/[<>]/g, ' ') + '</read>' })
     },
   }

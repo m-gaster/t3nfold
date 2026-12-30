@@ -1,6 +1,7 @@
 // The browser half of a Codex voice session. It has no interface, so any view can use it.
 import type { VoiceEvent } from '../src/types.js'
 
+export type VoiceChange = { id: string; read?: string } | { read: string }
 export type Turn = { role: string; text: string; done?: boolean }
 /** Adds words to the speaker's open turn. Both speakers' words can arrive interleaved. */
 export function heard(turns: Turn[], event: { role: string; delta: string } | { role: string; text: string }): Turn[] {
@@ -37,7 +38,11 @@ export async function converse(
   signal: AbortSignal,
   end: (why: string) => void,
   speaker: HTMLAudioElement,
-  on: { playback: boolean; connected: (send: (change: { id: string } | { read: string }) => Promise<void>) => void; turns: (turns: Turn[]) => void },
+  on: {
+    playback: boolean
+    connected: (send: (change: VoiceChange) => Promise<void>) => void
+    turns: (turns: Turn[]) => void
+  },
 ) {
   const peer = new RTCPeerConnection()
   let mic: MediaStream | undefined
@@ -61,14 +66,23 @@ export async function converse(
     let session = ''
     peer.createDataChannel('oai-events')
     peer.ontrack = (e) => (speaker.srcObject = e.streams[0])
-    peer.onconnectionstatechange = () => {
-      if (peer.connectionState === 'connected') on.connected(async (change) => {
+    // Keep rapid task changes in selection order, even when loading notes takes different amounts of time.
+    let pending = Promise.resolve()
+    const send = (change: VoiceChange) => {
+      if ('id' in change) turns = []
+      pending = pending.then(async () => {
         const result = await fetch('/api/voice', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ session, ...change }), signal,
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session, ...change }),
+          signal,
         })
         if (!result.ok) throw Error('Could not update the voice session.')
       })
+      return pending
+    }
+    peer.onconnectionstatechange = () => {
+      if (peer.connectionState === 'connected') on.connected(send)
       if (peer.connectionState === 'failed') end('The voice connection was lost.')
     }
     await peer.setLocalDescription()
