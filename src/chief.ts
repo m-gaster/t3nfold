@@ -440,9 +440,9 @@ export class Chief {
       /** Typed messages that T3 has not confirmed, or refused. Unconfirmed ones are retried. */
       sends: typed.map((d) => ({ text: this.store.get('owner/' + d.id, ''), refused: !!d.rejected })),
       check: { at: this.checked, gaps: [...gaps], ...this.history },
-      projects: this.fleet.projects.map((p) => redact(p.name)),
+      projects: this.fleet.projects.filter((p) => !excludedProjects.includes(p.id)).map((p) => redact(p.name)),
       /** The issue behind each worker that waits for the owner. */
-      workers: Object.fromEntries(this.fleet.threads.filter((t) => t.pending.length).flatMap((t) => {
+      workers: Object.fromEntries(this.fleet.threads.filter((t) => t.pending.length && !this.hidden(t)).flatMap((t) => {
         const issue = deliveries.find((d) => d.origin === 'worker' && d.target.id === t.id)?.issue
         return issue ? [[t.id, issue]] : []
       })),
@@ -460,6 +460,7 @@ export class Chief {
   /** The owner changed settings that Astra works under. Earlier plans must be checked against them. */
   policy() {
     this.survey()
+    this.lastError = '' // it can name work that was just excluded, and the next check restores the rest
     if (!this.session) return
     this.store.set('chief/generation', this.generation + 1)
     this.event(
@@ -1694,7 +1695,8 @@ export class Chief {
               await this.deliver(d)
             } catch (e) {
               // An obsolete send is dropped and reported to Astra. It is not a service failure.
-              if (!d.rejected || (d.origin !== 'worker' && !d.spoken)) throw e
+              // One to an excluded thread waits without a word on the page.
+              if (!this.hidden(d.target) && (!d.rejected || (d.origin !== 'worker' && !d.spoken))) throw e
             }
           })
         if (pending.length) await this.refresh()

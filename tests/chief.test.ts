@@ -2368,6 +2368,17 @@ test('excluded work gives no sign of itself in what the page reads', async (t) =
   assert.deepEqual(gapsOf(f.chief), [], 'an excluded worker is not reported as lost')
 
   store.set('prefs', original)
+  f.fleet.loseNext = 'before dispatch'
+  const other = await create(f.chief, 'Second export')
+  const lost = await assign(f.chief, other, await generation(f.chief)).catch(() => undefined)
+  assert.equal(lost, undefined)
+  const unsent = f.fleet.calls.at(-1)!.target.id
+  assert.ok(gapsOf(f.chief).includes('delivery'))
+  store.set('prefs', { ...original, excludedThreads: [thread, unsent] })
+  await f.chief.tick()
+  assert.deepEqual([gapsOf(f.chief), f.chief.view().error], [[], ''], 'nor is a message to it')
+
+  store.set('prefs', original)
   await f.decide('ask', { decision: 'later' })
   t.mock.method(Beads.prototype, 'ready', async () => { throw Error('down') })
   await f.chief.tick()
