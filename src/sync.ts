@@ -360,7 +360,7 @@ export class Observer {
     return createHash('sha256')
       .update(
         JSON.stringify([
-          4,
+          5, // Re-read cached judgments with source evidence for Inbox admission.
           !!this.index.canAct,
           this.lead?.name,
           this.analyst?.name,

@@ -89,11 +89,21 @@ export type Insight = {
     | 'Requires explicit approval'
   reason: string
 }
+/** What the model quoted from the thread's latest message for the owner, already checked against that message. */
+export type Focus = {
+  source: string
+  quote: string
+  stakes: string
+  /** Empty if the model's headline could not be used. */
+  title: string
+  measurements?: { label: string; value: number; unit: string }[]
+  images?: { label: string; url: string }[]
+}
 export type Task = Omit<Thread, 'messages'> &
   Insight & {
     suggestion?: string
     since: string
-    judgment?: { priority: number; related: string[]; agent: boolean }
+    judgment?: { priority: number; related: string[]; agent: boolean; focus?: Focus }
     analysis?: 'pending' | 'failed'
   }
 export type Mode = 'manual' | 'supervised' | 'autonomous'
