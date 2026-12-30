@@ -145,6 +145,21 @@ test('Astra’s own "stop" and "do not" sentences never come back as messages', 
   assert.equal(echoes('Why not stop the import first', 'Stop the export worker now?'), false)
 })
 
+test('an echo cut short by the pause is asked about once, then recognized, and the reading goes on', async () => {
+  const f = await start()
+  await f.reply('Here is a long sentence about the export. And here is the end.')
+  await f.hear("I've heard")
+  assert.match(f.last(), /^I heard "I've heard"/)
+  const hushes = f.count('hush')
+  await f.hear(f.last())
+  assert.equal(f.count('hush'), hushes)
+  await f.play()
+  assert.equal(f.last(), 'Here is a long sentence about the export.')
+  await f.hear('Hair is')
+  assert.deepEqual(f.heard(), ['unclear', 'echo', 'echo'])
+  assert.equal(f.sent.length, 0)
+})
+
 test('a new conversation says what the last one could not confirm, and ending one withdraws the rest', async () => {
   const f = await start([{ text: 'Cancel the export', sent: false }, { text: 'What next?' }])
   assert.match(f.last(), /"Cancel the export" did not reach Astra.*"What next\?" may not have reached Astra/)
@@ -167,7 +182,7 @@ test('a bare or misheard stop pauses the reading, asks aloud and cancels nothing
     await f.reply('The worker finished.')
     assert.match(f.last(), /^I heard/)
     if (word === 'Stop.') {
-      await f.hear('Go on.')
+      await f.hear('Go on, please.')
       assert.equal(f.last(), 'The worker is changing the export.')
       assert.equal(f.sent.length, 0)
     } else if (word === 'Job.') {
@@ -206,6 +221,13 @@ test('a late reply is introduced as such, and worker results are not', async () 
   f.messages.push({ id: 'event', role: 'system', text: 'Worker activity received', at: '' })
   await f.reply('The fix is verified.')
   assert.equal(f.last(), 'The fix is verified.')
+  await f.play()
+  // A finished reply is not held back because the next update has already started a new turn.
+  f.chief.status = 'running'
+  f.messages.push({ id: 'done', role: 'assistant', text: 'All closed.', at: '' }, { id: 'event2', role: 'system', text: 'Update', at: '' })
+  f.talk.poll()
+  await settle()
+  assert.equal(f.last(), 'All closed.')
 })
 
 test('a spoken briefing request uses the briefing capture, not a message', async () => {

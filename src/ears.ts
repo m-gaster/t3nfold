@@ -33,7 +33,7 @@ const concat = (a: Float32Array, b: Float32Array) => {
 }
 process.on('disconnect', () => process.exit())
 process.on('message', (pcm: Uint8Array) => {
-  const samples = Float32Array.from(new Int16Array(pcm.slice().buffer), (x) => x / 32768)
+  const samples = Float32Array.from(new Int16Array(new Uint8Array(pcm).buffer), (x) => x / 32768)
   rest = concat(rest, samples)
   while (rest.length >= WINDOW) {
     vad.acceptWaveform(rest.subarray(0, WINDOW))

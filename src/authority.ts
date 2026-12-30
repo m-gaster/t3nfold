@@ -73,7 +73,7 @@ export function requests(text: string, rule: string) {
 export const declines = (text: string) =>
   /^\W*(?:no|nope|nah|not|don['’]?t|do not|never|stop|cancel|wait|hold|declined?|reject(?:ed)?|denied)\b/i.test(text)
 
-const generic = /^(?:about|again|also|back|been|cancel|could|does|from|have|instead|into|issue|just|more|must|need|only|please|project|should|start|stop|task|that|them|then|there|this|want|what|when|will|with|work|worker|would|your)/
+const generic = /^(?:about|again|also|back|been|cancel|could|does|from|have|instead|into|issue|just|more|must|need|only|please|project|should|start|stop|task|that|them|then|there|this|want|what|when|will|with|work|worker|would|your)s?$/
 /** Whether the message mentions this work by at least one word of its title. Blunt, so use it only to refuse. */
 export function names(message: string, title: string) {
   const terms = (s: string) => (s.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []).filter((w) => !generic.test(w))
