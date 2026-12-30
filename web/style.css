@@ -338,7 +338,7 @@ main:has(.focus){padding-bottom:20svh}
 .chiefSummary .note{max-height:16dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .chiefSummary .act :is(.primary,.quiet){min-height:40px;padding:0 18px}
 .briefingActions{display:flex;flex-wrap:wrap;gap:4px 20px}
-.briefingActions button{min-height:32px}
+.briefingActions button{min-height:40px}
 .chiefBriefing>details>summary{cursor:pointer;font-size:.9rem;color:var(--sub)}
 .chiefBriefing .act{margin:10px 0;gap:8px;font-size:.9rem}.chiefBriefing .act p{margin:0;color:var(--sub)}
 .briefingSources{font-size:.9rem;color:var(--sub);overflow-wrap:anywhere}
@@ -412,6 +412,7 @@ main.astra{flex:1;min-height:0;width:min(764px,100%);margin:0 auto;padding:0 22p
 .latest{flex:none;margin-left:auto;min-height:40px;padding:0 8px;color:var(--green)}.fresh+.latest{margin-left:0}
 .menu{position:relative;flex:none;border:0;padding:0}.menu summary{display:grid;place-items:center;width:40px;height:40px;margin-left:-10px;list-style:none;color:var(--sub)}.menu summary::-webkit-details-marker{display:none}.menu summary svg{stroke-width:2.8}
 .menu>div{position:absolute;bottom:calc(100% + 6px);left:-10px;z-index:2;display:grid;justify-items:start;width:max-content;padding:6px 16px;border:1px solid var(--line);border-radius:14px;background:#fffdf8;box-shadow:0 8px 26px #23382f20;outline:0}.menu>div>*{min-height:40px}
+.objective h3{margin:0;color:var(--ink)}.objective>details{border:0;padding:4px 0}
 .related{margin:6px 0;padding-left:14px;border-left:2px solid var(--line)}.related article{margin:12px 0}
 @media(min-width:900px){
  main.astra[data-side]{width:min(1360px,100%);grid:'frame side' minmax(0,auto) 'log side' minmax(180px,1fr) 'writer side' auto / minmax(0,1fr) minmax(0,1fr)}
@@ -425,7 +426,7 @@ main.astra{flex:1;min-height:0;width:min(764px,100%);margin:0 auto;padding:0 22p
  main.astra[data-side][data-state=needs] :is(.messages,.latest){display:none}
 }
 @media(max-width:899px){.astra[data-side] .waiting{max-height:20dvh}}
-@media(max-width:620px){main.astra{padding:0 18px 12px}.sideHead{gap:6px}.sideTabs{gap:14px}.sideTabs .link{font-size:.86rem}.replyFoot:has(.fresh) small{display:none}}
+@media(max-width:620px){main.astra{padding:0 18px 12px}.sideHead{gap:6px}.sideTabs{gap:14px}.sideTabs .link{font-size:.86rem}.replyFoot:has(.fresh) small,.replyFoot .hint{display:none}.frameBar{flex-wrap:wrap;gap:0 12px}.chiefTalk{display:contents}.chiefTalk .link{min-height:40px}.chiefTalk span{order:1;width:100%;padding-bottom:8px}}
 /* Short windows: a small phone, one on its side, or one with its keyboard open. */
 @media(max-height:749px){
  .interrupt{padding:2px 4px 2px 14px;gap:10px;margin:0 auto}.interrupt p{flex:1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:.9rem;line-height:1.25}.interrupt .primary{min-height:40px;padding:0 16px}
@@ -441,17 +442,17 @@ main.astra{flex:1;min-height:0;width:min(764px,100%);margin:0 auto;padding:0 22p
 @media(max-height:599px){
  #root:has(>.astra)>header{height:44px}#root:has(>.astra) .wordmark{visibility:hidden}
  .exception button{position:absolute;top:0;left:18px;width:auto;max-width:calc(100vw - 260px);height:44px;padding:0;line-height:1.2;font-size:.84rem}.exception svg{display:none}
- .frameBar{min-height:0}.chiefTalk{padding:2px 0}.chiefTalk span{max-height:2.8em}
+ .frameBar{min-height:0}.chiefTalk{padding:2px 0}.chiefTalk span{max-height:2.8em;padding-bottom:0}
 }
 /* Too short for the question above the conversation. The line above and Answer both open it. */
-@media(max-height:449px){.waiting{display:none}}
+@media(max-height:449px){.waiting{display:none}main.astra,main.astra[data-side]{grid-template-rows:minmax(0,auto) minmax(110px,1fr) auto}}
 
 /* Evidence: a row for each objective, with what was reviewed before beside what is new. */
 .objective{padding:12px 0;border-top:1px solid var(--line);scroll-margin:8px}.objective:focus,.record:focus{outline:none}
-.objectiveHead{justify-content:flex-start;align-items:baseline;gap:8px;min-height:32px;text-align:left;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.objectiveHead{justify-content:flex-start;align-items:baseline;gap:8px;min-height:40px;text-align:left;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
 .objectiveHead[aria-expanded=true] svg{transform:rotate(90deg)}
 .briefingSources .objective>p{margin:2px 0}.objective strong{color:var(--ink)}
-.rowLinks{display:flex;flex-wrap:wrap;gap:0 18px}.rowLinks>*{min-height:32px}
+.rowLinks{display:flex;flex-wrap:wrap;gap:0 18px}.rowLinks>*,.sideBody>.link{min-height:40px}
 .direction{margin:6px 0;padding:8px 12px;border-radius:10px;background:#eef3ea}.briefingSources .direction p{margin:0}.direction p span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}
 /* What the message is about. In a short window it sits beside the text, or on a phone beside Latest. */
 .about{display:flex;align-items:center;gap:6px;min-width:0;font-weight:600}.about>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.about .icon{flex:none;margin-left:auto}.aboutRest{font-weight:400;color:var(--sub)}.aboutRest:before{content:' · '}

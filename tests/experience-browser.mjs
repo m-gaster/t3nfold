@@ -282,6 +282,7 @@ try {
   const end = button('End conversation')
   await composer.fill('A draft')
   const height = (s) => page.locator(s).evaluate((e) => Math.round(e.getBoundingClientRect().height))
+  const whole = async (at) => assert.ok(await page.locator('.astraFrame').evaluate((e) => e.scrollHeight <= e.clientHeight + 1), 'what stays on the page fits ' + at)
   const measured = []
   await view('Summary')
   await button('Edit summary').click()
@@ -290,16 +291,18 @@ try {
     await page.waitForTimeout(60)
     await view(name)
     if (name === 'Evidence' && !(await page.locator('#chief-feedback').isVisible())) await page.getByText('Optional feedback', { exact: true }).click()
-    for (const [locator, what] of [[banner.getByRole('button', { name: 'Answer' }), 'Answer'], [line, 'the request line'], [composer, 'composer'], [button('Send'), 'Send'], [end, 'End'], [toggle, 'Workspace'], [button('Close ' + name.toLowerCase()), 'Close']])
+    for (const [locator, what] of [[banner.getByRole('button', { name: 'Answer' }), 'Answer'], [line, 'the request line'], [composer, 'composer'], [button('Send'), 'Send'], [end, 'End'], [button('Close ' + name.toLowerCase()), 'Close']])
       await reachable(locator, what + ' with ' + name)
     // The whole notice can be read, by scrolling it if needed.
     const fit = await notice.evaluate((e) => ({ w: e.scrollWidth - e.clientWidth, h: e.scrollHeight - e.clientHeight, y: getComputedStyle(e).overflowY }))
     assert.ok(fit.w <= 0 && (fit.h <= 0 || fit.y === 'auto'), 'notice at ' + [w, h] + JSON.stringify(fit))
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), 'page scroll at ' + [w, h])
-    const row = { size: w + '×' + h, side: name, panel: await height('.astraSide'), notice: await height('.chiefTalk') }
+    await whole([w, h, name])
+    const row = { size: w + '×' + h, side: name, panel: await height('.astraSide'), bar: await height('.frameBar') }
     await shot(`panel-${name}-${w}x${h}`)
     // Wide, the conversation is beside it. Narrow, it is one press away.
     if (w < 900 && !(await log.isVisible())) await button('Close ' + name.toLowerCase()).click()
+    if (!(await side.count())) await reachable(toggle, 'Workspace at ' + [w, h])
     row.waiting = await waiting.isVisible() ? await height('.waiting') : 0
     row.conversation = await height('.messages')
     await clear(w + '×' + h)
@@ -524,6 +527,7 @@ try {
     if (await side.count()) await button('Close evidence').click()
     assert.ok(await height('.messages') >= (h === 380 ? 110 : w < 900 && h < 750 ? 130 : 160), 'conversation while redirecting at ' + [w, h, await height('.messages')])
     await clear('while redirecting')
+    await whole([w, h, 'while redirecting'])
     await shot(`redirect-${w}x${h}`)
   }
   await size(1360, 850)
@@ -568,7 +572,7 @@ try {
   await page.getByText(/^Captured Jan 5, 2026/).waitFor()
   const texts = []
   for (const id of ['33333333-3333-4333-8333-333333333333', 'nonsense', '%E0%A4%A']) {
-    if (id.startsWith('%')) { await page.goto('about:blank'); await page.goto(base + '/#evidence/' + id); await toggle.waitFor(); continue }
+    if (id.startsWith('%')) { await page.goto('about:blank'); await page.goto(base + '/#evidence/' + id); await composer.waitFor(); continue }
     await at('#evidence/' + id)
     await page.locator('.sideBody').getByText('Some recorded activity is unavailable.').waitFor()
     texts.push(await page.locator('.sideBody').innerText())
@@ -764,6 +768,7 @@ try {
   const about1 = page.locator('.objective').filter({ hasText: '(app-1)' })
   await about1.getByRole('button', { name: 'Show related messages' }).click()
   await about1.getByText('This is not a complete history.').waitFor()
+  await shot('related-desktop')
   assert.deepEqual(await about1.locator('.related article').evaluateAll((all) => all.map((e) => e.id)), ['related-q1', 'related-q2'])
   assert.equal(await composer.inputValue(), 'An unrelated thought')
   assert.equal(await page.locator('.about').count(), 0)

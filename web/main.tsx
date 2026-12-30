@@ -1688,11 +1688,7 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
         {first && side !== 'status' && <section className="waiting" aria-label="Waiting for you" tabIndex={0}>{item(first)}</section>}
         <div className="frameBar">
           {chief?.hasConversation && <ChiefTalk covered={covered} />}
-          {chief && (
-            <button ref={toggle} className="link" aria-expanded={!!side} onClick={() => (side ? dismiss() : show(pin ?? 'status'))}>
-              {pin && !side ? panels[pin] : 'Workspace'}
-            </button>
-          )}
+          {chief && !side && <button ref={toggle} className="link" onClick={() => show(pin ?? 'status')}>{pin ? panels[pin] : 'Workspace'}</button>}
         </div>
       </div>
       {side && chief && (
@@ -1881,7 +1877,7 @@ function ChiefPage({ chief, put, down, standing, request, covered, intent, handl
                     ? recheck
                     : working
                       ? 'Astra is working. Your message steers its current work.'
-                      : 'Enter to send, Shift+Enter for a new line'}
+                      : <span className="hint">Enter to send, Shift+Enter for a new line</span>}
             </small>
             {replies.length > 0 && met !== replies[0].id && (
               <button type="button" className="link latest fresh" onClick={() => go(replies[0])}>{replies.length} new {replies.length === 1 ? 'reply' : 'replies'}</button>
@@ -2011,6 +2007,7 @@ function ChiefObjectives({ briefing, assigned = {}, look, live }: {
   live: (group: Group) => ReactNode
 }) {
   const groups = arrange(briefing?.groups.filter((g) => g.isObjective) ?? [])
+    .toSorted((a, b) => Number(!!assigned[b.id]) - Number(!!assigned[a.id]))
   const sources = new Map(briefing?.evidence.map((r) => [r.id, r]))
   const newer = Object.keys(assigned).filter((id) => !groups.some((g) => g.id === id))
   return (

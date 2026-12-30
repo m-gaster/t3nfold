@@ -10,6 +10,8 @@ Status, 2026-12-30: the design is accepted and all five stages are built on `chi
 | 4. Redirect | Built |
 | 5. Grouping | Built |
 
+**Replaced since.** [Conversation first](#conversation-first) changed the layout of the Astra page. Where it differs from the text below, it holds.
+
 **What was kept, changed and removed, and why.** Each row names what was observed. Two kinds of evidence stand behind this document:
 
 - **Observed on an integrated page.** Independent reviews of builds, reported to me by the overseeing Astra. I have their findings and not their captures. Record R291 comes from the real session, and I have not seen its text.
@@ -371,3 +373,15 @@ All use mocked responses, or the isolated service with the stand-in T3. None use
 The existing unit and browser tests must pass.
 
 **Not covered by these tests:** a real phone's keyboard, real speech, whether Astra uses the fixed line correctly, and whether it redirects the right issue. The last two need a supervised trial with the real model, which needs separate approval.
+
+## Conversation first
+
+Built from [the reviewed plan](studies/astra-continuity-plan.md) on `design/astra-continuity`. It replaces the status bar, the return card, the side panel's second set of names and the phone's **Status / Conversation / Evidence** switch.
+
+- **Above the conversation, always on screen:** the deadline banner, one line when the state is not Quiet or history is incomplete, the first request with its controls, and Talk. The line names an unconfirmed message first, with whether it will be retried. It opens **Status**.
+- **Workspace:** Status, Evidence, Objectives, Decisions and Summary, one at a time. Only the owner opens it. **Esc** and **Close** return to what opened it. Sending a message closes it unless it is pinned. An address with evidence still opens at its record.
+- **Sizes:** from 900 wide it is beside the conversation. Narrower and at least 750 high with no request waiting, both show. Otherwise it takes the conversation's place, and closing it brings the conversation back at the same message. This replaces case 21, and the three tabs of case 22.
+- **The first request** is shown in one place. While **Status** is open it is there. Under 450 high there is no room for it above the conversation, and the line or **Answer** opens it in **Status**.
+- **Working** and **Ready** no longer have a place of their own. The message box says when Astra is working.
+- **Since you left** starts after the last message that was on screen in this browser. Other browsers keep their own. If that message is no longer in the loaded history there is no divider.
+- **Show related messages** on an objective lists the owner's messages about it and Astra's replies in the same runs. It is not a complete history, and says so.
