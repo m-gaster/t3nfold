@@ -1,0 +1,353 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { Beads, type Issue, type NewIssue } from '../src/beads.js'
+import { Chief } from '../src/chief.js'
+import type { Fleet } from '../src/fleet.js'
+import { Store } from '../src/store.js'
+import type { Action, Message, Project, Target, Thread } from '../src/types.js'
+
+const project = 'fixture-project'
+const environment = 'fixture-environment'
+type Command = { target: Target; action: Action; id: string }
+
+// The remote state outlives Chief. Only refresh updates the Fleet listing, as in production.
+class SimulatedFleet implements Pick<Fleet, 'projects' | 'threads' | 'canAct' | 'refresh' | 'read' | 'target' | 'assertTarget' | 'send'> {
+  readonly projects: Project[]
+  readonly remote = new Map<string, Thread>()
+  readonly calls: Command[] = []
+  readonly applied = new Map<string, Command>()
+  threads: Thread[] = []
+  canAct = true
+  loseNext?: 'before dispatch' | 'after dispatch'
+
+  constructor(repo: string) {
+    this.projects = [{ id: project, name: 'Fixture', start: {
+      id: '', environmentId: environment, projectId: project, repo, cwd: repo, branch: 'main',
+    } }]
+  }
+
+  async refresh() {
+    this.threads = structuredClone([...this.remote.values()])
+  }
+
+  async read(id: string) {
+    return structuredClone(this.thread(id))
+  }
+
+  target(projectId: string, cwd: string, model: string): Target {
+    assert.equal(projectId, project)
+    return { ...this.projects[0].start!, cwd, launch: { modelSelection: { model }, runtimeMode: 'auto' } }
+  }
+
+  assertTarget(thread: Thread, target: Target) {
+    assert.deepEqual([thread.id, thread.environmentId, thread.projectId, thread.cwd, thread.model],
+      [target.id, target.environmentId, target.projectId, target.cwd, target.launch?.modelSelection.model])
+  }
+
+  async send(target: Target, action: Action, id: string) {
+    const command = structuredClone({ target, action, id })
+    this.calls.push(command)
+    const loss = this.loseNext
+    this.loseNext = undefined
+    if (loss === 'before dispatch') throw Error('Connection lost before dispatch')
+    if (this.applied.has(id)) return
+    if (action.type === 'delegate') {
+      assert.equal(this.remote.has(target.id), false, 'duplicate launch for the same thread')
+      this.remote.set(target.id, { ...target, project: 'Fixture', title: target.id,
+        url: 'https://example.invalid/threads/' + target.id, agent: 'fixture', model: target.launch!.modelSelection.model,
+        updated: new Date().toISOString(), revision: randomUUID(), status: 'running', runId: randomUUID(),
+        settled: false, pending: [], messages: [],
+      })
+    }
+    const thread = this.thread(target.id)
+    if (action.type === 'delegate' || action.type === 'reply') {
+      if (thread.status !== 'running') thread.runId = randomUUID()
+      thread.status = 'running'
+      this.message(target.id, 'user', action.text, id)
+    } else if (action.type === 'stop') {
+      this.finish(target.id, 'stopped')
+    } else {
+      assert.fail('Unexpected action ' + action.type)
+    }
+    this.applied.set(id, command)
+    if (loss === 'after dispatch') throw Error('Acknowledgement lost after dispatch')
+  }
+
+  thread(id: string) {
+    const thread = this.remote.get(id)
+    assert.ok(thread, 'expected remote thread ' + id)
+    return thread
+  }
+
+  message(threadId: string, role: Message['role'], text: string, id: string = randomUUID()) {
+    const thread = this.thread(threadId)
+    thread.messages.push({ id, role, text, at: new Date().toISOString() })
+    thread.revision = randomUUID()
+    return id
+  }
+
+  finish(id: string, status: 'idle' | 'stopped' = 'idle') {
+    const thread = this.thread(id)
+    thread.status = status
+    thread.revision = randomUUID()
+  }
+}
+
+// The tracker state survives Chief restarts and owns dependency and claim state.
+function simulateTracker(t: TestContext) {
+  const issues = new Map<string, Issue>()
+  const dependencies = new Map<string, string[]>()
+  const show = async (id: string) => {
+    const issue = issues.get(id)
+    assert.ok(issue, 'expected tracker issue ' + id)
+    return { ...issue }
+  }
+  const ready = async () => [...issues.values()]
+    .filter((issue) => issue.status === 'open' && dependencies.get(issue.id)!
+      .every((id) => issues.get(id)?.status === 'closed'))
+    .map((issue) => ({ ...issue }))
+  const claimed = async () => [...issues.values()]
+    .filter((issue) => issue.status === 'in_progress').map((issue) => ({ ...issue }))
+  const owned = async (id: string, actor: string) => {
+    const issue = await show(id)
+    assert.equal(issue.status, 'in_progress')
+    assert.equal(issue.assignee, actor)
+    return issue
+  }
+
+  t.mock.method(Beads.prototype, 'create', async ({ title, description, acceptance, next, blockedBy = [] }: NewIssue) => {
+    const id = 'fixture-' + (issues.size + 1)
+    const issue = { id, title, description, acceptance_criteria: acceptance, status: 'open',
+      notes: 'Next: ' + next, updated_at: new Date().toISOString() }
+    issues.set(id, issue)
+    dependencies.set(id, blockedBy)
+    return { ...issue }
+  })
+  t.mock.method(Beads.prototype, 'show', show)
+  t.mock.method(Beads.prototype, 'ready', ready)
+  t.mock.method(Beads.prototype, 'claimed', claimed)
+  t.mock.method(Beads.prototype, 'claim', async (id: string, actor: string) => {
+    const issue = await show(id)
+    if (issue.status === 'in_progress') return owned(id, actor)
+    assert.ok((await ready()).some((item) => item.id === id), 'claim must be ready')
+    const claim = { ...issue, status: 'in_progress', assignee: actor, updated_at: new Date().toISOString() }
+    issues.set(id, claim)
+    return { ...claim }
+  })
+  t.mock.method(Beads.prototype, 'heartbeat', async (id: string, actor: string) => { await owned(id, actor) })
+  t.mock.method(Beads.prototype, 'close', async (id: string, actor: string, evidence: string) => {
+    const issue = await owned(id, actor)
+    issues.set(id, { ...issue, status: 'closed', notes: issue.notes + '\nEvidence: ' + evidence })
+  })
+  return { show, ready, claimed }
+}
+
+function fixture(t: TestContext) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'chief-')))
+  const repo = join(dir, 'project')
+  mkdirSync(repo)
+  const home = join(dir, 'home')
+  mkdirSync(home)
+  let store = new Store(join(home, 'chief.sqlite'))
+  t.after(() => {
+    store.db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  execFileSync('git', ['init', '-q', '--initial-branch=main'], { cwd: repo })
+  const fleet = new SimulatedFleet(repo)
+  const tracker = simulateTracker(t)
+  const start = () => new Chief(store, fleet as unknown as Fleet, home, repo)
+  return {
+    chief: start(), fleet, tracker,
+    restart() {
+      store.db.close()
+      store = new Store(join(home, 'chief.sqlite'))
+      return start()
+    },
+  }
+}
+
+async function create(chief: Chief, title: string, blockedBy?: string[]) {
+  return await chief.tool({ op: 'create', title, text: 'Investigate ' + title,
+    acceptance: 'The independent check succeeds', next: 'Inspect the evidence', blockedBy }) as Issue
+}
+
+async function generation(chief: Chief) {
+  return (await chief.tool({ op: 'status' }) as { generation: number }).generation
+}
+
+const assign = (chief: Chief, issue: Issue, generation: number) => chief.tool({
+  op: 'assign', issue: issue.id, model: 'opus', text: 'Investigate and report evidence', generation,
+}) as Promise<{ thread: string }>
+
+async function supervisor(chief: Chief) {
+  const id = randomUUID()
+  await chief.owner('Investigate the fixture and verify any fix.', id)
+  return environment + '/' + id
+}
+
+const workerLaunches = (fleet: SimulatedFleet, supervisorId: string) => [...fleet.applied.values()]
+  .filter(({ target, action }) => target.id !== supervisorId && action.type === 'delegate')
+
+test('restart retries an undispatched supervisor launch with the original command identity', async (t) => {
+  const f = fixture(t)
+  const id = randomUUID()
+  const text = 'Track the investigation.'
+  const thread = environment + '/' + id
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(f.chief.owner(text, id), /before dispatch/)
+  assert.equal(f.fleet.remote.has(thread), false)
+
+  const chief = f.restart()
+  await chief.tick()
+  assert.deepEqual(f.fleet.calls.map((call) => [call.id, call.target.id]), [[id, thread], [id, thread]])
+  assert.equal(chief.view().error, '')
+  assert.equal(chief.view().url, f.fleet.thread(thread).url)
+  await chief.owner(text, id)
+  assert.equal(f.fleet.calls.length, 2)
+  assert.equal(f.fleet.thread(thread).messages.filter((message) => message.id === id).length, 1)
+})
+
+for (const loss of ['before dispatch', 'after dispatch'] as const) {
+  test('restart recovers a worker launch interrupted ' + loss, async (t) => {
+    const f = fixture(t)
+    const chiefId = await supervisor(f.chief)
+    const issue = await create(f.chief, 'Recover dispatch')
+    const current = await generation(f.chief)
+    f.fleet.loseNext = loss
+    await assert.rejects(assign(f.chief, issue, current), new RegExp(loss))
+    const original = f.fleet.calls.at(-1)!
+    const claim = await f.tracker.show(issue.id)
+    assert.ok(claim.assignee)
+    assert.equal(claim.status, 'in_progress')
+    assert.equal(f.fleet.remote.has(original.target.id), loss === 'after dispatch')
+
+    let chief = f.restart()
+    await chief.tick()
+    assert.equal(chief.view().error, '')
+    const calls = f.fleet.calls.filter((call) => call.target.id !== chiefId)
+    assert.deepEqual(calls, loss === 'before dispatch' ? [original, original] : [original])
+    assert.deepEqual(workerLaunches(f.fleet, chiefId), [original])
+    assert.deepEqual(chief.memory.search('worker is missing', [project]), [])
+
+    const running = f.fleet.thread(original.target.id)
+    assert.equal(running.status, 'running')
+    chief = f.restart()
+    await chief.tick()
+    await assert.rejects(assign(chief, issue, current), /Already assigned/)
+    assert.equal((await f.tracker.show(issue.id)).assignee, claim.assignee)
+    assert.deepEqual(workerLaunches(f.fleet, chiefId), [original])
+  })
+}
+
+test('recovery wakes the supervisor once for a completed run and a newly ready dependent issue', async (t) => {
+  const f = fixture(t)
+  const chiefId = await supervisor(f.chief)
+  const first = await create(f.chief, 'Investigate original issue')
+  const dependent = await create(f.chief, 'Implement dependent fix', [first.id])
+  const current = await generation(f.chief)
+  await assert.rejects(assign(f.chief, dependent, current), /Dependencies or blockers remain/)
+  const { thread } = await assign(f.chief, first, current)
+  const report = 'The fixture passed its independent probe.'
+  const reportId = f.fleet.message(thread, 'assistant', report)
+  f.fleet.finish(thread)
+  f.fleet.finish(chiefId)
+
+  let chief = f.restart()
+  f.fleet.loseNext = 'after dispatch'
+  await chief.tick()
+  assert.match(chief.view().error, /Acknowledgement lost/)
+  const wake = f.fleet.calls.at(-1)!
+  assert.equal(wake.target.id, chiefId)
+  assert.equal(wake.action.type, 'reply')
+  assert.ok(wake.action.text.includes(report))
+  assert.equal((await f.tracker.show(first.id)).status, 'in_progress')
+
+  f.fleet.finish(chiefId)
+  chief = f.restart()
+  await chief.tick()
+  await chief.tick()
+  assert.equal(chief.view().error, '')
+  const evidence = chief.memory.search('worker finished', [project])
+  assert.deepEqual(evidence.map(({ issue, thread, ref }) => [issue, thread, ref]), [[first.id, thread, reportId]])
+  assert.deepEqual(f.fleet.calls.filter(({ action }) => action.type === 'reply'), [wake])
+
+  const receipt = await chief.tool({ op: 'verify', issue: first.id, generation: current,
+    argv: [process.execPath, '-e', 'console.log("Independent check succeeded")'],
+  }) as { id: string; passed: boolean; output: string }
+  assert.equal(receipt.passed, true)
+  assert.match(receipt.output, /Independent check succeeded/)
+  await chief.tool({ op: 'close', issue: first.id, generation: current, receipt: receipt.id, text: 'Verified independently.' })
+  assert.deepEqual((await f.tracker.ready()).map(({ id }) => id), [dependent.id])
+
+  chief = f.restart()
+  await chief.tick()
+  const ready = f.fleet.calls.at(-1)!
+  assert.equal(ready.target.id, chiefId)
+  assert.equal(ready.action.type, 'reply')
+  assert.ok(ready.action.text.includes(dependent.id + ' is ready'))
+  f.fleet.finish(chiefId)
+  await chief.tick()
+  assert.deepEqual(f.fleet.calls.filter(({ action }) => action.type === 'reply'), [wake, ready])
+  assert.equal(workerLaunches(f.fleet, chiefId).length, 1)
+  await assign(chief, dependent, current)
+  assert.equal(workerLaunches(f.fleet, chiefId).length, 2)
+})
+
+test('recovery surfaces missing and stopped workers without launching replacements', async (t) => {
+  const f = fixture(t)
+  const chiefId = await supervisor(f.chief)
+  const missing = await create(f.chief, 'Missing worker')
+  const stopped = await create(f.chief, 'Stopped worker')
+  const current = await generation(f.chief)
+  const missingWorker = await assign(f.chief, missing, current)
+  const stoppedWorker = await assign(f.chief, stopped, current)
+  f.fleet.remote.delete(missingWorker.thread)
+  f.fleet.finish(stoppedWorker.thread, 'stopped')
+  f.fleet.finish(chiefId)
+
+  const chief = f.restart()
+  await chief.tick()
+  const wake = f.fleet.calls.at(-1)!
+  assert.equal(wake.target.id, chiefId)
+  assert.equal(wake.action.type, 'reply')
+  assert.ok(wake.action.text.includes(missing.id + ' worker is missing'))
+  assert.ok(wake.action.text.includes(stopped.id + ' worker stopped'))
+  f.fleet.finish(chiefId)
+  await f.restart().tick()
+  assert.deepEqual(f.fleet.calls.filter(({ action }) => action.type === 'reply'), [wake])
+  assert.equal(workerLaunches(f.fleet, chiefId).length, 2)
+  assert.deepEqual((await f.tracker.claimed()).map(({ id }) => id).sort(), [missing.id, stopped.id].sort())
+})
+
+test('owner intervention in a worker thread supersedes an undispatched redirect across restart', async (t) => {
+  const f = fixture(t)
+  const chiefId = await supervisor(f.chief)
+  const issue = await create(f.chief, 'Respect intervention')
+  const previous = await generation(f.chief)
+  const { thread } = await assign(f.chief, issue, previous)
+  const redirect = { op: 'redirect', thread, text: 'Continue with the original plan.', generation: previous }
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(f.chief.tool(redirect), /before dispatch/)
+  const interrupted = f.fleet.calls.at(-1)!
+  const ownerId = f.fleet.message(thread, 'user', 'Pause. Hold work until I confirm the scope.')
+  f.fleet.finish(chiefId)
+
+  const chief = f.restart()
+  await chief.tick()
+  assert.equal(f.fleet.applied.has(interrupted.id), false, 'stale work reached the worker after the owner intervened')
+  const current = await generation(chief)
+  assert.equal(current, previous + 1)
+  const interventions = chief.memory.search('owner intervened', [project])
+  assert.deepEqual(interventions.map(({ issue, thread, ref }) => [issue, thread, ref]), [[issue.id, thread, ownerId]])
+  await assert.rejects(chief.tool(redirect), /latest owner instruction/)
+
+  await chief.tool({ ...redirect, text: 'Pause and report what has changed.', generation: current })
+  assert.equal(f.fleet.calls.at(-1)!.target.id, thread)
+  assert.equal(workerLaunches(f.fleet, chiefId).length, 1)
+})
