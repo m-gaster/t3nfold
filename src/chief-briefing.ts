@@ -7,6 +7,7 @@ import type { Pending } from './types.js'
 import type { Receipt, Verification } from './verification.js'
 
 type Scope = Pick<Fleet, 'projects' | 'threads'>
+type OpenDecision = 'ask' | 'review' | 'information'
 type Packet = {
   id: string
   session: string
@@ -15,6 +16,7 @@ type Packet = {
   changes: number[]
   context: number[]
   asks?: CapturedAsk[]
+  decisions?: Record<number, OpenDecision>
   more?: boolean // Earlier captures could cover a partial period.
   frozen?: ChiefBriefingView
 }
@@ -38,6 +40,7 @@ export type BriefingEvidence = {
   kind: EvidenceKind
   reviewed: boolean
   context: boolean
+  openDecision?: OpenDecision
 }
 
 type BriefingGroup = {
@@ -89,7 +92,12 @@ export class ChiefBriefings {
     }
   }
 
-  capture(id: string, session: string, verify: (project: string, issue: string, evidence: Map<string, number>) => VerificationAtCapture) {
+  capture(
+    id: string,
+    session: string,
+    verify: (project: string, issue: string, evidence: Map<string, number>) => VerificationAtCapture,
+    open: { entry: number; route: string }[] = [],
+  ) {
     const scope = this.scope()
     const projects = [...scope.projects.keys()]
     const sources = this.sources(scope, projects)
@@ -123,9 +131,20 @@ export class ChiefBriefings {
           issue: thread.id === session ? undefined : knownThreads.get(thread.id)?.issue })
       }
     }
+    // Acknowledging a source never answers a question. Keep outstanding asks in
+    // the frozen account even when no other work has changed since review.
+    const decisions: Record<number, OpenDecision> = {}
+    const visible = new Map(sources.map(({ row }) => [row.id, row]))
+    const context = new Set([...background.values()].flatMap((item) => Object.values(item)))
+    for (const { entry, route } of open) {
+      const row = visible.get(entry)
+      if (!row || (route !== 'ask' && route !== 'information' && route !== 'review')) continue
+      if (route === 'ask' && row.reviewed) context.add(entry)
+      if (!row.reviewed || context.has(entry)) decisions[entry] = route
+    }
     const packet: Packet = {
       id, session, at: new Date().toISOString(), projects, changes: changes.map(({ row }) => row.id),
-      context: [...background.values()].flatMap((context) => Object.values(context)), asks,
+      context: [...context], asks, decisions,
     }
     const statuses = new Map<string, VerificationAtCapture>()
     const captured = new Set([...packet.changes, ...packet.context])
@@ -204,7 +223,7 @@ export class ChiefBriefings {
       return {
         id: row.id, at: row.at, project: scope.projects.get(row.project)!, issue: row.issue,
         thread: url ? row.thread : undefined, ref: row.ref, url, text, explanation, label, kind, reviewed: row.reviewed,
-        context: context.has(row.id),
+        context: context.has(row.id), openDecision: packet.decisions?.[row.id],
       }
     })
     let hiddenAsks = false
@@ -321,6 +340,7 @@ export class ChiefBriefings {
   }
 
   private noteKind(row: Entry): { kind: EvidenceKind; label: string } {
+    if (row.kind === 'decision') return { kind: 'note', label: 'Decision record' }
     if (row.kind === 'delivery refused') return { kind: 'refusal', label: 'Delivery refusal' }
     if (row.kind === 'event' && row.key?.startsWith(row.project + '/' + row.issue + '/result/')) {
       if (/^\S+ worker (stopped|error)\./.test(row.text))

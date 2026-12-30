@@ -1427,3 +1427,34 @@ test('an interrupt stops being urgent at its deadline and returns to Astra once'
   assert.equal(wakes(f, leader).length, 1)
   assert.match(wakes(f, leader)[0], /"renew key" and its deadline has passed/)
 })
+
+test('reviewed owner questions remain in every briefing until answered, without repeating informational choices', async (t) => {
+  const { chief, fleet, restart } = fixture(t)
+  await supervisor(chief)
+  const cited = await authority(chief)
+  for (const [route, decision, text] of [
+    ['ask', 'locale', 'Which language should we use?'],
+    ['ask', 'range', 'Which range should we show?'],
+    ['information', 'follow-up', 'The sample is also outdated.'],
+  ] as const) await chief.tool({ op: 'decide', route, decision, text, ...cited })
+  const first = (await chief.requestBriefing(randomUUID())).briefing!
+  assert.equal(first.evidence.filter((s) => s.openDecision === 'information').length, 1)
+  await chief.reviewBriefing(first.id, first.evidence.map((s) => s.id))
+  const again = restart()
+  const second = (await again.requestBriefing(randomUUID())).briefing!
+  assert.equal(second.evidence.length, 2)
+  assert.ok(second.evidence.every((s) => s.openDecision === 'ask' && s.context && s.reviewed))
+  const call = fleet.calls.find((c) => c.id === second.id)!
+  assert.equal(call.action.type, 'reply')
+  assert.match(call.action.text, /Which language/)
+  assert.match(call.action.text, /Which range/)
+  assert.doesNotMatch(call.action.text, /sample is also outdated/)
+  const ask = again.view().asks.find((a) => a.decision === 'range')!
+  await again.owner('Use seven days.', randomUUID(), { ask: ask.id })
+  const current = (await again.requestBriefing(randomUUID())).briefing!
+  const pending = current.evidence.filter((s) => s.openDecision === 'ask')
+  assert.equal(pending.length, 1)
+  assert.match(pending[0].text, /Which language/)
+  const original = await again.tool({ op: 'briefing', ref: second.id })
+  assert.match(JSON.stringify(original), /Which range/)
+})

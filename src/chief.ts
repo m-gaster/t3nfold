@@ -460,8 +460,11 @@ export class Chief {
         const issues = await this.briefingIssues()
         let delivery: Delivery | undefined
         this.transaction(() => {
-          const packet = this.briefings.capture(id, this.session, (project, issue, evidence) =>
-            this.briefingVerification(project, issues.get(project)?.get(issue), evidence))
+          const packet = this.briefings.capture(
+            id, this.session,
+            (project, issue, evidence) => this.briefingVerification(project, issues.get(project)?.get(issue), evidence),
+            this.authority.open,
+          )
           if (!this.online || !this.live) return
           if (!packet.evidence.length && !packet.groups.some((group) => group.asks.length)) return
           const target = this.fleet.target(this.project, this.cwd, 'astra')

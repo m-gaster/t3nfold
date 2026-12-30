@@ -1479,6 +1479,7 @@ function ChiefBriefing({ briefing, online, put, discuss }: {
                   return <details key={id}>
                     <summary>
                       Source {source.id} · {source.label}
+                      {source.openDecision === 'ask' && ' · Awaiting your answer at capture'}
                       {source.context ? ' · Prior context' : source.reviewed ? ' · Reviewed' : ''}
                     </summary>
                     <p>{stamp(source.at)}{source.ref && ` · Reference ${source.ref}`}</p>
