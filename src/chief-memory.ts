@@ -132,6 +132,14 @@ export class ChiefMemory {
     `).all(allowed, hidden, JSON.stringify(threads), ids ? 1 : null, JSON.stringify(ids ?? [])).map(entry)
   }
 
+  hasUncapturedBriefingEntries(projects: string[], captured: number[]) {
+    const scope = this.scope(projects).map((ids) => JSON.stringify(ids))
+    return !!this.store.db.prepare(`
+      select 1 from chief_memory where ${inScope} and reviewed = 0 and kind <> 'response'
+      and id not in (select value from json_each(?)) limit 1
+    `).get(...scope, JSON.stringify(captured))
+  }
+
   reviewEntries(ids: number[]) {
     this.store.db.prepare(`
       update chief_memory set reviewed = 1 where id in (select value from json_each(?))

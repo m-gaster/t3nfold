@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
-import { ChiefBriefings } from './chief-briefing.js'
+import { ChiefBriefings, type VerificationAtCapture } from './chief-briefing.js'
 import { briefingOverview, briefingPrompt } from './chief-briefing-synthesis.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
@@ -11,7 +11,7 @@ import { modeFor } from './supervisor.js'
 import { Store, observes } from './store.js'
 import { canonical, redact, Rejected } from './t3.js'
 import type { Target, Thread, Message, Action } from './types.js'
-import { Verification } from './verification.js'
+import { Verification, type Receipt } from './verification.js'
 
 type Link = { project: string; issue: string; actor: string }
 type Delivery = {
@@ -323,6 +323,7 @@ export class Chief {
     return {
       online: this.online,
       status: this.live?.status ?? (this.session ? 'connecting' : 'idle'),
+      hasConversation: !!this.session,
       url: this.live?.url,
       pending: this.live?.pending.map((p) => p.text),
       messages,
@@ -340,23 +341,72 @@ export class Chief {
       this.memory.record({ project, kind: 'summary edit', text })
     })
   }
+  private async briefingIssues() {
+    const issues = new Map<string, Map<string, Issue>>()
+    if (!this.online) return issues
+    for (const { id } of this.fleet.projects) {
+      const linked = this.links.filter((link) => link.project === id).map((link) => link.issue)
+      if (linked.length) {
+        try {
+          issues.set(id, await this.tracker(id).snapshot(linked))
+        } catch {}
+      }
+    }
+    return issues
+  }
+
+  private briefingVerification(project: string, issue: Issue | undefined, visible: Map<string, number>): VerificationAtCapture {
+    if (!issue) return { state: 'unavailable' }
+    if (issue.status === 'closed') return { state: 'closed' }
+    const link = this.links.find((entry) => entry.project === project && entry.issue === issue.id)
+    const latest = this.deliveries.findLast((delivery) => delivery.origin === 'worker' && !delivery.rejected &&
+      delivery.target.projectId === project && delivery.issue === issue.id)
+    const row = this.fleet.threads.find((thread) => thread.id === latest?.target.id)
+    const prefs = this.store.prefs()
+    if (!row || !observes(prefs, row) || [row.parentId, row.rootId].some((id) => id && prefs.excludedThreads.includes(id)))
+      return { state: 'unavailable' }
+    if (!latest?.sent || issue.status !== 'in_progress' || !link || issue.assignee !== link.actor ||
+        row.status !== 'idle' || row.pending.length || !row.runId) return { state: 'unverified' }
+    const check = this.verification.latest(project, issue.id)
+    if (!check) return { state: 'unverified' }
+    if (typeof check.id !== 'string' || typeof check.receipt !== 'string' || !visible.has(check.id))
+      return { state: 'unavailable' }
+    try {
+      this.fleet.assertTarget(row, latest.target)
+      const receipt = JSON.parse(check.receipt) as Receipt
+      const origin = this.verification.source(check.id, project, issue.id)
+      if (!origin || origin.thread !== row.id) return { state: 'unavailable' }
+      const subject = { project, issue: issue.id, criteria: criteria(issue), generation: this.generation,
+        attempt: latest.id + '/' + row.runId, cwd: row.cwd }
+      if (!this.verification.matches(subject, receipt)) return { state: 'unverified' }
+      return { state: receipt.passed ? 'passed' : 'failed', source: visible.get(check.id) }
+    } catch {
+      return { state: 'unavailable' }
+    }
+  }
+
   requestBriefing(id: string) {
     return this.serial(async () => {
       if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error('Expected a command UUID')
-      await this.refresh()
-      if (!this.live) throw Error('Open the Astra conversation before requesting a briefing')
+      try { await this.refresh() } catch (e) {
+        if (!this.session) throw e
+      }
+      if (!this.session) throw Error('Open the Astra conversation before requesting a briefing')
       const previous = this.deliveries.find((d) => d.id === id)
       if (previous) {
         if (previous.origin !== 'briefing') throw Error('Command ID already used')
-        await this.deliver(previous)
+        if (this.online) await this.deliver(previous)
         if (previous.rejected) throw new Rejected(previous.rejected)
       } else if (!this.briefings.exists(id, this.session)) {
-        const target = this.fleet.target(this.project, this.cwd, 'astra')
-        target.id = this.session
+        const issues = await this.briefingIssues()
         let delivery: Delivery | undefined
         this.transaction(() => {
-          const packet = this.briefings.capture(id, target.id)
+          const packet = this.briefings.capture(id, this.session, (project, issue, evidence) =>
+            this.briefingVerification(project, issues.get(project)?.get(issue), evidence))
+          if (!this.online || !this.live) return
           if (!packet.evidence.length && !packet.groups.some((group) => group.asks.length)) return
+          const target = this.fleet.target(this.project, this.cwd, 'astra')
+          target.id = this.session
           delivery = {
             id, target, origin: 'briefing', generation: this.generation,
             action: { type: 'reply', text: '', when: 'next' },
@@ -366,7 +416,7 @@ export class Chief {
         })
         if (delivery) await this.deliver(delivery)
       }
-      await this.refresh()
+      if (this.online) await this.refresh()
       return this.view()
     })
   }

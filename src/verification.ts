@@ -173,10 +173,20 @@ export class Verification {
     }
   }
 
-  require(subject: Subject, id: string): Receipt {
-    const latest = this.store.db.prepare(`
+  latest(project: string, issue: string) {
+    return this.store.db.prepare(`
       SELECT id, receipt FROM verification_runs WHERE project = ? AND issue = ? ORDER BY sequence DESC LIMIT 1
-    `).get(subject.project, subject.issue)
+    `).get(project, issue)
+  }
+
+  matches(subject: Subject, receipt: Receipt) {
+    return receipt.criteria === subject.criteria && receipt.generation === subject.generation &&
+      receipt.attempt === subject.attempt && receipt.cwd === subject.cwd &&
+      receipt.revision === revision(subject.cwd)
+  }
+
+  require(subject: Subject, id: string): Receipt {
+    const latest = this.latest(subject.project, subject.issue)
     if (latest?.id !== id) throw Error('Verification receipt is missing or superseded')
     if (typeof latest.receipt !== 'string') throw Error('Verification is still pending')
     const receipt = JSON.parse(latest.receipt) as Receipt
