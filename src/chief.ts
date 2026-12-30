@@ -396,6 +396,7 @@ export class Chief {
     }
   }
   view() {
+    const deliveries = this.deliveries
     const project = this.store.get('chief/project', '')
     const now = Date.now()
     const asks = this.authority.asks
@@ -419,8 +420,8 @@ export class Chief {
       summary: project ? this.memory.summary(project) : '',
       briefing: this.briefings.latest(this.session),
       feedback: this.store.get('chief/feedback', '') ? undefined : feedbackPrompt,
-      unconfirmed: this.deliveries
-        .slice(this.deliveries.findLastIndex((d) => d.origin === 'owner' && d.sent) + 1)
+      unconfirmed: deliveries
+        .slice(deliveries.findLastIndex((d) => d.origin === 'owner' && d.sent) + 1)
         .filter((d) => d.spoken && (d.superseded || d.rejected))
         .map((d) => ({ text: this.store.get('owner/' + d.id, ''), sent: d.rejected ? false : undefined })),
       asks,
@@ -668,10 +669,11 @@ export class Chief {
       const rounds = await this.rounds(l.project, i, tracked)
       if (rounds.length) reviews.set(l, rounds.map(({ request, answer, disposition, ...round }) => round))
     }
+    const deliveries = this.deliveries
     const issues = links.map((l) => {
       const i = snapshots.get(l.project)?.get(l.issue)
       if (!i) return { ...l, status: 'unavailable', error: 'Check tracker before acting' }
-      const attempts = this.deliveries
+      const attempts = deliveries
         .filter(
           (d) => d.issue === l.issue && d.target.projectId === l.project && d.action.type === 'delegate',
         )
@@ -715,7 +717,7 @@ export class Chief {
       ownerFeedback: this.memory.recent(allowed, 50, 'feedback').find((e) => e.key === e.ref)?.text.slice(0, 900),
       // Context only. None of these can be cited.
       spoken: this.memory.recent(allowed, 8, 'spoken').map((e) => ({
-        id: e.ref, at: e.at, text: e.text.slice(0, 600), delivered: !!this.deliveries.find((d) => d.id === e.ref)?.sent,
+        id: e.ref, at: e.at, text: e.text.slice(0, 600), delivered: !!deliveries.find((d) => d.id === e.ref)?.sent,
       })),
       openDecisions: this.authority.open.map(({ criteria, ...c }) => ({
         ...c, recheck: c.generation !== this.generation,
@@ -1475,8 +1477,8 @@ export class Chief {
       .run(delivery, prefix)
   }
   /** Runs that no longer belong to current work. Reported once per run and cause, never stopped automatically. */
-  private obsolete({ project, issue }: Link, i: Issue) {
-    const sent = this.deliveries.filter(
+  private obsolete({ project, issue }: Link, i: Issue, deliveries: readonly Delivery[]) {
+    const sent = deliveries.filter(
       (d) =>
         d.origin === 'worker' && (d.sent || d.action.type === 'delegate') &&
         d.target.projectId === project && d.issue === issue,
@@ -1499,16 +1501,16 @@ export class Chief {
         )
     }
   }
-  private async reconcile(link: Link, ready: Set<string>, i: Issue) {
+  private async reconcile(link: Link, ready: Set<string>, i: Issue, deliveries: readonly Delivery[]) {
     const { project, issue, actor } = link
     const bd = this.tracker(project)
-    const last = this.deliveries
+    const last = deliveries
       .filter((d) => d.target.projectId === project && d.issue === issue && !d.rejected)
       .at(-1)
     const key = project + '/' + issue + '/'
     const notice = (why: string, body: string, ref?: string) =>
       this.event(key + why, project, issue + ' ' + body, issue, last?.target.id, ref)
-    this.obsolete(link, i)
+    this.obsolete(link, i, deliveries)
     this.authority.rest(project, issue, i.status)
     // Someone resumed it in Beads. A later deferral there must not match this pause.
     const pause = 'paused/' + project + '/' + issue
@@ -1644,9 +1646,11 @@ export class Chief {
               const ready = new Set((await bd.ready()).map((i) => i.id))
               const links = this.links.filter((l) => l.project === project)
               const snapshot = await bd.snapshot(links.map((l) => l.issue))
+              // Dispatch is serialized. Reuse its history for the full tracker snapshot.
+              const deliveries = this.deliveries
               for (const l of links) {
                 const i = snapshot.get(l.issue)
-                if (i) await attempt(() => this.reconcile(l, ready, i))
+                if (i) await attempt(() => this.reconcile(l, ready, i, deliveries))
                 else failures.push('Tracker unavailable for ' + l.issue)
               }
             })
