@@ -68,6 +68,15 @@ export class Observer {
     this.index = store.get('index', { projects: [], threads: [], lastSync: '' })
     for (const task of store.tasks() as Sorted[]) {
       if (!observes(store.prefs(), task)) continue
+      // Replace saved model judgments and pending placeholders from older versions.
+      if (this.managed(task.id) && (task.judgment || task.analysis || task.state === 'uncertain')) {
+        const source = store.get<Thread | null>('source/' + task.id, null)
+        if (source) {
+          this.tasks.set(task.id, task)
+          this.apply(source)
+          continue
+        }
+      }
       // Reuse judgments saved before the sorter stored a separate summary.
       if (task.judgment && !task.summary) {
         task.summary = {
@@ -82,6 +91,11 @@ export class Observer {
       this.tasks.set(task.id, task)
     }
   }
+  // Astra and its workers already have a coordinator. Keep local history and
+  // request controls, but never send their activity to a second model.
+  private managed(id: string) {
+    return this.store.get('managed/' + id, false)
+  }
   snapshot(cancelled?: ReadonlyMap<string, string>): Snapshot {
     const prefs = this.store.prefs()
     const tasks = [...this.tasks.values()].sort(
@@ -93,14 +107,14 @@ export class Observer {
     )
     const history = this.store.history()
     const visible = tasks.map((t) => {
-      if (this.store.get('managed/' + t.id, false) && !t.pending.length) {
+      if (this.managed(t.id) && !t.pending.length) {
         const stopped = t.status === 'stopped' && t.runId && cancelled?.get(t.id) === t.runId
         if (t.status === 'idle' || stopped)
           return { ...t, state: 'update' as const, judgment: undefined, analysis: undefined,
             brief: stopped ? 'The cancelled run has stopped.' : t.brief }
       }
       if (
-        this.analyst &&
+        this.analyst && !this.managed(t.id) &&
         (t.analysis || (!t.judgment && !t.settled && t.status !== 'running')) &&
         !t.pending.length
       )
@@ -187,7 +201,7 @@ export class Observer {
       this.pending.delete(id)
       const task = this.tasks.get(id)
       if (
-        !task ||
+        !task || this.managed(id) ||
         (this.analyst &&
           (!task.judgment || task.analysis || this.unsorted(task.projectId) || (!task.judgment.agent && !task.pending.length))) ||
         task.settled ||
@@ -325,7 +339,7 @@ export class Observer {
         !t.pending.length &&
         !this.active.has(t.id) &&
         t.id !== this.store.get('chief/session', '') &&
-        !this.store.get('managed/' + t.id, false) && // Astra settles its workers when it closes their issue.
+        !this.managed(t.id) && // Astra settles its workers when it closes their issue.
         !(Date.parse(prefs.later[t.id]) > Date.now()) &&
         !this.store.decision(settledKey(t)) &&
         (prefs.reviewed?.[t.id] === t.revision ||
@@ -370,7 +384,7 @@ export class Observer {
   private key(project: string, all: Omit<Thread, 'messages'>[] = [...this.tasks.values()]) {
     const prefs = this.store.prefs()
     const inputs = all
-      .filter((t) => t.projectId === project && observes(prefs, t))
+      .filter((t) => t.projectId === project && !this.managed(t.id) && observes(prefs, t))
       .map((t) => [t.id, modeFor(prefs.supervision, t), t.status === 'running' && !t.pending.length ? 'active/' + t.runId : t.revision])
       .sort()
     return createHash('sha256')
@@ -392,7 +406,7 @@ export class Observer {
   }
   private open(project: string) {
     return [...this.tasks.values()].filter(
-      (t) => t.projectId === project && (t.pending.length || (!t.settled && t.status !== 'running')),
+      (t) => t.projectId === project && !this.managed(t.id) && (t.pending.length || (!t.settled && t.status !== 'running')),
     )
   }
   private unsorted(project: string) {
@@ -459,7 +473,7 @@ export class Observer {
       try {
         const context = [...this.tasks.values()].filter(
           (t) =>
-            t.projectId === project &&
+            t.projectId === project && !this.managed(t.id) &&
             !t.pending.length &&
             (t.status === 'running' || (t.settled && t.memory.evidence.length)),
         )
@@ -500,7 +514,8 @@ export class Observer {
     // An agent's words must not become the owner's goal, decision or constraint.
     const messages = thread.messages.filter((m) => this.store.sender(m.id) !== 'Agent evidence')
     const insight = analyze({ ...thread, messages }, prefs.rules, previous?.memory)
-    if (this.analyst && !thread.pending.length && !thread.settled && thread.status !== 'running') {
+    const useModel = this.analyst && !this.managed(thread.id)
+    if (useModel && !thread.pending.length && !thread.settled && thread.status !== 'running') {
       Object.assign(insight, {
         state: 'uncertain',
         headline: thread.title,
@@ -510,12 +525,12 @@ export class Observer {
         reason: '',
       })
     }
-    if (this.analyst && previous?.judgment) insight.memory.current = previous.memory.current
+    if (useModel && previous?.judgment) insight.memory.current = previous.memory.current
     // A summary that covers reverted messages is no longer true.
     const seen = previous?.memory.evidence.at(-1)?.id
     const reverted = seen && thread.messages.length && !thread.messages.some((m) => m.id === seen)
     const { messages: _, ...metadata } = thread
-    const same = this.analyst
+    const same = useModel
       ? previous?.pending[0]?.id === thread.pending[0]?.id
       : previous?.state === insight.state &&
         previous.pending[0]?.id === thread.pending[0]?.id &&
@@ -523,7 +538,7 @@ export class Observer {
     const task = {
       ...metadata,
       ...insight,
-      ...(previous?.summary && !reverted && { summary: previous.summary }),
+      ...(useModel && previous?.summary && !reverted && { summary: previous.summary }),
       since: same ? (previous?.since ?? thread.updated) : thread.updated,
     }
     if (previous && !same && prefs.later[thread.id]) {

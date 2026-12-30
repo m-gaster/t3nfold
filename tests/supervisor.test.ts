@@ -170,6 +170,35 @@ function sorter(clock: TestContext['mock']) {
   return { thread, other, o, prompts, states, analyst, sync, sent }
 }
 
+test('managed activity stays visible without triggering or entering project analysis', async (t) => {
+  const { thread, other, o, prompts, sync } = sorter(t.mock)
+  o.store.set('managed/' + thread.id, true)
+  await sync()
+  assert.deepEqual(prompts[0].threads.map((row: Thread) => row.id), [other.id])
+  thread.status = 'running'
+  thread.revision = 'working'
+  await sync()
+  other.revision = 'edited'
+  await sync()
+  await sync(60)
+  assert.equal(prompts.length, 2)
+  assert.ok(!JSON.stringify(prompts[1]).includes(thread.id))
+  thread.status = 'idle'
+  thread.revision = 'finished'
+  thread.messages.push({ ...asked, role: 'assistant', id: 'result', text: 'Completed the parser checks.' })
+  await sync()
+  await sync(600)
+  const result = o.snapshot().tasks.find((row) => row.id === thread.id)!
+  assert.equal(result.state, 'update')
+  assert.equal(result.memory.evidence.at(-1)?.id, 'result')
+  thread.pending = [{ id: 'a', request: 'a', kind: 'approval', text: 'Run checks?' }]
+  thread.revision = 'asking'
+  await sync()
+  await sync(600)
+  assert.equal(o.snapshot().tasks.find((row) => row.id === thread.id)?.pending[0].id, 'a')
+  assert.equal(prompts.length, 2)
+})
+
 test('routine changes are sorted together after a quiet minute, sending unchanged threads as summaries', async (t) => {
   const { thread, other, o, prompts, sync } = sorter(t.mock)
   await sync()
