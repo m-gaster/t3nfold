@@ -213,3 +213,28 @@ test('a read-only connection never reaches T3', async () => {
   await o.act(o.tasks.get(a.id)!, { type: 'stop' }, 'id')
   assert.equal(sent, 1)
 })
+
+test('only a matching managed cancellation with a confirmed stop and no request becomes an update', async () => {
+  const store = new Store(':memory:')
+  const stopped = normalize({ ...row, status: 'interrupted' }, project, 'e')
+  const observer = new Observer(store, {
+    list: async () => ({ projects: [{ id: 'p', name: 'Sample' }], threads: [stopped] }),
+    detail: async () => stopped,
+  })
+  await observer.sync()
+  const match = new Map([[stopped.id, stopped.runId!]])
+  const read = (runs = match) => observer.snapshot(runs).tasks[0]
+  assert.equal(read().state, 'uncertain')
+  store.set('managed/' + stopped.id, true)
+  assert.equal(read(new Map()).state, 'uncertain')
+  assert.equal(read(new Map([[stopped.id, 'older']])).state, 'uncertain')
+  assert.equal(read().state, 'update')
+  assert.match(read().brief, /cancelled run has stopped/)
+  const task = observer.tasks.get(stopped.id)!
+  task.status = 'error'
+  assert.equal(read().state, 'uncertain')
+  task.status = 'stopped'
+  task.pending = [{ kind: 'question', id: 'request', text: 'Still needed' }]
+  assert.equal(read().state, 'uncertain')
+  store.db.close()
+})

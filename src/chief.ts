@@ -478,6 +478,22 @@ export class Chief {
         )
     }
   }
+  /** Only a stop sent after cancellation of this issue can explain an interrupted T3 run. */
+  cancelledRuns() {
+    const runs = new Map<string, string>()
+    const stops = this.store.db.prepare(`
+      select m.id, m.project, m.issue, m.thread, d.body from chief_memory m
+      join deliveries d on d.id = m.ref where m.kind = 'stop' order by m.id
+    `).all()
+    for (const row of stops) {
+      const d: Delivery = JSON.parse(String(row.body))
+      if (!d.sent || d.rejected || d.action.type !== 'stop' || d.origin !== 'worker' || !d.target.runId ||
+          d.target.id !== row.thread || d.target.projectId !== row.project || d.issue !== row.issue) continue
+      const cancellation = this.store.get<number | null>('cancelled/' + row.project + '/' + row.issue, null)
+      if (cancellation && cancellation < Number(row.id)) runs.set(d.target.id, d.target.runId)
+    }
+    return runs
+  }
   /** Voice polls twice a second. Read the conversation without rebuilding evidence or touching assignment history. */
   voiceView() {
     const now = Date.now()

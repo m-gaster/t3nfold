@@ -82,7 +82,7 @@ createServer(async (req, res) => {
       if (path === '/api/state') {
         if (url.searchParams.get('since') === observer.version) return end(200, null)
         res.setHeader('X-Relay-Version', observer.version)
-        return end(200, observer.snapshot())
+        return end(200, observer.snapshot(chief.cancelledRuns()))
       }
       if (path === '/api/memory') return end(200, await memory.search(url.searchParams.get('q') ?? ''))
       if (path === '/api/memory/context')
@@ -161,7 +161,7 @@ createServer(async (req, res) => {
         observer.configure(data)
         if (policy() !== before) chief.policy()
         if (data.excludedProjects || data.excludedThreads) void observer.sync()
-        return end(200, observer.snapshot())
+        return end(200, observer.snapshot(chief.cancelledRuns()))
       }
       if (path === '/api/act' || path === '/api/new') {
         const task = observer.tasks.get(data.id)
@@ -173,7 +173,7 @@ createServer(async (req, res) => {
         } catch (e) {
           return end(e instanceof Rejected ? 409 : 502, { error: (e as Error).message })
         }
-        return end(200, observer.snapshot())
+        return end(200, observer.snapshot(chief.cancelledRuns()))
       }
       if (path === '/api/voice') {
         if (typeof data.sdp !== 'string') return end(400, null)

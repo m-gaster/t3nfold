@@ -65,7 +65,7 @@ export class Observer {
     this.index = store.get('index', { projects: [], threads: [], lastSync: '' })
     for (const task of store.tasks()) if (observes(store.prefs(), task)) this.tasks.set(task.id, task)
   }
-  snapshot(): Snapshot {
+  snapshot(cancelled?: ReadonlyMap<string, string>): Snapshot {
     const prefs = this.store.prefs()
     const tasks = [...this.tasks.values()].sort(
       (a, b) =>
@@ -76,8 +76,12 @@ export class Observer {
     )
     const history = this.store.history()
     const visible = tasks.map((t) => {
-      if (this.store.get('managed/' + t.id, false) && !t.pending.length && t.status === 'idle')
-        return { ...t, state: 'update' as const, judgment: undefined, analysis: undefined }
+      if (this.store.get('managed/' + t.id, false) && !t.pending.length) {
+        const stopped = t.status === 'stopped' && t.runId && cancelled?.get(t.id) === t.runId
+        if (t.status === 'idle' || stopped)
+          return { ...t, state: 'update' as const, judgment: undefined, analysis: undefined,
+            brief: stopped ? 'The cancelled run has stopped.' : t.brief }
+      }
       if (
         this.analyst &&
         (t.analysis || (!t.judgment && !t.settled && t.status !== 'running')) &&

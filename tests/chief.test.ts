@@ -2482,7 +2482,9 @@ test('through the command tool, unclear speech cancels and stops nothing, and a 
   assert.ok(!(await tool({ op: 'status' })).issues.some((i: { cancelled?: boolean }) => i.cancelled))
   const ref = await hear('Okay, please cancel the import guide work now.')
   assert.deepEqual(await tool({ op: 'cancel', issue: guide, ref, text: 'Cancelled aloud' }), { cancelled: guide, running: [writer] })
+  assert.equal(chief.cancelledRuns().size, 0)
   assert.equal((await tool({ op: 'stop', thread: writer, text: 'Cancelled aloud' })).status, 'stopped')
+  assert.deepEqual([...chief.cancelledRuns()], [[writer, f.fleet.thread(writer).runId]])
   assert.equal(f.fleet.thread(thread).status, 'running')
 
   // Words that fit two objectives cancel neither.
