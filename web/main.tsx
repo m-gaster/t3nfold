@@ -590,7 +590,7 @@ function Inbox({
               >
                 <span className="byline">
                   {t.project} <span>·</span> {isLater(t) ? 'Later' : stateNames[t.state]} <span>·</span>{' '}
-                  {ago(t.since)}
+                  {ago(t.updated)}
                 </span>
                 <strong>{t.headline}</strong>
                 <span className="fact">{t.title}</span>
@@ -1712,6 +1712,7 @@ function App() {
     !t.judgment?.agent &&
     (t.pending.length > 0 || prefs?.reviewed?.[t.id] !== t.revision) &&
     !isLater(t)
+  const pinned = (t: Task) => !!prefs && [t.id, t.projectId].some((id) => prefs.priority.includes(id))
   const analyzing = tasks.filter((t) => t.analysis === 'pending').length
   const failed = tasks.some((t) => t.analysis === 'failed')
   const agents = tasks.filter((t) => t.judgment?.agent && !isLater(t)).length
@@ -2012,7 +2013,9 @@ function App() {
         <Inbox
           tab={panel.tab}
           setTab={(tab) => setPanel({ kind: 'inbox', tab })}
-          tasks={tasks}
+          tasks={tasks.toSorted(
+            (a, b) => Number(pinned(b)) - Number(pinned(a)) || b.updated.localeCompare(a.updated),
+          )}
           isOpen={isOpen}
           isLater={isLater}
           select={(t) => select(t)}
