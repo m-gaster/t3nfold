@@ -38,10 +38,11 @@ export function sentences(markdown: string) {
       .filter((s) => /[a-z0-9]/i.test(s)),
   )
 }
-const briefing = /^\W*(?:please |can you |could you )*(?:(?:give|read|get|tell) me )?(?:(?:a|the|my) )?(?:brief me|briefing)(?: please)?\W*$/i
+// Matched against the bare words.
+const briefing = /^(?:please |can you |could you )*(?:(?:give|read|get|tell) me )?(?:(?:a|the|my) )?(?:brief me|briefing)(?: please)?$/
 
-const goOn = /^\W*(?:please )?(?:go on|continue|carry on|keep (?:going|reading)|resume reading)(?: please)?\W*$/i
-const quiet = /^\W*(?:please )?(?:(?:stop|pause|quit) (?:reading|talking|speaking)|be quiet)(?: please)?\W*$/i
+const goOn = /^(?:please )?(?:go on|continue|carry on|keep (?:going|reading)|resume reading)(?: please)?$/
+const quiet = /^(?:please )?(?:(?:stop|pause|quit) (?:reading|talking|speaking)|be quiet)(?: please)?$/
 const bare = /^(?:please )?(?:(?:stop|cancel|pause)(?: it| that| this| everything)?|wait|halt|hold on|hang on)(?: please)?$/
 /**
  * Too little to act on. "Stop" can mean the reading or the work, and it is often misheard ("Job", "Stock"), so up to
@@ -64,6 +65,7 @@ export class Conversation {
   private last = { text: '', ended: 0 }
   private talking = false
   private paused = false
+  private garbled = false
   private echoey = false
   private sending = 0
   private chain = Promise.resolve()
@@ -93,7 +95,8 @@ export class Conversation {
     } else if ('speech' in event) {
       this.talking = true
       this.near = this.playing ? [this.playing.text] : Date.now() - this.last.ended < 1000 ? [this.last.text] : []
-      if (!this.echoey) this.hush()
+      // Asking again over its own echo would never end, so a service line plays until real words are known.
+      if (!this.echoey && !service(this.playing)) this.hush()
     } else this.final(utterance(this.id, event.at), event.text)
   }
   private hush() {
@@ -106,11 +109,20 @@ export class Conversation {
     if (this.finals.has(id)) return
     this.finals.add(id)
     this.talking = false
-    // One short match could be the owner saying the same word, so ask, unless the speakers are known to be heard.
-    const echo = echoes(text, this.near.join(' ')) && (this.echoey || words(text).length > 3)
+    const plain = words(text).join(' ')
+    // A few words could be the owner, so ask, unless the speakers are known to be heard.
+    const short = words(text).length < 4
+    const match = echoes(text, this.near.join(' '))
+    const echo = short ? this.echoey && !!this.near.length && (match || !bare.test(plain)) : match
     if (!text || echo) {
       if (echo) this.emit({ heard: { id, text, state: 'echo' } })
       this.echoey ||= echo
+      // The fragment that stopped the reading was most likely an echo as well.
+      if (echo && this.kept && this.garbled) {
+        this.queue.unshift(this.kept)
+        this.kept = undefined
+        this.paused = false
+      }
       if (this.cut) this.queue.unshift(this.cut)
       this.cut = undefined
       return void this.next()
@@ -118,15 +130,16 @@ export class Conversation {
     this.hush()
     const cut = service(this.cut) ? this.kept : (this.cut ?? this.kept)
     this.cut = undefined
-    const resume = !!cut && goOn.test(text)
-    const hush = quiet.test(text)
-    if (!resume && !hush && !briefing.test(text) && unclear(text, !!cut || !!this.near.length)) {
+    const resume = !!cut && goOn.test(plain)
+    const hush = quiet.test(plain)
+    if (!resume && !hush && !briefing.test(plain) && unclear(text, !!cut || !!this.near.length)) {
       this.kept = cut
       this.paused = !!cut
+      this.garbled = !bare.test(plain)
       this.emit({ heard: { id, text, state: 'unclear' } })
       return this.say(
         `I heard "${text.replace(/\W+$/, '')}". ${cut ? 'I only stopped reading. ' : ''}I have not cancelled or changed any work. ` +
-          `${cut ? 'Say "go on" to keep listening, or tell' : 'Tell'} me in a full sentence what to do, such as which task to cancel.`,
+          `${cut ? 'Say "go on" to keep listening, or say' : 'Say'} what to do and name the work.`,
       )
     }
     this.kept = undefined
@@ -145,9 +158,10 @@ export class Conversation {
     })
   }
   private async send(id: string, text: string, cut?: string) {
+    const plain = words(text).join(' ')
     for (let attempt = 1; !this.over; attempt++) {
       try {
-        if (briefing.test(text)) {
+        if (briefing.test(plain)) {
           const { briefing: packet, online } = await this.chief.requestBriefing(id, true)
           if (!packet?.groups.length) this.say('There is nothing new since your last review.')
           else if (!online) this.say('T3 is offline, so the briefing is only on screen.')
@@ -174,7 +188,8 @@ export class Conversation {
   private news() {
     const { messages, status, pending = [], asks } = this.chief.view()
     const replies = messages.flatMap((m, i) => {
-      const done = status !== 'running' || messages.slice(i + 1).some((x) => x.role === 'assistant')
+      // An owner message can join a reply still being written. A worker update waits for the turn to end.
+      const done = status !== 'running' || messages.slice(i + 1).some((x) => x.role !== 'user')
       return m.role === 'assistant' && done ? [{ id: m.id, text: m.text }] : []
     })
     return [

@@ -972,6 +972,7 @@ type Chief = {
   summary: string
   briefing?: ChiefBriefingView
   hasConversation?: boolean
+  unconfirmed?: { text: string; sent?: boolean }[] // spoken, and not to be sent again
   asks?: ChiefAsk[]
   information?: ChiefAsk[]
   instructions?: { project: string; issue?: string; ref: string; text: string }[]
@@ -1405,6 +1406,11 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
             {down ? down + (chief ? ' Showing the last update.' : ' Trying again…') : chief!.error}
           </p>
         )}
+        {chief?.unconfirmed?.map((u, i) => (
+          <p key={i} className="note failed">
+            You said “{u.text}”. It {u.sent === false ? 'did not reach Astra' : 'may not have reached Astra'} and will not be sent again.
+          </p>
+        ))}
         {alert}
         <form
           className="reply"

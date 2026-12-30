@@ -108,6 +108,7 @@ export async function startT3(home, projects = [
     if (tag === 'orchestration.launchThread') {
       const t = thread(c.threadId, c.title, 'running', 'Starting.', { projectId: c.projectId })
       if (c.modelSelection) Object.assign(t.row, { modelSelection: c.modelSelection, providerInstanceId: c.modelSelection.instanceId, runtimeMode: c.runtimeMode })
+      Object.assign(t.row, { worktreePath: c.workspaceStrategy?.worktreePath, branch: c.workspaceStrategy?.branch })
       if (c.initialMessage) t.projection.messages = [{
         id: c.initialMessage.messageId, role: 'user', createdBy: 'user', text: c.initialMessage.text, createdAt: at(0),
       }]
@@ -191,6 +192,7 @@ export async function startT3(home, projects = [
           .map((m) => ({threadId:'ask', projectId:'p', messageId:m.id, messageCreatedAt:m.createdAt, source:m.role, snippet:m.text}))
         return send({_tag:'Exit', requestId:request.id, exit:{_tag:'Success', value:{matches}}})
       }
+      if (fixture.fail === 'lose') return socket.destroy() // before it takes effect
       const error = apply(request)
       if (fixture.fail === 'drop') return socket.destroy()
       send({
