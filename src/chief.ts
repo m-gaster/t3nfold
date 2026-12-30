@@ -41,6 +41,8 @@ type Delivery = {
   halted?: string
   /** Why this page redirect is over for good, once T3 or the tracker confirmed it. */
   ended?: 'superseded' | 'stopped' | 'closed'
+  /** For measuring usage: what an automated message carried. T3 lists the delivery ID as the message ID. */
+  update?: { kinds: Record<string, number>; context: 'full' | 'changes' | 'none'; chars: number }
   /** For replies to a worker: the page redirects it carries out, and the owner messages and reason given for it. */
   carries?: string[]
   owner?: string[]
@@ -77,6 +79,28 @@ const paused = (i: Issue) => `${i.id} is paused. Only an explicit owner instruct
 const error = (e: unknown) => redact((e as Error).message)
 const spokenUpdate = `Your final reply may be read aloud. Start it with "Routine:" only if it holds no answer, verified result, failure, blocker, refusal or question for the owner. Then the whole reply must be exactly "${routineLine}" Anything else is read aloud.\n`
 const aloud = '\nThe owner is listening, not reading. Reply in a few short plain sentences, without links, paths, IDs or formatting.'
+/** T3 runs this exact text as its own command. It shortens the history and keeps the conversation. */
+const compact = '/compact'
+/** What the event key says happened. T3 request IDs are free text, so they all count as one kind. */
+const eventKind = (key: string, project: string) => {
+  if (!key.startsWith(project + '/')) return key.split('/')[0]
+  const kind = key.slice(project.length + 1).split('/')[1]
+  return ['due', 'ready', 'foreign', 'orphan', 'missing', 'mismatch', 'criteria', 'unknown', 'result'].includes(kind) ? kind : 'request'
+}
+type Facts = Record<string, unknown>
+/** Lists where one entry can change alone. Everything else is sent whole, so that a removal shows. */
+const lists = ['issues', 'openDecisions', 'ownerMessages', 'spoken', 'recent']
+function changed(before: Facts, now: Facts): Facts {
+  return Object.fromEntries(Object.entries(now).flatMap(([key, value]) => {
+    if (JSON.stringify(value) === JSON.stringify(before[key])) return []
+    if (!lists.includes(key)) return [[key, value ?? null]] // null shows that it was removed
+    const old = new Set((before[key] as unknown[]).map((x) => JSON.stringify(x)))
+    const fresh = (value as unknown[]).filter((x) => !old.has(JSON.stringify(x)))
+    return fresh.length ? [[key, fresh]] : []
+  }))
+}
+const recentNotes = (notes: string | undefined, issue: string) => notes && notes.length > 1500
+  ? `[Earlier notes left out. Use status with issue ${issue}.] ${notes.slice(-1500)}` : notes
 const trackerErrors = new WeakSet<object>()
 /** For the app. Tracker output can hold private paths and text, so only Astra's tool gets the original error. */
 const shown = (e: unknown) =>
@@ -96,6 +120,12 @@ export class Chief {
   /** Parts of the last check that failed, by project. Each clears when that part next succeeds. */
   private gaps = new Map<string, Set<Gap>>()
   private checked?: string
+  /** The facts Astra was last given. In memory only, so the first update after a restart carries everything. */
+  private known?: Facts
+  /** Updates since the last full one. T3 can shorten the history by itself, so a full one follows now and then. */
+  private partial = 0
+  /** When the oldest update that can wait was first seen. */
+  private held?: number
   private history: ReturnType<ChiefBriefings['survey']> = { incomplete: false, newer: undefined }
   private trackers = new Map<string, Beads>()
   constructor(
@@ -303,6 +333,9 @@ export class Chief {
       this.settle('refused/' + d.id, 'superseded')
       return
     }
+    // Astra has lost its guide, for example after the history was shortened. Whatever comes next restores it.
+    const recovery = d.origin !== 'worker' && a.type === 'reply' && a.text !== compact && !this.store.get('chief/mission', '')
+      ? { guide: mission(this.socket), facts: await this.context(this.project) } : undefined
     if (d.origin === 'event' || d.origin === 'agent') {
       if (d.generation !== this.generation) {
         this.reject(d, 'New owner instructions superseded this update')
@@ -352,9 +385,17 @@ export class Chief {
       }
       if (i.status === 'open') await bd.claim(i.id, link.actor)
     }
+    if (recovery && action.type === 'reply')
+      action = { ...action, text: `${recovery.guide}\nRecovery context:\n${JSON.stringify(recovery.facts)}\n${action.text}` }
     try {
       await this.fleet.send(t, action, id)
       d.sent = true
+      if (recovery) {
+        if (d.origin !== 'briefing') d.action = action
+        if (d.update) Object.assign(d.update, { context: 'full', chars: 'text' in action ? action.text.length : 0 })
+        this.store.set('chief/mission', recovery.guide)
+        this.learn(recovery.facts)
+      }
       this.save(d)
     } catch (e) {
       if (e instanceof Rejected) {
@@ -559,7 +600,7 @@ export class Chief {
       const evidence = this.store.get('agent/' + m.id, '')
       if (evidence) return { ...m, role: 'system', text: evidence, from: 'agent' }
       if (this.store.get('automatic/' + m.id, false))
-        return { ...m, role: 'system', text: 'Worker activity received' }
+        return { ...m, role: 'system', text: m.text === compact ? 'Requested a shorter conversation history' : 'Worker activity received' }
       return m
     })
     return {
@@ -780,6 +821,7 @@ export class Chief {
   /** The owner changed settings that Astra works under. Earlier plans must be checked against them. */
   policy() {
     this.survey()
+    this.known = undefined
     this.lastError = '' // it can name work that was just excluded, and the next check restores the rest
     if (!this.session) return
     this.store.set('chief/generation', this.generation + 1)
@@ -984,10 +1026,11 @@ export class Chief {
         throw Error('First delivery is still pending')
       t.id = launch ? identity(t, id) : this.session
       const guide = mission(this.socket)
+      const had = this.store.get('chief/mission', '')
       const context = launch
         ? guide + '\n' + JSON.stringify(await this.context(project)) + '\n'
-        : this.store.get('chief/mission', '') === guide
-          ? ''
+        : !had || had === guide
+          ? '' // without one, delivery adds the guide and the recovery context
           : 'Your operating guide changed. This version replaces the earlier one.\n' + guide + '\n'
       const chosen = about && `Page redirect of issue ${about.issue} in project ${about.project}, ${about.thread ? 'worker ' + about.thread : 'no worker'}, briefing ${about.briefing}.`
       const subject = ask
@@ -1016,7 +1059,7 @@ export class Chief {
         this.store.set('chief/session', t.id)
         this.store.set('chief/project', project)
         this.store.set('chief/generation', d.generation)
-        this.store.set('chief/mission', guide)
+        if (launch || had) this.store.set('chief/mission', guide)
         this.store.set('owner/' + id, redact(text))
         this.store.set('seen/' + id, true)
         this.memory.record({ project, thread: t.id, ref: id, key: id, issue: ask?.issue, kind: voice ? 'spoken' : 'instruction', text: chosen ? text + '\n' + chosen : text })
@@ -1080,9 +1123,14 @@ export class Chief {
       return this.view()
     })
   }
-  private async context(project: string) {
+  private learn(facts?: Facts) {
+    this.known = facts
+    this.partial = 0
+  }
+  /** Everything for the home project, or `only` one issue with its whole notes. */
+  private async context(project: string, only?: string) {
     const allowed = this.fleet.projects.map((p) => p.id)
-    const links = this.links.filter((l) => allowed.includes(l.project))
+    const links = this.links.filter((l) => allowed.includes(l.project) && (!only || (l.project === project && l.issue === only)))
     const snapshots = new Map<string, Map<string, Issue>>()
     for (const id of new Set(links.map((l) => l.project))) {
       try {
@@ -1129,13 +1177,14 @@ export class Chief {
         status: i.status,
         assignee: i.assignee,
         cancelled: this.store.get<number | null>('cancelled/' + l.project + '/' + l.issue, null) !== null || undefined,
-        notes: i.notes,
+        notes: only ? i.notes : recentNotes(i.notes, l.issue),
         attempts,
         reviews: reviews.get(l),
       }
     })
     const prefs = this.store.prefs()
     return {
+      asOf: new Date().toISOString(),
       generation: this.generation,
       project,
       projects: this.fleet.projects.map((p) => ({ id: p.id, name: p.name, root: p.start?.repo })),
@@ -1163,8 +1212,8 @@ export class Chief {
         ...c, recheck: c.generation !== this.generation,
       })),
       alwaysAsk: prefs.rules.always,
-      issues: issues.filter((i) => i.status !== 'closed'),
-      recent: this.memory.recent(allowed, 8).map((e) => ({ ...e, text: e.text.slice(-900) })),
+      issues: issues.filter((i) => only || i.status !== 'closed'),
+      recent: this.memory.recent(allowed, 8).map(({ reviewed, ...e }) => ({ ...e, text: e.text.slice(-900) })),
     }
   }
   async tool(r: Request): Promise<unknown> {
@@ -1189,7 +1238,22 @@ export class Chief {
       const project = r.project || this.project
       const bd = this.tracker(project)
       const { op } = r
-      if (op === 'status') return { result: await this.context(project) }
+      if (op === 'status') {
+        const facts = await this.context(project, r.issue)
+        if (r.issue) {
+          if (!facts.issues.length) throw Error('Enroll this issue first')
+          const { asOf, generation, openRedirects, openDecisions, issues } = facts
+          // Otherwise an update could call this unchanged after it went back to what it was before this read.
+          if (this.known) this.known = { ...this.known, issues: [
+            ...(this.known.issues as typeof issues).filter((i) => i.project !== project || i.issue !== r.issue),
+            ...issues.map((i) => ('notes' in i ? { ...i, notes: recentNotes(i.notes, i.issue) } : i)),
+          ] }
+          return { result: { asOf, generation, openRedirects, openDecisions: openDecisions.filter((c) => c.project === project && c.issue === r.issue), issues } }
+        }
+        // An unconfirmed update can still arrive after this answer, with older facts.
+        this.learn(this.deliveries.some((d) => d.origin === 'event' && !d.sent && !d.rejected) ? undefined : facts)
+        return { result: facts }
+      }
       if (op === 'read') {
         const thread = await this.fleet.read(required(r.thread))
         return {
@@ -1527,6 +1591,7 @@ export class Chief {
         const chats = this.settlements(project, issue, row.id, round?.run ?? row.runId)
         this.transaction(() => {
           for (const d of chats) this.save(d)
+          if (!round) this.store.set('chief/milestone', true)
           this.verification.recordClosure(receipt.id, row.id, redact(evidence), {
             explanation: redact(explanation),
             ...this.closureAncestry(row),
@@ -2103,19 +2168,64 @@ export class Chief {
     )
   }
   private async dispatchEvents() {
-    if (!this.live || this.live.status !== 'idle' || this.live.pending.length) return
+    if (!this.live || this.live.pending.length) return
+    // A failed attempt to shorten the history must not hold back updates.
+    const shortened = this.live.messages.findLast((m) => m.role === 'user')?.text === compact
+    if (this.live.status !== 'idle' && !(this.live.status === 'error' && shortened)) return
     const events = this.store.db
       .prepare('select * from events where delivery is null order by rowid')
       .all()
       .filter((e) => this.fleet.projects.some((p) => p.id === e.project))
-    if (!events.length) return
+    if (!events.length) {
+      this.held = undefined
+      return this.shorten()
+    }
+    const kinds: Record<string, number> = {}
+    for (const e of events) {
+      const kind = eventKind(String(e.key), String(e.project))
+      kinds[kind] = (kinds[kind] ?? 0) + 1
+    }
+    // Group ordinary completions while another worker can still join the batch.
+    // Never hold a request, interruption or reported blocker. Flush when the last worker finishes.
+    this.held ??= Date.now()
+    const routine = events.every((e) => {
+      const kind = eventKind(String(e.key), String(e.project))
+      return kind === 'ready' || kind === 'due' || (kind === 'result' &&
+        String(e.body).includes(' worker finished.') && !/blocked|approval|need your|\?/i.test(String(e.body)))
+    })
+    if (routine && Date.now() - this.held < 60000) {
+      if (!kinds.result) return
+      const running = new Set(this.fleet.threads.filter((t) => t.status === 'running').map((t) => t.id))
+      if (this.deliveries.some((d) => d.origin === 'worker' && d.sent && !d.rejected && running.has(d.target.id)))
+        return
+    }
     this.permitted(this.live, '')
+    const facts = await this.context(this.project)
+    // The events themselves are in the text already.
+    const ids = events.map((e) => this.memory.keyed(String(e.project), String(e.key)))
+    const said = { ...facts, recent: facts.recent.filter((e) => !ids.includes(e.id)) }
+    // Delivery adds everything itself when Astra has no guide.
+    const context = !this.store.get('chief/mission', '') ? 'none' : this.known && this.partial < 9 ? 'changes' : 'full'
+    const carried = context === 'none' ? '' : context === 'full' ? '\nRecovery context:\n' + JSON.stringify(said)
+      : '\nChanges since the facts you last received. outstanding lists every open issue and decision. Everything else is unchanged. ' +
+        'If you no longer have it, read status, or status with issue for one issue.\n' +
+        JSON.stringify({
+          ...changed(this.known!, said),
+          generation: facts.generation,
+          openRedirects: facts.openRedirects,
+          outstanding: {
+            issues: facts.issues.map((i) => {
+              const last = 'attempts' in i ? i.attempts.at(-1) : undefined
+              return { project: i.project, issue: i.issue, status: i.status, thread: last?.thread, worker: last?.status }
+            }),
+            decisions: facts.openDecisions.map(({ project, issue, decision, route, recheck }) => ({ project, issue, decision, route, recheck })),
+          },
+        })
     const text =
       'Automated t3nfold update. Evidence only. Continue authorized work and verify before closure. ' +
       spokenUpdate +
       events.map((e) => e.body).join('\n') +
-      '\nRecovery context:\n' +
-      JSON.stringify(await this.context(this.project))
+      carried
     const id = randomUUID()
     const target = this.fleet.target(this.project, this.cwd, 'astra')
     target.id = this.session
@@ -2126,12 +2236,54 @@ export class Chief {
       action: { type: 'reply', text, when: 'next' },
       generation: this.generation,
       after: this.memory.last(),
-      events: events.map((e) => this.memory.keyed(String(e.project), String(e.key))),
+      events: ids,
+      update: { kinds, context, chars: text.length },
     }
     this.transaction(() => {
       this.save(d)
       for (const e of events) this.store.db.prepare('update events set delivery=? where key=?').run(id, e.key)
     })
+    this.held = undefined
+    // Until T3 confirms this one, nothing is known to have arrived, and the next update carries everything.
+    const partial = this.partial
+    this.known = undefined
+    await this.deliver(d)
+    if (d.sent && context !== 'none') {
+      this.known = facts
+      this.partial = context === 'full' ? 0 : partial + 1
+    }
+  }
+  /**
+   * Shortens Astra's history once a verified closure is behind it, nothing waits and the owner is not in the middle of
+   * an exchange. The conversation stays the same. The next message of any kind carries the guide and current facts.
+   */
+  private async shorten() {
+    if (this.live!.status !== 'idle' || !this.store.get('chief/milestone', false)) return
+    const mine = this.deliveries.filter((d) => d.target.id === this.session && !d.rejected)
+    const last = mine.findLastIndex((d) => 'text' in d.action && d.action.text === compact)
+    // shortcut: messages stand in for history size, until T3's reported context size is read here.
+    if (mine.length - last - 1 < 10 || mine.some((d) => !d.sent)) return
+    const allowed = this.fleet.projects.map((p) => p.id)
+    if (['instruction', 'spoken'].some((kind) =>
+      this.memory.recent(allowed, 1, kind).some((e) => Date.now() - Date.parse(e.at) < 5 * 60000))) return
+    try {
+      this.permitted(this.live!, '')
+    } catch {
+      return
+    }
+    const target = this.fleet.target(this.project, this.cwd, 'astra')
+    target.id = this.session
+    const d: Delivery = {
+      id: randomUUID(), target, origin: 'event', generation: this.generation, after: this.memory.last(),
+      action: { type: 'reply', text: compact, when: 'next' },
+      update: { kinds: { compact: 1 }, context: 'none', chars: compact.length },
+    }
+    this.transaction(() => {
+      this.save(d)
+      this.store.set('chief/milestone', false)
+      this.store.set('chief/mission', '') // before sending, so that a lost confirmation cannot hide the loss
+    })
+    this.learn()
     await this.deliver(d)
   }
   /** Whether active work has a worker whose state T3 no longer shows. Excluded threads never count. */

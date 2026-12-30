@@ -15,5 +15,5 @@ client.on('end', () => {
   if (reply.error) {
     console.error(reply.error)
     process.exitCode = 1
-  } else console.log(JSON.stringify(reply.result, null, 2))
+  } else console.log(JSON.stringify(reply.result))
 })
