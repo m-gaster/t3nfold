@@ -131,10 +131,9 @@ export class Chief {
     const found = this.fleet.threads.find((x) => x.id === t.id)
     if (found) {
       this.fleet.assertTarget(found, t)
-      if (
-        a.type === 'delegate' ||
-        (a.type === 'reply' && (await this.fleet.read(t.id)).messages.some((m) => m.id === id))
-      ) {
+      const fresh = await this.fleet.read(t.id)
+      this.observe(fresh, d.issue)
+      if (a.type === 'delegate' || (a.type === 'reply' && fresh.messages.some((m) => m.id === id))) {
         d.sent = true
         this.save(d)
         return
@@ -662,8 +661,9 @@ export class Chief {
             failures.push(error(e))
           }
         }
-        for (const d of this.deliveries.filter((d) => !d.sent && !d.rejected))
-          await attempt(() => this.deliver(d))
+        const pending = this.deliveries.filter((d) => !d.sent && !d.rejected)
+        for (const d of pending) await attempt(() => this.deliver(d))
+        if (pending.length) await this.refresh()
         if (this.live) {
           for (const project of new Set(this.links.map((l) => l.project)))
             await attempt(async () => {
