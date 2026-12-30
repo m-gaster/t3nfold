@@ -1,3 +1,4 @@
+import { actionRecord } from './local-memory.js'
 import { decide, modeFor, requestKey, supervisor } from './supervisor.js'
 import type { Provider } from './model.js'
 import { randomUUID } from 'node:crypto'
@@ -199,6 +200,8 @@ export class Observer {
         this.store.record(final ? key : policy, {
           id,
           title: task.title,
+          ref: (task.pending.find((p) => p.kind === 'approval') ?? task.pending[0])?.request
+            ?? task.memory.evidence.at(-1)?.id,
           at: new Date().toISOString(),
           mode,
           action,
@@ -269,6 +272,8 @@ export class Observer {
       if (automatic && (action.type === 'reply' || action.type === 'delegate'))
         this.store.set('automatic/' + id, true)
       await this.source.act(this.store.get<Thread>('source/' + task.id, null!), action, id)
+      if (observes(this.store.prefs(), task))
+        this.store.rememberAction(id, actionRecord(task, action, id, automatic))
       if (proposal) {
         this.store.record(requestKey(task), {
           ...proposal, suggestion: undefined, action: 'Delegated', at: new Date().toISOString(),
