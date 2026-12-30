@@ -970,6 +970,7 @@ type Chief = {
   pending?: string[] // requests from Astra that wait for your answer in T3
   summary: string
   briefing?: ChiefBriefingView
+  feedback?: string
   hasConversation?: boolean
   asks?: ChiefAsk[]
   information?: ChiefAsk[]
@@ -988,7 +989,7 @@ type ChiefAsk = {
   urgent?: boolean
 }
 type ChiefPost = { text: string; command: string; ask?: string; approve?: boolean }
-const chiefApi = (body?: ChiefPost | { summary: string } |
+const chiefApi = (body?: ChiefPost | { summary: string } | { feedback: string; command: string } |
   { briefing: string } | { reviewBriefing: string; sources: number[] }) =>
   serial('chief', () => api<Chief>('/api/chief', body))
 const chiefStates: Record<string, string> = {
@@ -1106,6 +1107,55 @@ async function tellChief(text: string, answer: { ask?: string; approve?: boolean
     if ((e as Error).cause === 409) attempts.delete(key)
     throw e
   }
+}
+
+function ChiefFeedback({ prompt, put }: { prompt: string; put: (c: Chief) => void }) {
+  const key = 'chief/feedback'
+  const [text, setText] = useState(drafts.get(key) ?? '')
+  const { busy, run, alert } = useRequest()
+  const send = (feedback: string) =>
+    run(async () => {
+      const command = attempts.get(key + feedback) ?? crypto.randomUUID()
+      attempts.set(key + feedback, command)
+      const next = await chiefApi({ feedback, command })
+      drafts.delete(key)
+      put(next)
+    })
+  return (
+    <details>
+      <summary>Optional feedback</summary>
+      <form
+        className="act"
+        aria-label="Optional feedback"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (text.trim()) send(text)
+        }}
+      >
+        <label htmlFor="chief-feedback">{prompt}</label>
+        <textarea
+          id="chief-feedback"
+          rows={2}
+          value={text}
+          readOnly={busy}
+          onChange={(e) => {
+            setText(e.target.value)
+            drafts.set(key, e.target.value)
+          }}
+        />
+        <p>This changes no work. To give an instruction, message Astra.</p>
+        {alert}
+        <div>
+          <button className="primary" disabled={busy || !text.trim()}>
+            Save feedback
+          </button>
+          <button type="button" className="quiet" disabled={busy} onClick={() => send('')}>
+            Dismiss
+          </button>
+        </div>
+      </form>
+    </details>
+  )
 }
 
 function ChiefQuestion({ ask, put }: { ask: ChiefAsk; put: (c: Chief) => void }) {
@@ -1306,6 +1356,7 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
       </div>
       {chief && <ChiefSummary summary={chief.summary} put={put} />}
       {(chief?.hasConversation || chief?.url) && <ChiefBriefing
+        feedback={chief.feedback}
         briefing={chief.briefing}
         online={chief.online && !down}
         put={put}
@@ -1409,7 +1460,8 @@ function ChiefChat({ onClose }: { onClose: () => void }) {
   )
 }
 
-function ChiefBriefing({ briefing, online, put, discuss }: {
+function ChiefBriefing({ briefing, feedback, online, put, discuss }: {
+  feedback?: string
   briefing?: ChiefBriefingView
   online: boolean
   put: (chief: Chief) => void
@@ -1501,6 +1553,7 @@ function ChiefBriefing({ briefing, online, put, discuss }: {
               Mark {unreviewed.length} {unreviewed.length === 1 ? 'source' : 'sources'} reviewed
             </button>}
           </div>}
+          {feedback && <ChiefFeedback prompt={feedback} put={put} />}
         </>
       )}
     </section>

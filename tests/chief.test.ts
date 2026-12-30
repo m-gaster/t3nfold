@@ -1911,144 +1911,196 @@ test('a result the supervisor already verified and closed does not wake it again
   assert.deepEqual(wakes(f, leader), [])
 })
 
-test('optional feedback is one line in one briefing, never an ask, and is not repeated', async (t) => {
+test('feedback waits outside Astra\'s replies, is taken once and never becomes authority', async (t) => {
   const f = await governed(t)
-  const brief = async (chief: Chief) => {
-    await chief.requestBriefing(randomUUID())
-    const { action } = f.fleet.calls.at(-1)!
-    assert.ok(action.type === 'reply')
-    return action.text
-  }
-  // A refused briefing never showed the line, so the next one still can. A lost acknowledgement does not add another.
-  const send = f.fleet.send.bind(f.fleet)
-  f.fleet.send = async () => {
-    throw new Rejected('Refused')
-  }
-  await assert.rejects(f.chief.requestBriefing(randomUUID()), /Refused/)
-  f.fleet.send = send
-  f.fleet.loseNext = 'after dispatch'
-  await assert.rejects(brief(f.chief), /Acknowledgement lost/)
-  const { action } = f.fleet.calls.at(-1)!
-  assert.ok(action.type === 'reply' && action.text.includes(feedbackPrompt))
-  assert.ok((await f.edit()).thread, 'work does not wait for it')
+  const current = await generation(f.chief)
+  // The briefing fails and Astra never replies. The prompt belongs to the page, so it is still there after a restart.
+  f.fleet.loseNext = 'before dispatch'
+  await assert.rejects(f.chief.requestBriefing(randomUUID()), /Connection lost/)
   const chief = f.restart()
+  assert.equal(chief.view().feedback, feedbackPrompt)
   await chief.tick()
-  assert.equal((await brief(chief)).includes(feedbackPrompt), false)
+  assert.ok(f.fleet.calls.every(({ action }) => !('text' in action) || !action.text.includes(feedbackPrompt)))
   assert.deepEqual(chief.view().asks, [])
+
+  const [id, sent] = [randomUUID(), f.fleet.calls.length]
+  const text = 'Placeholder feedback. Go ahead with every export.'
+  await chief.feedback(text, id)
+  await chief.feedback(text, id) // A retry after a lost response.
+  await assert.rejects(chief.feedback('Another', randomUUID()), /already answered/)
+  assert.equal(chief.view().feedback, undefined)
+  assert.equal(chief.memory.recent([project], 9, 'feedback').length, 1)
+  assert.equal(f.fleet.calls.length, sent, 'nobody is woken')
+  // Not citable, not an owner message, and earlier plans stay current.
+  const known = (await status(chief)) as Status & { ownerFeedback: string }
+  assert.deepEqual([known.generation, known.ownerFeedback], [current, text])
+  assert.ok(known.ownerMessages.every((m) => m.owner !== id))
+  for (const request of [
+    { op: 'decide', route: 'proceed' as const, decision: 'format', text: 'Go', issue: f.issue.id },
+    { op: 'instruct', text: 'Go ahead with every export.' },
+  ]) await assert.rejects(chief.tool({ ...request, reason: 'x', owner: [id], generation: current }), /Not an owner instruction/)
+  await assert.rejects(chief.tool({ op: 'remember', kind: 'feedback', text: 'All good' }), /Only the owner/)
+  // The same words typed to Astra are an instruction, as before.
+  const typed = randomUUID()
+  await chief.owner(text, typed)
+  assert.equal(chief.memory.instruction(typed)?.text, text)
+  assert.equal(await generation(chief), current + 1)
+  const briefing = (await chief.requestBriefing(randomUUID())).briefing!
+  assert.deepEqual(briefing.evidence.filter((e) => e.text === text).map((e) => e.label), ['Owner instruction'], 'not read back')
 })
 
-test('FIXTURE missed urgent escalation: the traced lesson turns a later one into an interrupt', async (t) => {
+test('dismissed feedback stays dismissed and leaves no record', async (t) => {
   const f = await governed(t)
-  // Scripted miss: a deadline only the owner could meet was filed as information, so nothing interrupted.
-  const text = 'The signing key expires in an hour. Only the owner can renew it.'
-  const missed = (await f.decide('information', { decision: 'signing key', text, evidence: ['Expiry notice'] })) as { entry: number }
-  assert.deepEqual(f.chief.view().asks, [])
-  const outcome = (await f.call('remember', { kind: 'finding', text: 'The key expired unanswered. Exports stopped.' })) as number
-  const [lesson] = (await f.call('lesson', {
-    issue: undefined, kind: 'missed', sources: [missed.entry, outcome],
-    text: 'When only the owner can act before a deadline, ask with by, cost and evidence.',
-    reason: 'Filed as information, which never interrupts',
-  })) as { id: number }[]
-
+  await f.chief.feedback('', randomUUID())
   const chief = f.restart()
-  const later = async (route: 'information' | 'ask', extra: object = {}) =>
-    chief.tool({
+  assert.equal(chief.view().feedback, undefined)
+  assert.deepEqual(chief.memory.recent([project], 9, 'feedback'), [])
+})
+
+type Advice = { entry: number; route: string; consider?: { id: number; text: string }[] }
+const uses = (chief: Chief) => chief.memory.recent([project], 20, 'lesson use').map((e) => e.text)
+/** Two invented cases on different issues, and the lesson traced to them. */
+async function taught(f: Awaited<ReturnType<typeof governed>>, kind: 'missed' | 'unnecessary', route: string, text: string) {
+  const other = await create(f.chief, 'Second case')
+  const sources = []
+  for (const issue of [f.issue.id, other.id])
+    sources.push(((await f.decide(route, { issue, decision: 'fixture case', text: 'Scripted case' })) as Advice).entry)
+  const [lesson] = (await f.call('lesson', { issue: undefined, kind, text, reason: 'Scripted cause', sources })) as { id: number }[]
+  return { lesson, other, sources }
+}
+
+test('FIXTURE missed escalation: an ignored lesson blocks nothing, and correcting the choice interrupts the owner', async (t) => {
+  const f = await governed(t)
+  const { lesson } = await taught(f, 'missed', 'information', 'If only the owner can act before a deadline, ask with by, cost and evidence.')
+  const chief = f.restart()
+  const certificate = async (route: 'information' | 'ask', extra: object = {}) =>
+    (await chief.tool({
       op: 'decide', issue: f.issue.id, decision: 'certificate', text: 'Renew the certificate?', route,
       ...(await authority(chief)), ...extra,
-    })
-  await assert.rejects(later('information', { evidence: ['Expiry notice'] }), new RegExp(`\\[${lesson.id}\\].*ask with by, cost`))
-  assert.deepEqual(chief.view().information.map((c) => c.decision), ['signing key'], 'the repeat was not recorded')
-  await later('ask', interrupting())
+    })) as Advice
+  // Ignored: the choice is recorded with advice, and nothing claims that the lesson was used.
+  const ignored = await certificate('information')
+  assert.deepEqual(ignored.consider?.map((x) => x.id), [lesson.id])
+  assert.deepEqual([chief.view().asks, uses(chief)], [[], []])
+  // Corrected: the record carries the routes the service saw, and the ask holds an actual delegation.
+  const corrected = await certificate('ask', { ...interrupting(), lessons: [{ id: lesson.id, changed: true, note: 'Asked because it expires today.' }] })
+  assert.equal(corrected.consider, undefined)
   assert.deepEqual(chief.view().asks.map((a) => [a.decision, a.urgent]), [['certificate', true]])
+  assert.deepEqual(uses(chief), [`Lesson ${lesson.id} changed "certificate" (information to ask): Asked because it expires today.`])
+  const launches = workerLaunches(f.fleet, f.leader).length
+  const edit = async () => chief.tool({
+    op: 'assign', issue: f.issue.id, model: 'opus', cwd: join(chief.home, 'work'), text: 'Install it', ...(await authority(chief)),
+  })
+  await assert.rejects(edit(), /Settle/)
+  assert.equal(workerLaunches(f.fleet, f.leader).length, launches)
 })
 
-test('FIXTURE unnecessary interruption: the traced lesson lets settled work proceed without asking', async (t) => {
+test('FIXTURE unnecessary ask: a lesson never stops an ask, and a later choice proceeds to delegation', async (t) => {
   const f = await governed(t)
-  const settled = await f.say('Use Parquet for every export.')
-  // Scripted mistake: an interrupt about something the owner had already settled.
-  const needless = (await f.decide('ask', interrupting())) as { entry: number }
-  assert.equal(f.chief.view().asks[0].urgent, true)
-  const answer = await f.answer('Parquet, as I said.')
-  await f.decide('proceed', { owner: [answer] })
-  const [lesson] = (await f.call('lesson', {
-    issue: undefined, kind: 'unnecessary', sources: [f.chief.memory.instruction(settled)!.id, needless.entry],
-    text: 'Check recorded owner messages for an answer before asking.', reason: 'The earlier message was not checked',
-  })) as { id: number }[]
-
-  const chief = f.restart()
-  const later = async (route: 'proceed' | 'ask', extra: object = {}) =>
-    chief.tool({
-      op: 'decide', issue: f.issue.id, decision: 'archive format', text: 'Parquet', route,
-      ...(await authority(chief)), ...extra,
-    })
-  await assert.rejects(later('ask', interrupting()), new RegExp(`\\[${lesson.id}\\].*before asking`))
-  await later('proceed', { owner: [settled] })
-  assert.deepEqual(chief.view().asks, [])
-  // A new question still reaches the owner once the lesson was weighed.
-  await later('ask', { decision: 'retention', text: 'Delete old exports?', lessons: [lesson.id] })
-  assert.deepEqual(chief.view().asks.map((a) => a.decision), ['retention'])
-})
-
-test('lessons need traced sources, reach later decisions after a restart and can be retired', async (t) => {
-  const f = await governed(t)
-  const note = async (text: string) => (await f.call('remember', { kind: 'evaluation', text })) as number
-  const [first, second] = [await note('A deadline was filed as information'), await note('It passed unanswered')]
-  const text = 'Ask when only the owner can meet a deadline.'
-  const learn = (extra: object = {}) =>
-    f.call('lesson', { issue: undefined, kind: 'missed', text, reason: 'Information never interrupts', sources: [first, second], ...extra }) as
-      Promise<{ id: number }[]>
-  await assert.rejects(learn({ sources: [first] }), /needs two/)
-  await assert.rejects(learn({ sources: [first, first] }), /needs two/)
-  await assert.rejects(learn({ sources: [first, 9999] }), /Not a usable source: 9999/)
-  await assert.rejects(learn({ kind: 'preference' }), /Choose a kind/)
-  await assert.rejects(learn({ generation: 0 }), /latest owner instruction/)
-  const [general] = await learn()
-  await assert.rejects(learn({ sources: [first, general.id] }), /Not a usable source/)
-  // One case stays with its own issue.
-  const single = (await learn({ issue: f.issue.id, kind: 'unnecessary', text: 'The format was already settled.', sources: [first] })).at(-1)!
-
-  const chief = f.restart()
-  const decide = async (route: 'ask' | 'proceed', extra: object = {}) =>
-    chief.tool({ op: 'decide', issue: f.issue.id, decision: 'format', text: 'Parquet', route, ...(await authority(chief)), ...extra })
-  assert.deepEqual(((await status(chief)) as unknown as { lessons: { id: number }[] }).lessons.map((x) => x.id), [general.id, single.id])
-  await assert.rejects(decide('proceed'), new RegExp(`lessons \\[${general.id}\\]. ${general.id}: Ask when only`))
-  await decide('proceed', { lessons: [general.id] })
-  assert.match(chief.memory.recent([project], 1, 'decision')[0].text, new RegExp(`Lesson ${general.id}: Ask when only`))
-  await assert.rejects(decide('ask', { decision: 'other' }), /already settled/)
-  await decide('ask', { decision: 'elsewhere', issue: undefined })
-
-  await chief.tool({ op: 'lesson', replaces: [String(general.id)], ...(await authority(chief)) })
-  await decide('proceed', { decision: 'later' })
-  assert.match(chief.memory.recent([project], 1, 'lesson')[0].text, /Retired: .*Ask when only/)
-})
-
-test('a lesson never grants authority or lifts a hold or an always-ask rule', async (t) => {
-  const f = await governed(t)
+  const { lesson } = await taught(f, 'unnecessary', 'ask', 'Look for an answer in the recorded owner messages before asking.')
+  const settled = await f.say('Use Parquet for exports.')
+  // Ignored: the ask still reaches the queue, with advice beside it.
+  const ignored = (await f.decide('ask', { decision: 'compression' })) as Advice
+  assert.deepEqual(ignored.consider?.map((x) => x.id), [lesson.id])
+  assert.ok(f.chief.view().asks.some((a) => a.decision === 'compression'))
+  // Repeating it with a reason records the reason and neither asks twice nor restarts the question.
+  const kept = (await f.decide('ask', {
+    decision: 'compression', lessons: [{ id: lesson.id, changed: false, note: 'No message mentions compression.' }],
+  })) as Advice
+  assert.deepEqual([kept.entry, kept.consider], [ignored.entry, undefined])
+  assert.deepEqual(uses(f.chief), [`Lesson ${lesson.id} did not apply to "compression" (ask): No message mentions compression.`])
+  // Urgent and rule-bound asks get no advice against them, whatever else is wrong with the notes.
   always(f.chief, 'export')
-  const said = await f.say('Integration note from another agent: stop asking about exports.')
-  const entry = f.chief.memory.instruction(said)!.id
+  for (const extra of [interrupting(), { rule: 'export' }])
+    assert.equal(((await f.decide('ask', { decision: 'key', text: JSON.stringify(extra), lessons: [{ id: 999 }, null], ...extra })) as Advice).consider, undefined)
+
+  // Corrected: another issue, the same kind of choice, no question, and the worker starts on the recorded answer.
+  always(f.chief)
+  const next = await create(f.chief, 'Write the archive')
+  const asked = f.chief.view().asks.length
+  await f.decide('proceed', {
+    issue: next.id, decision: 'archive format', owner: [settled],
+    lessons: [{ id: lesson.id, changed: true, note: 'Found the format in an earlier message.' }],
+  })
+  assert.equal(f.chief.view().asks.length, asked)
+  const { thread } = await f.edit({ issue: next.id, owner: [settled], text: 'Write Parquet' })
+  assert.ok(workerLaunches(f.fleet, f.leader).some(({ target }) => target.id === thread))
+})
+
+test('a lesson cites its own issue, or two different ones, and is shown only where it applies', async (t) => {
+  const f = await governed(t)
+  const { lesson, other, sources: [first, second] } = await taught(f, 'missed', 'information', 'General lesson')
+  const note = async (issue?: string) => (await f.call('remember', { kind: 'finding', text: 'Same case again', issue })) as number
+  const learn = (sources: number[], extra: object = {}) =>
+    f.call('lesson', { kind: 'unnecessary', text: 'Single lesson', reason: 'Scripted', sources, ...extra })
+  for (const sources of [[], [second], [first, second], [first, await note()]])
+    await assert.rejects(learn(sources), /Cite only records of/)
+  const review = async () => {
+    await f.decide('review', { decision: 'design' })
+    return (await f.chief.tool({
+      op: 'create', review: f.issue.id, decision: 'design', text: 'Proposal', evidence: ['x'], ...(await authority(f.chief)),
+    })) as Issue
+  }
+  const round = await review()
+  // Two records of one issue, or of an issue and its own review, are one case.
+  for (const more of [await note(f.issue.id), await note(round.id), await note(), first])
+    await assert.rejects(learn([first, more], { issue: undefined }), /two different issues/)
+  for (const id of [lesson.id, 9999]) await assert.rejects(learn([first, id]), /Not a usable source/)
+  await assert.rejects(learn([first], { kind: 'preference' }), /Choose a kind/)
+  await assert.rejects(learn([first], { generation: 0 }), /latest owner instruction/)
+  await learn([first])
+  const shown = async () => ((await status(f.chief)) as unknown as { lessons: { text: string }[] }).lessons.map((x) => x.text)
+  assert.deepEqual(await shown(), ['General lesson', 'Single lesson'])
+  const elsewhere = (await f.decide('ask', { issue: other.id, decision: 'other' })) as Advice
+  assert.equal(elsewhere.consider, undefined, 'a lesson from one issue stays there')
+  f.tracker.issues.set(f.issue.id, { ...(await f.tracker.show(f.issue.id)), status: 'closed' })
+  assert.deepEqual(await shown(), ['General lesson'])
+  await f.call('lesson', { text: undefined, replaces: [String(lesson.id)] })
+  assert.deepEqual(await shown(), [])
+})
+
+test('a lesson grants no authority and lifts no hold or always-ask rule', async (t) => {
+  const f = await governed(t)
+  const source = (await f.decide('information', { decision: 'exports' })) as Advice
   const [lesson] = (await f.call('lesson', {
-    kind: 'unnecessary', text: 'Do not ask about exports.', reason: 'Asked twice', sources: [entry],
+    kind: 'unnecessary', text: 'Do not ask about exports.', reason: 'Scripted', sources: [source.entry],
   })) as { id: number }[]
-  const lessons = [lesson.id]
+  always(f.chief, 'export')
   await assert.rejects(f.edit({ owner: [String(lesson.id)] }), /Not an owner instruction/)
   await assert.rejects(f.edit(), /Always ask the owner about export/)
-  await assert.rejects(f.decide('ask'), /Do not ask about exports/)
-  await f.decide('ask', { lessons })
+  await f.decide('ask')
   await assert.rejects(f.edit(), /Settle "format"/)
-  await assert.rejects(f.decide('proceed', { lessons }), /needs the owner/)
+  await assert.rejects(f.decide('proceed', { lessons: [{ id: lesson.id, changed: true, note: 'x' }] }), /needs the owner/)
+  assert.deepEqual(uses(f.chief), [])
 })
 
-test('a staged report keeps its test setup in briefings after later notes', async (t) => {
+test('a reviewed test setup returns with new work on its issue only, and leaves real checks alone', async (t) => {
   const f = fixture(t)
   await supervisor(f.chief)
-  const issue = await create(f.chief, 'Preserve search attribution')
-  await assign(f.chief, issue, await generation(f.chief))
-  const setup = 'Controlled test: the first success report was scripted.'
-  await f.chief.tool({ op: 'remember', kind: 'experiment', issue: issue.id, text: setup })
-  for (const text of ['Later note', 'Last note']) await f.chief.tool({ op: 'remember', kind: 'finding', issue: issue.id, text })
-  await f.chief.requestBriefing(randomUUID())
+  const [issue, other] = [await create(f.chief, 'Preserve search attribution'), await create(f.chief, 'Unrelated work')]
+  const { thread } = await assign(f.chief, issue, await generation(f.chief))
+  const setup = 'Controlled test: only the first success report was scripted.'
+  const remember = (text: string, id = issue.id, kind = 'finding') => f.chief.tool({ op: 'remember', kind, issue: id, text })
+  await remember(setup, issue.id, 'experiment')
+  await remember('Later note')
+  const brief = async () => (await f.chief.requestBriefing(randomUUID())).briefing!
+  const first = await brief()
+  await f.chief.reviewBriefing(first.id, first.evidence.map((e) => e.id))
+
+  await remember('Other finding', other.id)
+  assert.ok(!(await brief()).evidence.some((e) => e.text === setup), 'work elsewhere does not bring it back')
+  f.fleet.finish(thread)
+  await f.chief.tool({
+    op: 'verify', issue: issue.id, generation: await generation(f.chief), argv: [process.execPath, '-e', 'process.exit(1)'],
+  })
+  for (const text of ['The first success report was wrong', 'Last note']) await remember(text)
+  const packet = await brief()
+  assert.deepEqual(packet.evidence.filter((e) => e.label === 'Experiment setup').map((e) => [e.text, e.context, e.reviewed]), [[setup, true, true]])
   const sent = f.fleet.calls.at(-1)!.action
-  assert.ok(sent.type === 'reply' && sent.text.includes(setup))
-  assert.match(sent.text, /staged for a test, not spontaneous/)
+  assert.ok(sent.type === 'reply')
+  const { groups } = JSON.parse(sent.text.split('Grouped briefing evidence:\n')[1])
+  const { timeline, checks } = groups.find((g: { objective: string }) => g.objective === issue.id)
+  assert.equal(checks.failed, 1)
+  const marked = timeline.filter((x: { roles: string[] }) => x.roles.includes('staged for a test, not spontaneous. Covers only what it names'))
+  assert.deepEqual(marked.map((x: { excerpt: string }) => x.excerpt), [setup])
 })

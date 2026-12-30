@@ -31,8 +31,6 @@ export type Choice = {
   /** Memory entry of this choice. Only a later owner message can answer it. */
   entry: number
   answer?: string
-  /** Lessons in force that Astra weighed. */
-  lessons?: number[]
 }
 /** What a traced case taught Astra about asking. It guides judgment and is never authority. */
 export type Lesson = {
@@ -45,6 +43,8 @@ export type Lesson = {
   cause: string
   sources: number[]
 }
+/** What Astra did with a lesson in one decision. */
+export type LessonUse = { id: number; changed: boolean; note: string }
 export type Instruction = { project: string; issue?: string; ref: string; text: string }
 
 const content = [
@@ -138,7 +138,6 @@ export class Authority {
         c.evidence.length && 'Evidence: ' + clean.evidence.join('; '),
         clean.cost && `Needed by ${c.by}. Cost of waiting: ${clean.cost}`,
         clean.disagreement && 'Unresolved disagreement: ' + clean.disagreement,
-        ...this.lessons.filter((x) => c.lessons?.includes(x.id)).map((x) => `Lesson ${x.id}: ${x.text}`),
       ].filter(Boolean).join('\n'),
     })
     const next: Choice = { ...clean, id: randomUUID(), at: new Date().toISOString(), entry }
@@ -192,25 +191,44 @@ export class Authority {
     const hidden = this.store.prefs().excludedProjects
     return this.store.get<Lesson[]>('chief/lessons', []).filter((x) => !hidden.includes(x.project))
   }
-  /** Lessons that bear on a route. Asking recalls needless asks. Not asking recalls missed ones. */
-  relevant(project: string, issue: string | undefined, route: Route) {
-    const kind = route === 'ask' ? 'unnecessary' : 'missed'
-    return route === 'withdraw' ? [] : this.lessons.filter(
-      (x) => x.project === project && x.kind === kind && (!x.issue || x.issue === issue),
-    )
+  /** Lessons about this project or issue. */
+  scoped(project: string, issue?: string) {
+    return this.lessons.filter((x) => x.project === project && (!x.issue || x.issue === issue))
   }
-  /** Adds a lesson, drops the ones it replaces, or both. */
-  learn(project: string, next?: Omit<Lesson, 'id' | 'project'>, replaces: string[] = []) {
+  /** Records what a lesson did to a decision. The service adds the routes, so a claimed change can be checked. */
+  use(c: Choice, before: Route | undefined, uses: LessonUse[] = []) {
+    const known = this.scoped(c.project, c.issue)
+    const valid = (Array.isArray(uses) ? uses : []).filter(
+      (u) => known.some((x) => x.id === u?.id) && typeof u.note === 'string' && u.note.trim(),
+    )
+    for (const { id, changed, note } of valid)
+      this.memory.record({
+        project: c.project, issue: c.issue, kind: 'lesson use', ref: c.id, key: `lesson/${id}/${c.entry}`,
+        text: `Lesson ${id} ${changed === true ? 'changed' : 'did not apply to'} "${c.decision}" (${
+          before && before !== c.route ? before + ' to ' : ''}${c.route}): ${plain(note)}`,
+      })
+    // An interrupt or a rule needs the owner whatever a lesson says, so nothing discourages it.
+    if (c.route === 'withdraw' || (c.route === 'ask' && (c.by || c.rule))) return []
+    const kind = c.route === 'ask' ? 'unnecessary' : 'missed'
+    return known.filter((x) => x.kind === kind && !valid.some((u) => u.id === x.id)).map(({ id, text }) => ({ id, text }))
+  }
+  /** Adds a lesson, drops the ones it replaces, or both. `subject` gives the issue that a review is about. */
+  learn(project: string, next?: Omit<Lesson, 'id' | 'project'>, replaces: string[] = [], subject = (issue: string) => issue) {
     const all = this.store.get<Lesson[]>('chief/lessons', [])
     const old = all.filter((x) => x.project === project && replaces.includes(String(x.id)))
     if (old.length !== new Set(replaces).size) throw Error('No such lesson in this project')
     if (!next && !old.length) throw Error('Give a lesson to add or replace')
     if (next && !['unnecessary', 'missed'].includes(next.kind)) throw Error('Choose a kind: unnecessary or missed')
     const sources = [...new Set(next?.sources)]
-    for (const id of next ? sources : [])
-      if (!this.memory.source(id, project)) throw Error('Not a usable source: ' + id)
-    if (next && sources.length < (next.issue ? 1 : 2))
-      throw Error('Cite the memory records this comes from. A lesson for the whole project needs two. Otherwise name one issue.')
+    const cases = sources.map((id) => {
+      const found = this.memory.source(id, project)
+      if (!found) throw Error('Not a usable source: ' + id)
+      return found.issue && subject(found.issue)
+    })
+    if (next?.issue && (!cases.length || cases.some((x) => x !== next.issue)))
+      throw Error('Cite only records of ' + next.issue)
+    if (next && !next.issue && new Set(cases.filter(Boolean)).size < 2)
+      throw Error('A lesson for the whole project needs records of two different issues. Otherwise name one issue.')
     const clean = next && { ...next, text: redact(next.text), cause: redact(next.cause), sources }
     const id = this.memory.record({
       project, issue: next?.issue, kind: 'lesson',
