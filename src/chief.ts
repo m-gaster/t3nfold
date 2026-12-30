@@ -16,6 +16,8 @@ import { routineLine, routineTurns, type Work } from './routine.js'
 import { Verification, type Receipt } from './verification.js'
 
 type Link = { project: string; issue: string; actor: string }
+/** What one check read from each task tracker. A project whose tracker could not be read is absent. */
+type Tracked = Map<string, { ready: Set<string>; snapshot: Map<string, Issue> }>
 type Delivery = {
   id: string
   target: Target
@@ -87,18 +89,6 @@ const eventKind = (key: string, project: string) => {
   const kind = key.slice(project.length + 1).split('/')[1]
   return ['due', 'ready', 'foreign', 'orphan', 'missing', 'mismatch', 'criteria', 'unknown', 'result'].includes(kind) ? kind : 'request'
 }
-type Facts = Record<string, unknown>
-/** Lists where one entry can change alone. Everything else is sent whole, so that a removal shows. */
-const lists = ['issues', 'openDecisions', 'ownerMessages', 'spoken', 'recent']
-function changed(before: Facts, now: Facts): Facts {
-  return Object.fromEntries(Object.entries(now).flatMap(([key, value]) => {
-    if (JSON.stringify(value) === JSON.stringify(before[key])) return []
-    if (!lists.includes(key)) return [[key, value ?? null]] // null shows that it was removed
-    const old = new Set((before[key] as unknown[]).map((x) => JSON.stringify(x)))
-    const fresh = (value as unknown[]).filter((x) => !old.has(JSON.stringify(x)))
-    return fresh.length ? [[key, fresh]] : []
-  }))
-}
 const recentNotes = (notes: string | undefined, issue: string) => notes && notes.length > 1500
   ? `[Earlier notes left out. Use status with issue ${issue}.] ${notes.slice(-1500)}` : notes
 const trackerErrors = new WeakSet<object>()
@@ -120,10 +110,6 @@ export class Chief {
   /** Parts of the last check that failed, by project. Each clears when that part next succeeds. */
   private gaps = new Map<string, Set<Gap>>()
   private checked?: string
-  /** The facts Astra was last given. In memory only, so the first update after a restart carries everything. */
-  private known?: Facts
-  /** Updates since the last full one. T3 can shorten the history by itself, so a full one follows now and then. */
-  private partial = 0
   /** When the oldest update that can wait was first seen. */
   private held?: number
   private history: ReturnType<ChiefBriefings['survey']> = { incomplete: false, newer: undefined }
@@ -394,7 +380,6 @@ export class Chief {
         if (d.origin !== 'briefing') d.action = action
         if (d.update) Object.assign(d.update, { context: 'full', chars: 'text' in action ? action.text.length : 0 })
         this.store.set('chief/mission', recovery.guide)
-        this.learn(recovery.facts)
       }
       this.save(d)
     } catch (e) {
@@ -821,7 +806,6 @@ export class Chief {
   /** The owner changed settings that Astra works under. Earlier plans must be checked against them. */
   policy() {
     this.survey()
-    this.known = undefined
     this.lastError = '' // it can name work that was just excluded, and the next check restores the rest
     if (!this.session) return
     this.store.set('chief/generation', this.generation + 1)
@@ -1123,10 +1107,6 @@ export class Chief {
       return this.view()
     })
   }
-  private learn(facts?: Facts) {
-    this.known = facts
-    this.partial = 0
-  }
   /** Everything for the home project, or `only` one issue with its whole notes. */
   private async context(project: string, only?: string) {
     const allowed = this.fleet.projects.map((p) => p.id)
@@ -1243,15 +1223,8 @@ export class Chief {
         if (r.issue) {
           if (!facts.issues.length) throw Error('Enroll this issue first')
           const { asOf, generation, openRedirects, openDecisions, issues } = facts
-          // Otherwise an update could call this unchanged after it went back to what it was before this read.
-          if (this.known) this.known = { ...this.known, issues: [
-            ...(this.known.issues as typeof issues).filter((i) => i.project !== project || i.issue !== r.issue),
-            ...issues.map((i) => ('notes' in i ? { ...i, notes: recentNotes(i.notes, i.issue) } : i)),
-          ] }
           return { result: { asOf, generation, openRedirects, openDecisions: openDecisions.filter((c) => c.project === project && c.issue === r.issue), issues } }
         }
-        // An unconfirmed update can still arrive after this answer, with older facts.
-        this.learn(this.deliveries.some((d) => d.origin === 'event' && !d.sent && !d.rejected) ? undefined : facts)
         return { result: facts }
       }
       if (op === 'read') {
@@ -2167,7 +2140,29 @@ export class Chief {
       answer?.id,
     )
   }
-  private async dispatchEvents() {
+  /**
+   * Whether a queued event can go out now. A readiness notice waits while its task is not confirmed ready or is under
+   * review. One for an earlier version of the task is retired.
+   */
+  private timely(project: string, key: string, tracked: Tracked) {
+    const [scope, issue, kind] = key.split('/', 3)
+    if (scope !== project || kind !== 'ready') return true
+    const state = tracked.get(project)
+    const i = state?.snapshot.get(issue)
+    if (!state || !i) return false
+    if (key !== project + '/' + issue + '/ready/' + i.updated_at) {
+      this.store.db.prepare('update events set delivery=? where key=? and delivery is null').run('superseded', key)
+      return false
+    }
+    if (i.status !== 'open' || i.assignee || !state.ready.has(issue)) return false
+    if (this.store.get('cancelled/' + project + '/' + issue, null) !== null) return false
+    return !this.reviews(project).some(({ body, issue: review }) => {
+      if (body.subject !== issue) return false
+      const status = state.snapshot.get(review)?.status
+      return status === 'open' || status === 'in_progress'
+    })
+  }
+  private async dispatchEvents(tracked: Tracked) {
     if (!this.live || this.live.pending.length) return
     // A failed attempt to shorten the history must not hold back updates.
     const shortened = this.live.messages.findLast((m) => m.role === 'user')?.text === compact
@@ -2175,7 +2170,7 @@ export class Chief {
     const events = this.store.db
       .prepare('select * from events where delivery is null order by rowid')
       .all()
-      .filter((e) => this.fleet.projects.some((p) => p.id === e.project))
+      .filter((e) => this.fleet.projects.some((p) => p.id === e.project) && this.timely(String(e.project), String(e.key), tracked))
     if (!events.length) {
       this.held = undefined
       return this.shorten()
@@ -2200,29 +2195,22 @@ export class Chief {
         return
     }
     this.permitted(this.live, '')
-    const facts = await this.context(this.project)
-    // The events themselves are in the text already.
     const ids = events.map((e) => this.memory.keyed(String(e.project), String(e.key)))
-    const said = { ...facts, recent: facts.recent.filter((e) => !ids.includes(e.id)) }
-    // Delivery adds everything itself when Astra has no guide.
-    const context = !this.store.get('chief/mission', '') ? 'none' : this.known && this.partial < 9 ? 'changes' : 'full'
-    const carried = context === 'none' ? '' : context === 'full' ? '\nRecovery context:\n' + JSON.stringify(said)
-      : '\nChanges since the facts you last received. outstanding lists every open issue and decision. Everything else is unchanged. ' +
-        'If you no longer have it, read status, or status with issue for one issue.\n' +
-        JSON.stringify({
-          ...changed(this.known!, said),
-          generation: facts.generation,
-          openRedirects: facts.openRedirects,
-          outstanding: {
-            issues: facts.issues.map((i) => {
-              const last = 'attempts' in i ? i.attempts.at(-1) : undefined
-              return { project: i.project, issue: i.issue, status: i.status, thread: last?.thread, worker: last?.status }
-            }),
-            decisions: facts.openDecisions.map(({ project, issue, decision, route, recheck }) => ({ project, issue, decision, route, recheck })),
-          },
-        })
+    // Reuse the snapshot just checked. A routine update never rebuilds the full recovery record.
+    const issues = this.links.flatMap(({ project, issue }) => {
+      const state = tracked.get(project)
+      if (!state) return []
+      const item = state.snapshot.get(issue)
+      return item?.status === 'closed' ? [] : [{ project, issue, status: item?.status ?? 'unknown' }]
+    })
+    const decisions = this.authority.open.filter((d) => tracked.has(d.project))
+      .map(({ project, issue, decision, route }) => ({ project, issue, decision, route }))
+    const context = this.store.get('chief/mission', '') ? 'changes' : 'none'
+    const carried = context === 'none' ? '' : '\nOutstanding work in checked projects. Use status with issue for details.\n' +
+      JSON.stringify({ generation: this.generation, outstanding: { issues, decisions } })
     const text =
       'Automated t3nfold update. Evidence only. Continue authorized work and verify before closure. ' +
+      'If context is missing or was shortened, request current status before acting. ' +
       spokenUpdate +
       events.map((e) => e.body).join('\n') +
       carried
@@ -2244,14 +2232,7 @@ export class Chief {
       for (const e of events) this.store.db.prepare('update events set delivery=? where key=?').run(id, e.key)
     })
     this.held = undefined
-    // Until T3 confirms this one, nothing is known to have arrived, and the next update carries everything.
-    const partial = this.partial
-    this.known = undefined
     await this.deliver(d)
-    if (d.sent && context !== 'none') {
-      this.known = facts
-      this.partial = context === 'full' ? 0 : partial + 1
-    }
   }
   /**
    * Shortens Astra's history once a verified closure is behind it, nothing waits and the owner is not in the middle of
@@ -2283,7 +2264,6 @@ export class Chief {
       this.store.set('chief/milestone', false)
       this.store.set('chief/mission', '') // before sending, so that a lost confirmation cannot hide the loss
     })
-    this.learn()
     await this.deliver(d)
   }
   /** Whether active work has a worker whose state T3 no longer shows. Excluded threads never count. */
@@ -2333,6 +2313,7 @@ export class Chief {
           })
         if (pending.length) await this.refresh()
         if (this.live) {
+          const tracked: Tracked = new Map()
           for (const project of new Set(this.links.map((l) => l.project))) {
             if (this.store.prefs().excludedProjects.includes(project)) continue
             await attempt(async () => {
@@ -2340,6 +2321,7 @@ export class Chief {
               const ready = new Set((await bd.ready()).map((i) => i.id))
               const links = this.links.filter((l) => l.project === project)
               const snapshot = await bd.snapshot(links.map((l) => l.issue))
+              tracked.set(project, { ready, snapshot })
               this.endRedirects(links.filter((l) => snapshot.get(l.issue)?.status === 'closed'))
               // Dispatch is serialized. Reuse its history for the full tracker snapshot.
               const deliveries = this.deliveries
@@ -2361,7 +2343,7 @@ export class Chief {
                 'expired/' + c.id, c.project,
                 `The owner has not answered "${c.decision}" and its deadline has passed. Reassess it.`, c.issue,
               )
-          await attempt(() => this.dispatchEvents(), '', 'updates')
+          await attempt(() => this.dispatchEvents(tracked), '', 'updates')
         } else if (this.session) {
           for (const [project, kinds] of this.gaps) if (project) gaps.set(project, kinds) // not read again
           gap('', 'conversation')

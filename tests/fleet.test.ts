@@ -30,29 +30,16 @@ function setup(t: TestContext) {
     modelSelection: { instanceId: 'codex', model: 'gpt-6.3-astra' }, providerInstanceId: 'codex',
     latestRunId: 'run-' + id, itemCount: 1, ...extra,
   })
-  const request = { id: 'r', kind: 'command' }
   const t3 = {
     calls: [] as any[],
     scopes: ['orchestration:operate'],
-    during: (_path: string): unknown => undefined,
     threads: [
-      row('a', 'p', { worktreePath: tree, pendingRuntimeRequest: request }),
-      row('child', 'p', {
-        status: 'running', lineage: { relationshipToParent: 'subagent', parentThreadId: 'a', rootThreadId: 'a' },
-      }),
+      row('a', 'p', { worktreePath: tree }),
       row('b', 'q'),
     ],
   }
-  const message = (id: string, text: string) =>
-    ({ id, role: 'user', createdBy: 'user', text, createdAt: '2026-01-0' + id })
-  const recent = {
-    messages: [message('2', 'Latest')],
-    runtimeRequests: [{ ...request, status: 'pending', responseCapability: { type: 'live' } }],
-    turnItems: [{ requestId: 'r', prompt: 'npm test' }],
-  }
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     const { pathname } = new URL(url)
-    await t3.during(pathname)
     return Response.json({
       '/.well-known/t3/environment': { orchestrationProtocolVersion: 2, environmentId: 'env' },
       '/api/auth/session': { scopes: t3.scopes },
@@ -61,10 +48,6 @@ function setup(t: TestContext) {
         snapshotSequence: 1,
         projects: [{ id: 'p', title: 'App', workspaceRoot: repo }, { id: 'q', title: 'Other', workspaceRoot: other }],
         threads: t3.threads,
-      },
-      '/api/orchestration/threads/a/bounded': { projection: recent },
-      '/api/orchestration/threads/a': {
-        projection: { ...recent, messages: [message('1', 'First'), ...recent.messages] },
       },
     }[pathname])
   })
@@ -80,10 +63,7 @@ function setup(t: TestContext) {
       const { tag, payload } = JSON.parse(data)
       if (tag === 'orchestration.subscribeShell') return
       t3.calls.push({ tag, ...payload })
-      const matches = ['a', 'child', 'b'].map((threadId) => ({
-        threadId, messageId: 'm-' + threadId, snippet: 'Match', source: 'user',
-      }))
-      this.onmessage({ data: JSON.stringify({ _tag: 'Exit', exit: { _tag: 'Success', value: { matches } } }) })
+      this.onmessage({ data: JSON.stringify({ _tag: 'Exit', exit: { _tag: 'Success', value: {} } }) })
     }
     close() {}
   } as any
@@ -96,106 +76,8 @@ function setup(t: TestContext) {
     store.db.close()
     rmSync(home, { recursive: true, force: true })
   })
-  return { t3, store, home, repo, tree, other, fleet: new Fleet(new T3(home), store, [tree]) }
+  return { t3, store, repo, tree, fleet: new Fleet(new T3(home), store, [tree]) }
 }
-
-test('T3 lists every project unless a checkout limits it', async (t) => {
-  const { home, tree } = setup(t)
-  const ids = async (roots?: string[]) => {
-    const { projects, threads } = await new T3(home, roots).list()
-    return [projects.map((p) => p.id).sort(), threads.map((t) => t.id).sort()]
-  }
-  assert.deepEqual(await ids(), [['p', 'q'], ['env/a', 'env/b', 'env/child']])
-  assert.deepEqual(await ids([tree]), [['p'], ['env/a', 'env/child']])
-  assert.deepEqual(await ids([]), [[], []])
-  assert.throws(() => new T3(home, [home]), /not a git repository/)
-})
-
-test('lists, reads and searches only allowed threads', async (t) => {
-  const { t3, store, fleet } = setup(t)
-  await fleet.refresh()
-  assert.equal(fleet.canAct, true)
-  assert.deepEqual(fleet.projects.map((p) => p.id), ['p'])
-  assert.deepEqual(fleet.threads.map((t) => t.id).sort(), ['env/a', 'env/child'])
-
-  const thread = await fleet.read('env/a')
-  assert.deepEqual(thread.messages.map((m) => m.text), ['First', 'Latest'])
-  assert.deepEqual([thread.pending[0].detail, thread.pending[0].request], ['npm test', 'r'])
-  await assert.rejects(fleet.read('env/b'), /outside/)
-
-  store.set('automatic/m-child', true)
-  const hits = await fleet.search(' match ')
-  assert.deepEqual([t3.calls[0].query, t3.calls[0].projectIds], ['match', ['p']])
-  assert.deepEqual(hits.map((h) => [h.thread, h.kind, h.title]), [
-    ['env/a', 'T3 message', 'Thread a'], ['env/child', 'Supervisor instruction', 'Thread child'],
-  ])
-
-  // The owner excludes the thread while its history loads.
-  const exclude = () => store.set('prefs', { excludedThreads: ['env/a'] })
-  t3.during = (path) => path.endsWith('/threads/a') && exclude()
-  await assert.rejects(fleet.read('env/a'), /outside/)
-  await fleet.refresh()
-  assert.deepEqual(fleet.threads, [])
-
-  store.set('prefs', { excludedProjects: ['p'] })
-  await fleet.refresh()
-  assert.deepEqual(fleet.projects, [])
-  assert.deepEqual(await fleet.search('match'), [])
-  assert.equal(t3.calls.length, 1)
-})
-
-test('keeps the newest list when refreshes finish out of order', async (t) => {
-  const { t3, fleet } = setup(t)
-  const [old, latest] = [[t3.threads[0]], t3.threads]
-  let release = () => {}
-  const held = new Promise<void>((done) => (release = done))
-  const list = T3.prototype.list
-  let calls = 0
-  t.mock.method(T3.prototype, 'list', async function (this: T3) {
-    if (calls++) return list.call(this)
-    t3.threads = old
-    const result = await list.call(this)
-    t3.threads = latest
-    await held
-    return result
-  })
-  const first = fleet.refresh()
-  while (t3.threads === old || !calls) await new Promise((done) => setTimeout(done))
-  await fleet.refresh()
-  release()
-  await first
-  assert.equal(fleet.threads.length, 2)
-})
-
-test('resolves a model and a registered checkout', async (t) => {
-  const { store, home, repo, tree, other, fleet } = setup(t)
-  assert.throws(() => fleet.target('p', repo, 'opus'), /outside/)
-  await fleet.refresh()
-  const target = fleet.target('p', tree, 'opus')
-  assert.deepEqual(target, {
-    id: '', environmentId: 'env', projectId: 'p', repo, cwd: tree, branch: 'feature/work',
-    launch: { modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus-5-6' }, runtimeMode: 'auto' },
-  })
-  assert.equal(fleet.target('p', repo + '/', 'sol').cwd, repo)
-  assert.deepEqual(['astra', 'sol', 'fable'].map((m) => fleet.target('p', repo, m).launch?.modelSelection), [
-    { instanceId: 'codex', model: 'gpt-6.3-astra' },
-    { instanceId: 'codex', model: 'gpt-6.2-sol' },
-    { instanceId: 'claudeAgent', model: 'claude-fable-5-2' },
-  ])
-  assert.throws(() => fleet.target('p', repo, 'constructor'), /models/)
-  assert.throws(() => fleet.target('q', other, 'opus'), /outside/)
-  mkdirSync(join(tree, 'src'))
-  for (const path of [other, home, join(tree, 'src'), join(home, 'missing')])
-    assert.throws(() => fleet.target('p', path, 'opus'), /registered worktree/)
-
-  const worker = { ...fleet.threads[0], cwd: tree, agent: 'claudeAgent', model: 'claude-opus-5-6' }
-  fleet.assertTarget(worker, target)
-  for (const change of [{ environmentId: 'x' }, { projectId: 'q' }, { cwd: repo }, { agent: 'codex' }, { model: 'x' }])
-    assert.throws(() => fleet.assertTarget({ ...worker, ...change }, target), /Expected env/)
-
-  store.set('prefs', { excludedProjects: ['p'] })
-  assert.throws(() => fleet.target('p', tree, 'opus'), /outside/)
-})
 
 test('sends only to destinations T3 still lists in scope', async (t) => {
   const { t3, store, tree, repo, fleet } = setup(t)

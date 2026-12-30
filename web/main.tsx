@@ -749,6 +749,54 @@ function Inbox({
 
 // Context and discussion
 
+const speaker = (task: Task, m: Entry) =>
+  m.role === 'user' ? 'You' : m.role === 'assistant' ? task.agent || 'Agent' : 'System'
+
+type HistoryMessage = Entry & { sender?: string }
+
+function FullHistory({ task }: { task: Task }) {
+  const [messages, setMessages] = useState<HistoryMessage[]>()
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    let current = true
+    setError('')
+    api<{ messages: HistoryMessage[] }>('/api/history?id=' + encodeURIComponent(task.id)).then(
+      (h) => current && setMessages(h.messages),
+      () => current && setError('Could not load the full history.'),
+    )
+    return () => {
+      current = false
+    }
+  }, [task.id, task.revision, attempt])
+  return (
+    <div className="messages" role="region" aria-label="Full history" tabIndex={0}>
+      {error ? (
+        <p className="note" role="alert">
+          {error}{' '}
+          <button className="link" onClick={() => setAttempt(attempt + 1)}>
+            Retry
+          </button>
+        </p>
+      ) : (
+        !messages?.length && (
+          <p className="note" role="status">
+            {messages ? 'No messages in this thread yet.' : 'Loading full history…'}
+          </p>
+        )
+      )}
+      {messages?.map((m) => (
+        <article key={m.id}>
+          <strong>
+            {m.sender || speaker(task, m)} · <time dateTime={m.at}>{stamp(m.at)}</time>
+          </strong>
+          <p>{m.text}</p>
+        </article>
+      ))}
+    </div>
+  )
+}
+
 function Context({
   task,
   snap,
@@ -762,6 +810,7 @@ function Context({
   discuss: () => void
   onClose: () => void
 }) {
+  const [view, setView] = useState<'Summary' | 'Full history'>('Summary')
   const m = task.memory
   const s = snap.prefs.supervision
   const last = snap.history.find((h) => h.id === task.id)
@@ -785,14 +834,21 @@ function Context({
     ] as const
   ).filter((x) => x[1].length)
   return (
-    <Dialog title={task.title} onClose={onClose}>
+    <Dialog title={task.title} className={view === 'Summary' ? undefined : 'chat'} onClose={onClose}>
       <div className="subnav">
         <span>{[task.repo, task.branch].filter(Boolean).join(' · ') || task.project}</span>
         <button className="link" onClick={discuss}>
           Discuss
         </button>
       </div>
-      <div className="details">
+      <div className="tabs" role="group" aria-label="Thread view">
+        {(['Summary', 'Full history'] as const).map((name) => (
+          <button key={name} aria-pressed={view === name} className={view === name ? 'current' : ''} onClick={() => setView(name)}>
+            {name}
+          </button>
+        ))}
+      </div>
+      {view === 'Full history' ? <FullHistory task={task} /> : <div className="details">
         <p>{task.brief}</p>
         <T3Link task={task} />
         {snap.tasks
@@ -842,14 +898,13 @@ function Context({
           {m.evidence.map((e) => (
             <article key={e.id}>
               <strong>
-                {e.role === 'user' ? 'You' : e.role === 'assistant' ? task.agent || 'Agent' : 'System'} ·{' '}
-                {ago(e.at)}
+                {speaker(task, e)} · {ago(e.at)}
               </strong>
               <p>{e.text}</p>
             </article>
           ))}
         </details>
-      </div>
+      </div>}
     </Dialog>
   )
 }
