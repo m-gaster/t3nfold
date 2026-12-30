@@ -687,6 +687,39 @@ test('a cancellation must name the work, and holds it through a restart until th
   assert.ok(await again({ owner: await type('Start the export work again.') }))
 })
 
+test('monitoring records activity silently and drops a resolved request before dispatch', async (t) => {
+  const f = fixture(t)
+  const leader = await supervisor(f.chief)
+  const job = await create(f.chief, 'Check the parser')
+  const { thread } = await assign(f.chief, job, await generation(f.chief))
+  const other = await create(f.chief, 'Known work')
+  f.tracker.issues.get(other.id)!.due_at = new Date(0).toISOString()
+  const before = f.fleet.calls.length
+  f.fleet.thread(thread).pending = [{ id: 'resolved', kind: 'approval', text: 'Allow this?' }]
+  await f.chief.tick() // Astra is busy.
+  f.fleet.thread(thread).pending = []
+  f.fleet.message(thread, 'user', 'Continue with the parser.')
+  f.fleet.message(thread, 'assistant', 'Running tests.')
+  f.fleet.finish(leader)
+  const chief = f.restart()
+  const now = Date.now()
+  const clock = t.mock.method(Date, 'now', () => now)
+  await chief.tick()
+  clock.mock.mockImplementation(() => now + 120000)
+  await chief.tick()
+  assert.equal(f.fleet.calls.length, before)
+  assert.ok(chief.memory.search('is due', [project]).some((r) => r.issue === other.id))
+  assert.ok(chief.memory.search('is ready', [project]).some((r) => r.issue === other.id))
+  f.fleet.message(thread, 'assistant', 'Parser tests passed.')
+  f.fleet.finish(thread)
+  await chief.tick()
+  assert.equal(f.fleet.calls.length, before + 1)
+  assert.equal(f.fleet.calls.at(-1)!.target.id, leader)
+  assert.match(sentText(f), /Parser tests passed/)
+  assert.match(sentText(f), /Continue with the parser/)
+  assert.doesNotMatch(sentText(f), /is due|is ready|resolved|Running tests/)
+})
+
 test('a queued parent reminder waits through review and releases only its current version', async (t) => {
   const f = fixture(t)
   const astra = await supervisor(f.chief)

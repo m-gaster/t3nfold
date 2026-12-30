@@ -17,7 +17,8 @@ import { git, Verification, type Receipt } from './verification.js'
 
 type Link = { project: string; issue: string; actor: string }
 /** What one check read from each task tracker. A project whose tracker could not be read is absent. */
-type Tracked = Map<string, { ready: Set<string>; snapshot: Map<string, Issue> }>
+type ProjectCheck = { ready: Set<string>; snapshot: Map<string, Issue>; current: Set<string> }
+type Tracked = Map<string, ProjectCheck>
 type Delivery = {
   id: string
   target: Target
@@ -39,6 +40,8 @@ type Delivery = {
   /** For messages to Astra: the last record before this one, and the records of the events it carries. */
   after?: number
   events?: number[]
+  /** Holds released by this message. A refused delivery must leave them pending. */
+  released?: string[]
   about?: About
   /** The run of the chosen worker, if it was already stopped when the owner chose it. */
   halted?: string
@@ -222,8 +225,10 @@ export class Chief {
     d.rejected = reason
     this.transaction(() => {
       this.save(d)
-      if (d.origin === 'event')
+      if (d.origin === 'event') {
+        for (const key of d.released ?? []) this.store.set(key, true)
         this.store.db.prepare('update events set delivery=null where delivery=?').run(d.id)
+      }
       if (d.origin === 'worker')
         this.store.db.prepare('insert or ignore into events values(?,?,?,null)').run(
           'refused/' + d.id,
@@ -1367,6 +1372,7 @@ export class Chief {
           .prepare('insert or ignore into links values(?,?,?)')
           .run(project, i.id, 't3nfold-' + randomUUID())
         if (review) this.saveReview(project, i.id, review.body)
+        if (r.blockedBy?.length) this.store.set('awaiting/' + project + '/' + i.id, true)
         this.memory.record({
           project,
           issue: i.id,
@@ -2127,15 +2133,17 @@ export class Chief {
         )
     }
   }
-  private async reconcile(link: Link, ready: Set<string>, i: Issue, deliveries: readonly Delivery[]) {
+  private async reconcile(link: Link, check: ProjectCheck, i: Issue, deliveries: readonly Delivery[]) {
     const { project, issue, actor } = link
     const bd = this.tracker(project)
     const last = deliveries
       .filter((d) => d.origin !== 'closure' && d.target.projectId === project && d.issue === issue && !d.rejected)
       .at(-1)
     const key = project + '/' + issue + '/'
-    const notice = (why: string, body: string, ref?: string) =>
+    const notice = (why: string, body: string, ref?: string) => {
+      check.current.add(key + why)
       this.event(key + why, project, issue + ' ' + body, issue, last?.target.id, ref)
+    }
     this.obsolete(link, i, deliveries)
     this.authority.rest(project, issue, i.status)
     // Someone resumed it in Beads. A later deferral there must not match this pause.
@@ -2154,13 +2162,30 @@ export class Chief {
       this.consume(project, issue, 'closed')
       return
     }
-    if (i.status === 'deferred') return
-    if (i.due_at && Date.parse(i.due_at) <= Date.now())
-      notice('due/' + i.due_at, 'is due. Check outstanding work.')
-    if (ready.has(issue)) {
-      notice('ready/' + i.updated_at, 'is ready: ' + i.title)
+    // Only a transition out of a hold needs a new assignment decision. A
+    // creation or edit that leaves the task ready is already known to Astra.
+    const awaiting = 'awaiting/' + project + '/' + issue
+    const waiting = this.store.get(awaiting, false)
+    if (i.status === 'deferred' || (i.status === 'open' && !check.ready.has(issue))) {
+      if (!waiting) this.store.set(awaiting, true)
       return
     }
+    if (i.due_at && Date.parse(i.due_at) <= Date.now())
+      this.memory.record({ project, issue, key: key + 'due/' + i.due_at, kind: 'event', text: issue + ' is due.' })
+    if (check.ready.has(issue)) {
+      const reviewing = this.reviews(project).some(({ body, issue: review }) => {
+        const status = check.snapshot.get(review)?.status
+        return body.subject === issue && (status === 'open' || status === 'in_progress')
+      })
+      if (reviewing && !waiting) this.store.set(awaiting, true)
+      const why = 'ready/' + i.updated_at
+      if (waiting && !reviewing && !i.assignee && this.store.get('cancelled/' + project + '/' + issue, null) === null)
+        notice(why, 'is ready: ' + i.title)
+      else
+        this.memory.record({ project, issue, key: key + why, kind: 'event', text: issue + ' is ready: ' + i.title })
+      return
+    }
+    if (waiting) this.store.set(awaiting, false)
     if (i.status !== 'in_progress') return
     if (i.assignee !== actor) {
       notice('foreign/' + i.assignee, 'is assigned to another actor. Do not duplicate.')
@@ -2219,27 +2244,11 @@ export class Chief {
       answer?.id,
     )
   }
-  /**
-   * Whether a queued event can go out now. A readiness notice waits while its task is not confirmed ready or is under
-   * review. One for an earlier version of the task is retired.
-   */
+  /** A worker may have resumed or answered a request while Astra was busy.
+   * Only send issue notices confirmed by this check. Preserve the local record. */
   private timely(project: string, key: string, tracked: Tracked) {
-    const [scope, issue, kind] = key.split('/', 3)
-    if (scope !== project || kind !== 'ready') return true
-    const state = tracked.get(project)
-    const i = state?.snapshot.get(issue)
-    if (!state || !i) return false
-    if (key !== project + '/' + issue + '/ready/' + i.updated_at) {
-      this.store.db.prepare('update events set delivery=? where key=? and delivery is null').run('superseded', key)
-      return false
-    }
-    if (i.status !== 'open' || i.assignee || !state.ready.has(issue)) return false
-    if (this.store.get('cancelled/' + project + '/' + issue, null) !== null) return false
-    return !this.reviews(project).some(({ body, issue: review }) => {
-      if (body.subject !== issue) return false
-      const status = state.snapshot.get(review)?.status
-      return status === 'open' || status === 'in_progress'
-    })
+    if (!key.startsWith(project + '/')) return true
+    return tracked.get(project)?.current.has(key) ?? false
   }
   private async dispatchEvents(tracked: Tracked) {
     if (!this.live || this.live.pending.length) return
@@ -2250,7 +2259,10 @@ export class Chief {
       .prepare('select * from events where delivery is null order by rowid')
       .all()
       .filter((e) => this.fleet.projects.some((p) => p.id === e.project) && this.timely(String(e.project), String(e.key), tracked))
-    if (!events.length) {
+    // A message the owner sent directly to a worker is already being handled.
+    // Preserve the changed instructions for the next decision without starting a turn.
+    const actionable = events.filter((e) => !String(e.key).startsWith('intervention/'))
+    if (!actionable.length) {
       this.held = undefined
       return this.shorten()
     }
@@ -2262,9 +2274,9 @@ export class Chief {
     // Group ordinary completions while another worker can still join the batch.
     // Never hold a request, interruption or reported blocker. Flush when the last worker finishes.
     this.held ??= Date.now()
-    const routine = events.every((e) => {
+    const routine = actionable.every((e) => {
       const kind = eventKind(String(e.key), String(e.project))
-      return kind === 'ready' || kind === 'due' || (kind === 'result' &&
+      return kind === 'ready' || (kind === 'result' &&
         String(e.body).includes(' worker finished.') && !/blocked|approval|need your|\?/i.test(String(e.body)))
     })
     if (routine && Date.now() - this.held < 60000) {
@@ -2305,10 +2317,13 @@ export class Chief {
       generation: this.generation,
       after: this.memory.last(),
       events: ids,
+      released: events.flatMap((e) => eventKind(String(e.key), String(e.project)) === 'ready'
+        ? ['awaiting/' + String(e.key).split('/ready/')[0]] : []),
       update: { kinds, context, chars: text.length },
     }
     this.transaction(() => {
       this.save(d)
+      for (const key of d.released ?? []) this.store.set(key, false)
       for (const e of events) this.store.db.prepare('update events set delivery=? where key=?').run(id, e.key)
     })
     this.held = undefined
@@ -2401,14 +2416,15 @@ export class Chief {
               const ready = new Set((await bd.ready()).map((i) => i.id))
               const links = this.links.filter((l) => l.project === project)
               const snapshot = await bd.snapshot(links.map((l) => l.issue))
-              tracked.set(project, { ready, snapshot })
+              const check = { ready, snapshot, current: new Set<string>() }
+              tracked.set(project, check)
               this.endRedirects(links.filter((l) => snapshot.get(l.issue)?.status === 'closed'))
               // Dispatch is serialized. Reuse its history for the full tracker snapshot.
               const deliveries = this.deliveries
               for (const l of links) {
                 const i = snapshot.get(l.issue)
                 if (i) {
-                  await attempt(() => this.reconcile(l, ready, i, deliveries), project, 'worker')
+                  await attempt(() => this.reconcile(l, check, i, deliveries), project, 'worker')
                   if (this.lost(l, i)) gap(project, 'worker')
                 } else {
                   failures.push('A tracked issue is missing from its task tracker. Ask Astra to check enrolled work.')
