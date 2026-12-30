@@ -97,12 +97,21 @@ try {
     await composer.waitFor({ state: 'detached' })
     assert.equal(await p.locator('dialog:not(.inboxPanel)').count(), 0)
   }
+  const cook = p.getByRole('button', { name: 'Let agent cook', exact: true })
+  const cooked = async (where) => {
+    await where.getByRole('button', { name: 'Redirect', exact: true }).waitFor()
+    const { threadId, type, text, deliveryIntent } = t3.calls.at(-1)
+    assert.deepEqual([type, deliveryIntent], ['message.dispatch', 'steer'])
+    assert.match(text, /^Continue the work already agreed .* current scope/)
+    return threadId
+  }
   const shows = (text) => p.locator('main h1', { hasText: text }).waitFor()
 
   // Navigation, private discussion and deferral send nothing.
   await shows('Run tests, then push csv-export if they pass?')
   assert.equal(await p.locator('main .exact').innerText(), 'npm test && git push origin csv-export')
   assert.equal(await p.locator('main a.link').getAttribute('target'), '_blank')
+  assert.equal(await cook.count(), 0) // a formal approval keeps its own buttons
   await shot('approve')
   await p.setViewportSize({ width: 390, height: 844 })
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
@@ -418,6 +427,8 @@ try {
   await shows('Which date range')
   await key('i')
   await inbox.locator('.row', { hasText: 'Add date filters' }).focus()
+  await preview.getByRole('button', { name: 'Answer', exact: true }).waitFor()
+  assert.equal(await cook.count(), 0)
   await key('r')
   await press('Send answer')
   await p.getByText('Answer each question before sending.').waitFor()
@@ -446,6 +457,7 @@ try {
   db.db.close()
   await p.reload()
   const beforeReview = t3.calls.length
+  assert.equal(await cook.count(), 0)
   await press('Review suggested chat')
   assert.equal(await p.getByLabel('Task for the new agent').inputValue(), suggestion)
   await shot('suggested-chat')
@@ -540,6 +552,33 @@ try {
   await said('Stopped')
   await shows('Stopped: Update the import guide')
   assert.equal(t3.calls.at(-1).type, 'thread.stop')
+  // Let agent cook: one click sends one visible instruction, from Focus and from the Inbox.
+  assert.match(await cook.getAttribute('title'), /Continue the work already agreed/)
+  await p.getByRole('button', { name: 'Reply', exact: true }).waitFor()
+  await p.setViewportSize({ width: 390, height: 844 })
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await shot('cook-mobile')
+  await p.setViewportSize({ width: 1360, height: 850 })
+  await shot('cook-focus')
+  const beforeCook = t3.calls.length
+  await cook.dblclick()
+  await said('Sent to the agent')
+  assert.equal(await cooked(p.locator('main')), 'run')
+  assert.equal(t3.calls.length, beforeCook + 1)
+  await press('Stop')
+  await said('Stopped')
+  await cook.waitFor()
+  await key('i')
+  await press('All') // stopping work yourself does not put it in the Inbox list
+  await inbox.locator('.row', { hasText: 'Update the import guide' }).first().focus()
+  await preview.getByRole('button', { name: 'Reply', exact: true }).waitFor()
+  await shot('cook-inbox')
+  await actInInbox('Let agent cook')
+  assert.equal(await cooked(preview), 'run')
+  await actInInbox('Stop')
+  await preview.getByRole('button', { name: 'Let agent cook' }).waitFor()
+  await key('Escape')
+  await shows('Stopped: Update the import guide')
   await shot('settle-chat')
   await p.context().clearCookies() // server restarts expire the session before an action
   await press('Settle chat')
@@ -649,7 +688,7 @@ try {
   await press('Running')
   await p.locator('.row', { hasText: 'Update the import guide' }).first().click()
   await p.locator('main a.primary').waitFor()
-  for (const name of ['Reply', 'Redirect', 'Stop', 'Delegate', 'New chat', 'Settle chat'])
+  for (const name of ['Let agent cook', 'Reply', 'Redirect', 'Stop', 'Delegate', 'New chat', 'Settle chat'])
     assert.equal(await p.getByRole('button', { name, exact: true }).count(), 0)
   const count = t3.calls.length
   const id = 'fixture/run'
@@ -662,11 +701,11 @@ try {
   await p.locator('.row').first().click()
   await p.locator('.mobilePreview .read').waitFor()
   await preview.getByRole('link', { name: 'Open in T3' }).waitFor()
-  assert.equal(await preview.getByRole('button', { name: /^(Reply|Redirect|Stop|Delegate|Settle chat|Approve once|Reject|Answer)$/ }).count(), 0)
+  assert.equal(await preview.getByRole('button', { name: /^(Let agent cook|Reply|Redirect|Stop|Delegate|Settle chat|Approve once|Reject|Answer)$/ }).count(), 0)
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   assert.deepEqual(errors, [])
   console.log(
-    'PASS navigation, inbox actions, origin checks, private chat, spoken conversation, supervision settings and history, approve, reject, answer, reply, safe retry, redirect, delegate, stop, restart, read-only grant, mobile',
+    'PASS navigation, inbox actions, origin checks, private chat, spoken conversation, supervision settings and history, approve, reject, answer, reply, let agent cook, safe retry, redirect, delegate, stop, restart, read-only grant, mobile',
   )
 } finally {
   await browser?.close()
