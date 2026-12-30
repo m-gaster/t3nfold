@@ -345,6 +345,8 @@ dialog.chief[open]{margin:0 0 0 auto;width:min(620px,100vw);height:100dvh;max-wi
 .chiefBriefing{padding:8px 0;border-bottom:1px solid var(--line)}
 .briefingActions{display:flex;flex-wrap:wrap;gap:4px 20px}
 .briefingActions button{min-height:32px}
+.chiefBriefing>details>summary{cursor:pointer;font-size:.9rem;color:var(--sub)}
+.chiefBriefing .act{margin:10px 0;gap:8px;font-size:.9rem}.chiefBriefing .act p{margin:0;color:var(--sub)}
 .briefingSources{max-height:27dvh;overflow:auto;overscroll-behavior:contain;font-size:.9rem;color:var(--sub);overflow-wrap:anywhere}
 .briefingSources p{margin:6px 0}
 .briefingSources details{padding:6px 0}

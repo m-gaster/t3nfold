@@ -123,6 +123,9 @@ export class ChiefBriefings {
       else context.latest = row.id
       background.set(key, context)
     }
+    // Reviewing a test setup does not make the staged report spontaneous, so it returns with new work on the same issue.
+    const setups = sources.filter(({ row }) => row.reviewed && row.issue && row.kind === 'experiment' &&
+      objectives.has(objectiveKey(row.project, row.issue))).map(({ row }) => row.id)
     const asks: CapturedAsk[] = []
     for (const thread of scope.threads.values()) {
       if (thread.id !== session && !knownThreads.has(thread.id)) continue
@@ -135,7 +138,7 @@ export class ChiefBriefings {
     // the frozen account even when no other work has changed since review.
     const decisions: Record<number, OpenDecision> = {}
     const visible = new Map(sources.map(({ row }) => [row.id, row]))
-    const context = new Set([...background.values()].flatMap((item) => Object.values(item)))
+    const context = new Set([...setups, ...[...background.values()].flatMap((item) => Object.values(item))])
     for (const { entry, route } of open) {
       const row = visible.get(entry)
       if (!row || (route !== 'ask' && route !== 'information' && route !== 'review')) continue

@@ -126,7 +126,7 @@ export class ChiefMemory {
       and (thread is null or kind = 'verified' or exists (
         select 1 from json_each(?) where key = chief_memory.thread and value = chief_memory.project
       ))
-      and kind <> 'response'
+      and kind not in ('response', 'feedback')
       and (? is null or id in (select value from json_each(?)))
       order by id
     `).all(allowed, hidden, JSON.stringify(threads), ids ? 1 : null, JSON.stringify(ids ?? [])).map(entry)
@@ -135,7 +135,7 @@ export class ChiefMemory {
   hasUncapturedBriefingEntries(projects: string[], captured: number[]) {
     const scope = this.scope(projects).map((ids) => JSON.stringify(ids))
     return !!this.store.db.prepare(`
-      select 1 from chief_memory where ${inScope} and reviewed = 0 and kind <> 'response'
+      select 1 from chief_memory where ${inScope} and reviewed = 0 and kind not in ('response', 'feedback')
       and id not in (select value from json_each(?)) limit 1
     `).get(...scope, JSON.stringify(captured))
   }
@@ -157,7 +157,7 @@ export class ChiefMemory {
   /** A visible record that can support a lesson. Lessons cannot support each other. */
   source(id: number, project: string): Entry | undefined {
     const row = this.store.db.prepare(`
-      select ${columns} from chief_memory where ${inScope} and id = ? and kind <> 'lesson'
+      select ${columns} from chief_memory where ${inScope} and id = ? and kind not in ('lesson', 'lesson use')
     `).get(...this.scope([project]).map((ids) => JSON.stringify(ids)), id)
     return row && entry(row)
   }

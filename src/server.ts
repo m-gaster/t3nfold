@@ -100,6 +100,7 @@ createServer(async (req, res) => {
           if (typeof data.briefing === 'string') return end(200, await chief.requestBriefing(data.briefing))
           if (typeof data.reviewBriefing === 'string')
             return end(200, await chief.reviewBriefing(data.reviewBriefing, data.sources))
+          if (typeof data.feedback === 'string') return end(200, await chief.feedback(data.feedback, data.command))
           if (typeof data.summary === 'string') await chief.editSummary(data.summary)
           else
             return end(

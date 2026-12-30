@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
 import { ChiefBriefings, type VerificationAtCapture } from './chief-briefing.js'
-import { briefingOverview, briefingPrompt } from './chief-briefing-synthesis.js'
+import { briefingOverview, briefingPrompt, feedbackPrompt } from './chief-briefing-synthesis.js'
 import { Authority, declines, routes, type Choice, type Lesson } from './authority.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
@@ -175,7 +175,6 @@ export class Chief {
           ),
         )
       if (d.origin === 'owner') this.store.set('chief/mission', '')
-      if (this.store.get('chief/feedback', '') === d.id) this.store.set('chief/feedback', '')
       // The owner's answer never arrived, so the question is open again.
       const { ask } = d
       if (ask && this.authority.find(ask.project, ask.issue, ask.decision)?.answer === d.id) {
@@ -262,10 +261,7 @@ export class Chief {
     let action = a
     if (d.origin === 'briefing' && a.type === 'reply') {
       try {
-        const invite = ['', id].includes(this.store.get('chief/feedback', ''))
-        action = { ...a, text: briefingPrompt(this.briefings.forDelivery(id, t.id), invite) }
-        // Kept by briefing, so a retry sends the same text and later briefings do not ask again.
-        if (invite) this.store.set('chief/feedback', id)
+        action = { ...a, text: briefingPrompt(this.briefings.forDelivery(id, t.id)) }
       } catch (e) {
         this.reject(d, error(e))
         throw new Rejected(error(e))
@@ -404,6 +400,7 @@ export class Chief {
       error: this.lastError,
       summary: project ? this.memory.summary(project) : '',
       briefing: this.briefings.latest(this.session),
+      feedback: this.store.get('chief/feedback', '') ? undefined : feedbackPrompt,
       asks,
       information: this.authority.open.filter((c) => c.route === 'information'),
       instructions: this.authority.instructions,
@@ -427,6 +424,20 @@ export class Chief {
       this.store.set('chief/project', project)
       this.memory.summary(project, text)
       this.memory.record({ project, kind: 'summary edit', text })
+    })
+  }
+  /** Kept apart from instructions: it wakes nobody, changes no generation and cannot be cited. Empty text dismisses it. */
+  feedback(text: string, id: string) {
+    return this.serial(async () => {
+      if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error('Expected a command UUID')
+      const done = this.store.get('chief/feedback', '')
+      if (done && done !== id) throw new Rejected('This was already answered or dismissed.')
+      this.transaction(() => {
+        if (text.trim() && !this.memory.record({ project: this.project, kind: 'feedback', ref: id, key: id, text }))
+          throw Error('Project excluded')
+        this.store.set('chief/feedback', id)
+      })
+      return this.view()
     })
   }
   private async briefingIssues() {
@@ -660,7 +671,10 @@ export class Chief {
       ownerMessages: this.memory
         .recent(allowed, 8, 'instruction')
         .flatMap((e) => (e.key === e.ref ? [{ owner: e.ref, at: e.at, issue: e.issue, text: e.text.slice(0, 600) }] : [])),
-      lessons: this.authority.lessons,
+      lessons: this.authority.lessons
+        .filter((x) => allowed.includes(x.project) && (!x.issue || issues.some((i) => i.issue === x.issue && i.status !== 'closed')))
+        .map(({ cause, sources, ...x }) => x),
+      ownerFeedback: this.memory.recent(allowed, 50, 'feedback').find((e) => e.key === e.ref)?.text.slice(0, 900),
       openDecisions: this.authority.open.map(({ criteria, ...c }) => ({
         ...c, recheck: c.generation !== this.generation,
       })),
@@ -715,6 +729,7 @@ export class Chief {
       }
       if (op === 'reviews') return { result: await this.rounds(project, await bd.show(required(r.issue))) }
       if (op === 'summary') return { result: this.memory.summary(project, r.text) }
+      if (op === 'remember' && r.kind === 'feedback') throw Error('Only the owner can leave feedback, in the app')
       if (op === 'remember')
         return {
           result: this.memory.record({
@@ -786,13 +801,12 @@ export class Chief {
         return { result }
       }
       if (op === 'lesson') {
-        if (r.issue) await bd.show(r.issue)
-        this.current(r)
         const { issue, sources = [] } = r
+        const reviews = this.reviews(project)
         return {
           result: this.authority.learn(project, r.text ? {
             issue, kind: r.kind as Lesson['kind'], text: required(r.text), cause: required(r.reason), sources,
-          } : undefined, r.replaces),
+          } : undefined, r.replaces, (id) => reviews.find((x) => x.issue === id)?.body.subject ?? id),
         }
       }
       if (op === 'resume') return { result: await this.resume(project, r) }
@@ -1098,10 +1112,6 @@ export class Chief {
       if (!r.by !== !r.cost?.trim() || (r.by && (!evidence.length || !(Date.parse(r.by) > Date.now()))))
         throw Error('To interrupt the owner, give a future time in by, the cost of waiting, and evidence')
     }
-    const lessons = this.authority.relevant(project, i?.id, route)
-    if (lessons.some((x) => !r.lessons?.includes(x.id)))
-      throw Error(`Weigh these lessons, then decide again with lessons [${lessons.map((x) => x.id)}]. ${
-        lessons.map((x) => `${x.id}: ${x.text}`).join(' ')}`)
     this.current(r) // The owner can change settings while Beads is read.
     const ask = route === 'ask' ? { by: r.by && new Date(r.by).toISOString(), cost: r.cost, rule: r.rule } : { rule: old?.rule }
     // Withdrawing or raising the question again also ends an earlier approval.
@@ -1114,13 +1124,14 @@ export class Chief {
         : old?.route === 'review' ? old.rounds : this.reviews(project).filter((x) => x.body.subject === i!.id).length,
       criteria: i && criteria(i),
       generation: this.generation,
-      lessons: lessons.length ? lessons.map((x) => x.id) : undefined,
       answer: route === 'proceed' || route === 'withdraw' ? (reply?.ref ?? old?.answer) : undefined,
     }
     let result: Choice
+    let consider: { id: number; text: string }[] = []
     let unsent: Delivery[] = []
     this.transaction(() => {
       result = this.authority.record(next)
+      consider = this.authority.use(result, old?.route, r.lessons)
       if (i && ['ask', 'review'].includes(route))
         unsent = this.supersede(
           `"${decision}" was raised first`,
@@ -1128,7 +1139,7 @@ export class Chief {
         )
     })
     await this.retire(unsent)
-    return result!
+    return { ...result!, ...(consider.length && { consider }) }
   }
   /** Beads holds the pause, so queued messages and reassignment stay blocked across restarts. Runs are stopped separately. */
   private async pause(project: string, r: Request) {
