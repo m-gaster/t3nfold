@@ -512,16 +512,25 @@ export class Chief {
       const i = await bd.show(issue)
       const latest = previous.filter((d) => d.issue === issue).at(-1)
       const row = this.fleet.threads.find((t) => t.id === latest?.target.id)
+      let replaceable = false
       if (row && latest) {
-        if (op !== 'note' && !(op === 'assign' && ['stopped', 'error'].includes(row.status)))
-          this.fleet.assertTarget(row, latest.target)
-        this.observe(await this.fleet.read(row.id), issue)
+        const fresh = await this.fleet.read(row.id)
+        replaceable = ['stopped', 'error'].includes(fresh.status)
+        try {
+          this.fleet.assertTarget(fresh, latest.target)
+        } catch (e) {
+          // A finished run at the wrong destination cannot prove this issue.
+          // Preserve the attempt and permit a new dispatch only after it stops.
+          replaceable ||= fresh.status === 'idle' && !fresh.pending.length
+          if (op !== 'note' && !(op === 'assign' && replaceable)) throw e
+        }
+        this.observe(fresh, issue)
       }
       if (op === 'note') return { result: await bd.note(issue, required(r.text)) }
       if (r.generation !== this.generation)
         throw Error('Read status and honor the latest owner instruction before continuing.')
       if (op === 'assign') {
-        if (latest && (!latest.sent || !row || (row.status !== 'error' && row.status !== 'stopped')))
+        if (latest && (!latest.sent || !replaceable))
           throw Error('Already assigned. Use follow or redirect on ' + latest.target.id)
         if (!['opus', 'sol', 'fable'].includes(required(r.model))) throw Error('Choose opus, sol or fable')
         if (!r.cwd && !r.readOnly) throw Error('Select an explicit worktree for implementation.')
@@ -702,7 +711,7 @@ export class Chief {
     } catch (e) {
       notice(
         'mismatch/' + t.id + '/' + t.runId,
-        'worker destination changed. Stop it before reassigning. ' + error(e),
+        'worker destination changed. Reassign once idle or stopped. ' + error(e),
       )
       return
     }

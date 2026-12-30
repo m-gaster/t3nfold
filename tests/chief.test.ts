@@ -521,3 +521,19 @@ test('a model change allows stopping a managed worker, but a lost stop cannot ki
   await f.restart().tick()
   assert.equal(f.fleet.thread(next.thread).status, 'running')
 })
+
+test('a finished mismatched worker can be replaced without accepting its result', async (t) => {
+  const f = fixture(t)
+  await supervisor(f.chief)
+  const issue = await create(f.chief, 'Check model')
+  const current = await generation(f.chief)
+  const { thread } = await assign(f.chief, issue, current)
+  f.fleet.thread(thread).model = 'different'
+  await assert.rejects(assign(f.chief, issue, current))
+  f.fleet.finish(thread)
+  await assert.rejects(f.chief.tool({ op: 'verify', issue: issue.id, generation: current, argv: ['true'] }))
+  const next = await assign(f.chief, issue, current)
+  assert.notEqual(next.thread, thread)
+  f.fleet.finish(next.thread)
+  await assert.rejects(assign(f.chief, issue, current), /Already assigned/)
+})
