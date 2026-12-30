@@ -4,27 +4,17 @@
 
 ## Design
 
-Speech is another way into and out of the one persistent conversation. OpenAI's realtime voice model hears the owner and reads Astra's replies, through the owner's Codex sign-in and without an API key. It is the ears and the mouth only. Its transcript of the owner goes to Astra through the service's normal owner delivery, and Astra's finished replies are given to it to read. There is no second history.
-
-```
-browser microphone ─ WebRTC ─▶ OpenAI ─ transcript ─▶ Codex app server ─▶ service ─▶ Chief ─▶ Astra in T3
-browser playback   ◀─ WebRTC ─ OpenAI ◀─ appendSpeech, one sentence at a time ◀─ service ◀─ finished replies
-```
+OpenAI’s realtime model speaks directly with you over the browser audio connection. It receives recent chat, outstanding questions and current status when the call starts. You can interrupt it and keep talking while Astra works.
 
 One realtime session stays open for the whole conversation. The page posts a WebRTC offer to `/api/chief/voice` and the answer comes back on that response, which lasts as long as the conversation. The page posts once more when it is connected. Ending the conversation or closing the page stops Codex. `src/chief-realtime.ts` holds the Codex side, `src/chief-voice.ts` the rules below and `web/chief-voice.ts` the browser side.
 
 **Talk with Codex** is a separate, private discussion of one task, in which the voice model itself answers.
 
-### The voice model does not answer
+### Background work
 
-Codex offers no setting that turns the model's own answers off, so four things stand in the way.
+Astra receives the user’s transcript when the voice model requests a handoff or the user asks explicitly for work or a briefing. Say “Ask Astra” to force a handoff. The app interrupts the temporary Codex agent and uses the existing Astra conversation instead. Acknowledgment by the voice model does not establish that work was performed. Check the chat for the result.
 
-1. Its instructions are to stay silent when the owner speaks and to read only text marked for reading.
-2. The page plays its sound only from the start of a reading until 1.8 s after the last word. Anything it says at another time is not heard.
-3. During a reading, what it says is compared with the sentence. If most of its words are not in the sentence, the sound stops and the sentence is tried once more. After a second failure the conversation ends with the alarm, and the reply is on screen.
-4. It hands most of what it hears to a full Codex agent. That turn is interrupted as it starts, in a read-only thread without connected apps, MCP servers or a working directory. Its output is never spoken.
-
-Nothing the voice model says is sent to Astra or stored.
+Ordinary voice exchanges stay in the live session. Only requests sent to Astra enter its history. The microphone and speaker stream independently of transcription and delivery. Finished updates from Astra are supplied to the same voice model as reading scripts.
 
 ### Spoken words carry no authority
 
@@ -62,7 +52,7 @@ A voice in the room, a replayed reply or a recognition error can all look like t
 ### Identity and delivery
 
 - The service gives each voice session a random ID. An utterance's ID is a UUID derived from the session ID and the utterance's number in it.
-- An utterance ends when no new words have arrived for 1.2 s. The service does not use OpenAI's own turn ends, because they come only when the other side speaks.
+- For background delivery, the service finalizes the transcript after 1.2 seconds without new words, even when the speakers overlap. Audio never waits for that timer.
 - The ID is Astra's command ID. A repeated final or a retry after a lost acknowledgement resolves to one message. If a repeated final has different words, the first is kept.
 - A failed delivery is tried three times with the same ID while the conversation lasts. After that, or when the session or the process ends, it is withdrawn for good. The service checks T3 once more, then says whether the message did not arrive or could not be confirmed. The next session begins with anything still unreported, and the page shows it.
 
@@ -93,7 +83,7 @@ T3 records which turn each message belongs to and whether Astra sent it as a pro
 ### Dependencies and privacy
 
 - The `codex` command (tested with 0.180.0), signed in with a ChatGPT account. The realtime methods are experimental and may change on upgrade.
-- While a conversation is open, the microphone audio and the sentences being read go to OpenAI. The time counts against the account's Codex allowance, also in silence. t3nfold keeps no audio. The recognized words are stored with the conversation and go to Astra's model provider through T3.
+- While a conversation is open, microphone audio, recent conversation context and the sentences being read go to OpenAI. The time counts against the account's Codex allowance, also in silence. t3nfold keeps no audio. The recognized words are stored with the conversation and go to Astra's model provider through T3.
 
 ## Held for review
 
@@ -116,8 +106,6 @@ These would let speech do more, so they are not built.
 - If the service, Codex, the connection or the microphone fails, the page turns the microphone off, plays three falling tones and shows why. The tones need the page to stay open and do not say what failed. A session that stops hearing without closing is not noticed.
 - After a crash, words recognized in the moment before they were saved are known to the open page alone.
 - A pause of about 1.2 s ends an utterance, so a hesitant instruction can arrive as two messages.
-- Playback goes on for about 1.7 s after the owner starts to speak, because it stops only when the first word has been recognized. A hidden rest of the interrupted sentence then delays the next reading.
-- The check in step 3 compares words, not meaning. A dropped "not" or a changed number passes. The screen has the exact text. An answer of the model's own can be heard for up to five words, or until 1.8 s after a reading.
 - The model speaks only while it receives audio. A microphone that sends nothing at all ends the conversation with the message that the reply was not read.
 - OpenAI ends a session after about two hours. The page then plays the alarm, and **Talk** starts another.
 - `T3NFOLD_VOICE` no longer has an effect.
@@ -132,12 +120,12 @@ npm run build && node --experimental-sqlite tests/chief-voice-browser.mjs   # ab
 
 The browser test runs the real page, service, command socket and Beads, and a WebRTC call to a second page. Codex, its voice model, T3, Astra and the worker are stand-ins, so it uses no account and shows nothing about how the real models behave. It passed on 2026-12-30. It covers the briefing, interruption, unclear stop, cancellation, an answer of the voice's own, an echo of every line, and the loss of Codex and of the service.
 
-With codex-cli 0.180.0 on the same day, the page and service held conversations with the real voice model. The microphone was synthetic and T3 a stand-in.
+In the earlier read-aloud implementation with codex-cli 0.180.0, the page and service held conversations with the real voice model. The microphone was synthetic and T3 a stand-in.
 
 - "What needs me today?", "What's the evidence?", "Stop.", "Go on." and "Hello Astra, are you there?" were recognized. The model gave no answer to any of them.
 - Playback was silenced 1.4 to 1.7 s after "What's the evidence?" and "Stop." began. "Go on." read the interrupted sentence again.
 - Recognized words reached the service's delivery 2.9 to 4 s after the owner began to speak.
-- With shorter instructions and unmarked text, the model paraphrased a sentence and once answered for itself. With the present ones, eleven of eleven sentences were read as written in the one run that compared them.
+- With shorter instructions and unmarked text, the model paraphrased a sentence and once answered for itself. With that earlier prompt, eleven of eleven sentences were read as written in the one run that compared them.
 - Codex accepted only realtime version v3 with this sign-in.
 
 A real microphone, real speakers, echo between them, room noise and other voices are untested.

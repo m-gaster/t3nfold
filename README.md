@@ -73,7 +73,7 @@ Astra can inspect the repository, run checks and use the local command service. 
 
 ### Talk with Astra
 
-Press **Voice** (or **V**) and **Talk** after starting the conversation by typing. OpenAI processes your microphone audio and reads Astra’s replies through your signed-in Codex account. The words go to Astra as part of the same conversation.
+Press **Voice** (or **V**) and **Talk**. OpenAI answers directly using microphone audio and recent Astra chat through your Codex sign-in. Work and requests for fresh information go to Astra in the background. Say “Ask Astra” to explicitly send a request. Only forwarded requests and Astra’s replies persist in the chat.
 
 - **Speech asks, typing decides.** Astra can start work by voice only if you asked for it in a typed message. It cannot take approvals, new scope, a pause or a resumption from speech.
 - **Speak over it.** Any speech pauses the reading. Ask "What's the evidence?" or say what you want. "Go on" resumes an interrupted reading. "Brief me" starts a briefing. Words that match what is being read are ignored as an echo, so use headphones if it stops hearing you.

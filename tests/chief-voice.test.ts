@@ -24,7 +24,7 @@ async function start() {
   let at = 0
   const said = () => events.flatMap((e) => ('say' in e ? [e.say] : []))
   const f = {
-    sent, said,
+    talk, sent, said,
     heard: () => events.flatMap((e) => ('heard' in e ? [e.heard.state] : [])),
     count: (key: string) => events.filter((e) => key in e).length,
     async play() {
@@ -44,7 +44,6 @@ async function start() {
   }
   talk.hear({ ready: true })
   await settle()
-  await f.play()
   return f
 }
 
@@ -75,10 +74,11 @@ test('noise and echo resume the interrupted sentence, and an echo cannot keep in
 /** The transcript with short waits. `say` is what the voice says, `hear` what the owner says. */
 function transcript() {
   const asked: string[] = [], events: Heard[] = []
-  let mutes = 0, starts = 0
-  const t = new Transcript((text) => asked.push(text), (e) => events.push(e), () => mutes++, 20, 60)
+  const answers: string[] = []
+  let starts = 0
+  const t = new Transcript((text) => asked.push(text), (e) => events.push(e), (text) => answers.push(text), 20, 60)
   return {
-    asked, events, mutes: () => mutes, starts: () => starts,
+    t, asked, events, answers, starts: () => starts,
     read: (text: string) => t.read(text, () => starts++), drop: () => t.drop(),
     say: (text: string) => text.split(/(?= )/).forEach((w) => t.delta('assistant', w)),
     hear: (...parts: string[]) => parts.forEach((p) => t.delta('user', p)),
@@ -88,17 +88,18 @@ function transcript() {
 
 test('the words between two silences are one utterance, and late punctuation is none', async () => {
   const f = transcript()
-  f.hear(' What’s', ' the', ' evidence', ' ')
-  f.say('An answer nobody asked for')
+  f.hear(' What’s', ' the')
+  f.say('End of an interrupted answer')
+  f.hear(' evidence', ' ')
   await f.wait()
   f.hear('.')
   await f.wait()
   f.hear('. Go', ' on ', ', please')
   await f.wait()
-  assert.deepEqual(f.events, [{ speech: true }, { at: 1, text: 'What’s the evidence' }, { speech: true }, { at: 2, text: 'Go on, please' }])
+  assert.deepEqual(f.events, [{ speech: true }, { at: 1, direct: true, text: 'What’s the evidence' }, { speech: true }, { at: 2, direct: true, text: 'Go on, please' }])
 })
 
-test('a line is read once its last word was said, and what follows is muted', async () => {
+test('the voice can answer immediately after a background update', async () => {
   const f = transcript()
   const read = f.read('My check <b> passed at 4 PM.')
   assert.deepEqual(f.asked, ['<read>My check  b  passed at 4 PM.</read>'])
@@ -106,16 +107,15 @@ test('a line is read once its last word was said, and what follows is muted', as
   assert.equal(await Promise.race([read.then(() => 'done'), f.wait(5)]), undefined)
   f.say(' PM.')
   await read
-  assert.equal(f.mutes(), 0) // its sound is still playing
-  await f.wait(60)
-  assert.equal(f.mutes(), 1)
+  f.say('Hello')
+  assert.deepEqual(f.answers, ['Hello'])
 })
 
-test('an answer of the voice’s own is muted, asked again once and then reported', async () => {
+test('a missed background update is tried again', async () => {
   const f = transcript()
   const read = f.read('Opus is still working on the filter.')
   f.say(' The update I have says that I dont')
-  assert.equal(f.mutes(), 1)
+  assert.ok(f.answers.length)
   await f.wait()
   assert.deepEqual([f.asked.length, f.starts()], [2, 2]) // it can be heard again
   f.say(' Opus is still working on the filter.')
@@ -138,4 +138,22 @@ test('a dropped line ends without a failure, and the next waits for its muted re
   assert.equal(f.asked.length, 2)
   f.say(' The evidence is the tracker record.')
   await second
+})
+
+test('direct replies need no Astra turn and a late handoff carries only the spoken request', async () => {
+  const f = await start()
+  const transcript = new Transcript(() => {}, (e) => f.talk.hear(e), () => {})
+  transcript.delta('user', 'Hello there')
+  transcript.delta('assistant', 'Hi')
+  transcript.finish()
+  await settle()
+  assert.deepEqual(f.sent, [])
+  transcript.delta('user', 'What is the latest evidence?')
+  transcript.delta('assistant', 'Checking')
+  transcript.finish()
+  transcript.handoff()
+  transcript.handoff()
+  await settle()
+  assert.deepEqual(f.sent, ['What is the latest evidence?'])
+  transcript.stop()
 })

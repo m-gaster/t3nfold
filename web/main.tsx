@@ -1478,18 +1478,23 @@ function ChiefTalk({ covered }: { covered: boolean }) {
     setState('starting')
     setNote('Connecting to OpenAI…')
     let unsent = ''
+    let answer = ''
     const why = await talkToAstra(mine.signal, (event) => {
       if ('listening' in event) {
+        answer = ''
         setState('on')
         setNote('Listening')
-      } else if ('say' in event) setNote('Reading: ' + event.say.text)
+      } else if ('answer' in event) {
+        answer = (answer + event.answer).slice(-240)
+        setNote(answer.trim())
+      } else if ('say' in event) setNote('Astra · ' + event.say.text)
       else if ('hush' in event) setNote('Listening')
       else if ('heard' in event) {
         const { state, text } = event.heard
         unsent = state === 'sending' ? text : ''
         setNote(`${heardStates[state]}: “${text}”`)
       }
-    }).catch((e: Error) => (mine.signal.aborted ? 'Conversation ended. It continues here in text.' : 'Listening has stopped. ' + e.message))
+    }).catch((e: Error) => (mine.signal.aborted ? 'Conversation ended. Requests sent to Astra remain in chat.' : 'Listening has stopped. ' + e.message))
     setState('off')
     setNote((why ?? '') + (unsent && ` “${unsent}” may not have reached Astra. It will not be sent again.`))
   }
@@ -1498,7 +1503,7 @@ function ChiefTalk({ covered }: { covered: boolean }) {
       <button className="link" onClick={() => (state === 'off' ? void start() : session.current?.abort())}>
         <Icon name={state === 'off' ? 'mic' : 'stop'} size={16} /> {state === 'off' ? 'Talk' : 'End conversation'}
       </button>
-      <span role="status">{note || 'OpenAI processes your audio and reads replies. Your words go to Astra. Approvals need the screen.'}</span>
+      <span role="status">{note || 'OpenAI answers using your audio and recent chat. Astra handles work in the background. Approvals need the screen.'}</span>
     </section>
   )
 }

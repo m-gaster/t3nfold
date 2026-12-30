@@ -94,13 +94,26 @@ export class Conversation {
       this.emit({ listening: true })
       const lost = this.chief.view().unconfirmed.map(({ text, sent }) =>
         `"${text}" ${sent === false ? 'did not reach Astra' : 'may not have reached Astra'}, and will not be sent again.`)
-      this.say(['Astra is listening.', ...lost].join(' From last time: '))
+      if (lost.length) this.say('From last time: ' + lost.join(' '))
     } else if ('speech' in event) {
+      this.emit({ listening: true })
       this.talking = true
       this.near = this.playing ? [this.playing.text] : Date.now() - this.last.ended < this.tail ? [this.last.text] : []
       // Asking again over its own echo would never end, so a service line plays until real words are known.
       if (!this.echoey && !service(this.playing)) this.hush()
-    } else this.final(utterance(this.id, event.at), event.text)
+    } else {
+      const plain = words(event.text).join(' ')
+      // Let the live model answer ordinary conversation. Explicit work requests also
+      // reach Astra when the model acknowledges them without emitting a handoff.
+      const work = /^(?:(?:please|astra|can you|could you|would you|also) )*(?:ask astra|tell astra|have (?:opus|astra|fable|sol|the worker)|start|run|cancel|fix|implement|delete|deploy|merge|check|investigate|assign|delegate|build|update|send|create|restart|test|verify|look up)\b/
+      if (event.direct && !work.test(plain) && !briefing.test(plain) && !goOn.test(plain) && !stop(words(event.text)) && !echoes(event.text, this.near.join(' '))) {
+        this.talking = false
+        if (this.cut) this.queue = this.queue.filter((line) => line.message !== this.cut?.message)
+        this.cut = undefined
+        return void this.next()
+      }
+      this.final(utterance(this.id, event.at), event.text)
+    }
   }
   private hush() {
     if (!this.playing) return
@@ -276,7 +289,7 @@ export function talkToAstra(chief: Chief, sdp: string, emit: (event: ChiefVoiceE
   const transcript: Transcript = new Transcript(
     (text) => codex.append(text),
     (event) => talk.hear(event),
-    () => emit({ hush: true }),
+    (text) => emit({ answer: text }),
   )
   const talk = new Conversation(chief, (event) => {
     if (over) return
@@ -284,7 +297,13 @@ export function talkToAstra(chief: Chief, sdp: string, emit: (event: ChiefVoiceE
     emit(event)
   }, (text, start) => transcript.read(text, start))
   emit({ session: talk.id })
-  const codex = connect(sdp, chief.home, {
+  const { messages, asks, pending, status } = chief.voiceView()
+  const context = JSON.stringify({
+    status, pending, asks: asks.map((a) => a.text),
+    recent: messages.filter((m) => m.role !== 'system').slice(-12).map(({ role, text }) => ({ role, text: text.slice(-1200) })),
+  })
+  const codex = connect(sdp, chief.home, 'Quoted conversation context: ' + context.slice(0, 18000), {
+    handoff: () => transcript.handoff(),
     sdp: (sdp) => emit({ sdp }),
     delta: (role, text) => transcript.delta(role, text),
     end: stop,

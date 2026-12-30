@@ -61,7 +61,7 @@ const typed = async () => {
   const { generation, ownerMessages } = await astra({ op: 'status' })
   return { generation, owner: [ownerMessages.at(-1).owner], reason: 'The owner typed this request' }
 }
-let echoing = false, improvise = ''
+let echoing = false
 const words = (role, text, pace) => text.split(/(?= )/).reduce(async (before, delta) => {
   await before
   await wait(pace)
@@ -71,9 +71,7 @@ let mouth = Promise.resolve()
 const codex = await startCodex(home, (method, params) => {
   if (method !== 'thread/realtime/appendSpeech') return
   const line = params.text.replace(/<\/?read>/g, '')
-  const said = improvise || line
-  improvise = ''
-  mouth = mouth.then(() => Promise.all([words('assistant', ' ' + said, 250), echoing && wait(300).then(() => words('user', ' ' + line, 250))])).catch(() => {})
+  mouth = mouth.then(() => Promise.all([words('assistant', ' ' + line, 250), echoing && wait(300).then(() => words('user', ' ' + line, 250))])).catch(() => {})
 })
 /** Replaces the microphone, and keeps the voice's audio element and every event the service sends. */
 const synthetic = () => {
@@ -137,13 +135,14 @@ try {
   }
   const talk = async () => {
     await panel.getByRole('button', { name: 'Talk', exact: true }).click()
-    await hears('the start', /Astra is listening/)
+    await until('listening', async () => (await events()).some(e => e.listening))
   }
   /** Speaks, and returns what Astra received. */
   const say = async (text, pattern) => {
     const before = t3.calls.length
     await words('user', ' ' + text, 60)
     if (!pattern) return
+    codex.note('turn/started', { turn: { id: 'handoff' } })
     return until('Astra receiving: ' + text, () => t3.calls.slice(before).find((c) => pattern.test(c.text ?? '')))
   }
   const toAstra = () => t3.calls.filter((c) => c.threadId === leader && c.type === 'message.dispatch')
@@ -230,8 +229,10 @@ try {
   assert.equal(heardByAstra(), sent)
   await reply('I am still waiting for Opus. The next step is my own check of the filter. Then I close it.')
   await hears('more progress', /my own check of the filter/)
+  const stopping = (await events()).length
   await say('Stop the reading right now.')
-  await until('the reading to stop', async () => (await events()).at(-1).heard?.state === 'playback')
+  await until('the reading to stop', async () => (await events()).slice(stopping).some(e =>
+    e.heard?.state === 'playback' && e.heard.text === 'Stop the reading right now.'))
   await silent()
   assert.ok(!(await spokenLines()).includes('Then I close it.'))
   assert.equal(heardByAstra(), sent)
@@ -300,15 +301,13 @@ try {
     return tasks.some((t) => t.id === id && t.status === 'stopped' && t.state === 'update' && !t.pending.length)
   }, second.thread))
 
-  // 7. The voice answers for itself. It is silenced and asked again. After the reading it stays silent.
-  const silenced = (await events()).length
-  improvise = 'The update I have says that nothing is decided, so I would wait.'
-  await reply('The export is ready for your review.')
-  await until('the second attempt', () => codex.calls.filter((c) => /ready for your review/.test(c.params?.text)).length === 2)
-  await until('hearing it', () => page.evaluate(() => !window.voice.muted), 1500)
-  assert.ok((await events()).slice(silenced).some((e) => e.hush))
-  await silent()
-  assert.equal(await page.evaluate(() => window.voice.muted), true)
+  // Ordinary speech goes straight through the live connection without waking Astra.
+  const beforeDirect = heardByAstra()
+  await words('user', ' Hello there', 60)
+  await words('assistant', ' Hello back', 60)
+  await panel.getByText('Hello back').waitFor()
+  assert.equal(await page.evaluate(() => window.voice.muted), false)
+  assert.equal(heardByAstra(), beforeDirect)
 
   // 8. With every line returned as the owner's words, none of its words return as messages.
   echoing = true
@@ -331,8 +330,9 @@ try {
   await alarm('Codex')
   await panel.getByText('Listening has stopped. Codex stopped unexpectedly.').waitFor()
   await shot('voice-stopped')
+  const restarting = (await events()).length
   await panel.getByRole('button', { name: 'Talk', exact: true }).click()
-  await until('listening again', async () => (await events()).filter((e) => e.say?.text === 'Astra is listening.').length === 2)
+  await until('listening again', async () => (await events()).slice(restarting).some(e => e.listening))
   await silent()
   await page.evaluate(() => (window.tones = []))
 
@@ -373,7 +373,7 @@ try {
   assert.deepEqual(errors, [])
   const heard = log.filter((e) => e.heard && e.heard.state !== 'sending').map((e) => `${e.heard.state}: ${e.heard.text}`)
   console.log(heard.join('\n'))
-  console.log('PASS briefing, interruption for evidence, typed-only delegation, unclear stop, verified outcome, cancellation, silenced answer, echo, restart, text')
+  console.log('PASS briefing, interruption for evidence, typed-only delegation, unclear stop, verified outcome, cancellation, direct answer, echo, restart, text')
 } finally {
   await browser?.close()
   server?.kill()

@@ -13,7 +13,6 @@ export async function talkToAstra(signal: AbortSignal, on: (event: ChiefVoiceEve
   const tones = new AudioContext()
   const peer = new RTCPeerConnection()
   const voice = new Audio()
-  voice.muted = true // except while it reads what the service gave it
   let mic: MediaStream | undefined
   let session = ''
   /** Repeats a lost request unchanged. The service ignores one that did arrive. */
@@ -63,8 +62,6 @@ export async function talkToAstra(signal: AbortSignal, on: (event: ChiefVoiceEve
       if ('error' in event) throw Error(event.error)
       if ('session' in event) session = event.session
       else if ('sdp' in event) await peer.setRemoteDescription({ type: 'answer', sdp: event.sdp })
-      else if ('say' in event) voice.muted = false
-      else if ('hush' in event) voice.muted = true
       else if ('heard' in event && event.heard.state === 'sent') tone()
       on(event)
     }

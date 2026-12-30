@@ -146,7 +146,7 @@ export type ChiefVoiceEvent =
   | { session: string }
   | { sdp: string }
   | { listening: true }
-  /** The voice is about to read this. Its sound is played only from here to the next `hush`. */
+  | { answer: string }
   | { say: { id: number; text: string } }
   | { hush: true }
   | { heard: { id: string; text: string; state: 'sending' | 'sent' | 'echo' | 'failed' | 'unclear' | 'playback' } }
