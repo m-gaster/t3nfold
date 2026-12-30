@@ -589,3 +589,44 @@ test('a cancellation must name the work, and holds it through a restart until th
   await assert.rejects(again({ owner: await type('No, leave it cancelled.') }), /owner cancelled/)
   assert.ok(await again({ owner: await type('Start the export work again.') }))
 })
+
+test('a queued parent reminder waits through review and releases only its current version', async (t) => {
+  const f = fixture(t)
+  const astra = await supervisor(f.chief)
+  const parent = await create(f.chief, 'Original proposal')
+  await f.chief.tick() // Ready before the review exists, while Astra is still working.
+  const auth = await authority(f.chief)
+  const review = await f.chief.tool({
+    ...auth, op: 'create', review: parent.id, text: 'Check the proposal', evidence: ['Fixture report'],
+  }) as Issue
+  const { thread } = await f.chief.tool({
+    ...auth, op: 'assign', issue: review.id, model: 'fable', readOnly: true,
+  }) as { thread: string }
+  f.fleet.finish(astra)
+  const chief = f.restart()
+  const updates = () => f.fleet.calls.flatMap(({ action }) => action.type === 'reply' ? [action.text] : [])
+  await chief.tick()
+  assert.deepEqual(updates(), [])
+
+  const task = f.tracker.issues.get(parent.id)!
+  task.title = 'Revised proposal'
+  task.updated_at = new Date(Date.parse(task.updated_at) + 1000).toISOString()
+  f.fleet.message(thread, 'assistant', 'Checked the fixture.\nVERDICT: agree')
+  f.fleet.finish(thread)
+  await chief.tick()
+  assert.equal(updates().length, 1)
+  assert.match(updates()[0], /VERDICT: agree/)
+  assert.doesNotMatch(updates()[0], /is ready|Recovery context|ownerMessages/)
+  await status(chief)
+  assert.ok(chief.memory.search('Checked the fixture', [project]).some((r) => r.thread === thread && r.kind === 'independent review'))
+  f.fleet.finish(astra)
+  await chief.tick()
+  assert.equal(updates().length, 1)
+  f.tracker.issues.get(review.id)!.status = 'closed'
+  await chief.tick()
+  f.fleet.finish(astra)
+  await chief.tick()
+  assert.equal(updates().length, 2)
+  assert.match(updates()[1], /is ready: Revised proposal/)
+  assert.doesNotMatch(updates()[1], /Original proposal/)
+})
