@@ -11,6 +11,8 @@ type Project = {
   id: string
   title: string
   workspaceRoot: string
+  createdAt?: string
+  updatedAt?: string
   archivedAt?: string
   defaultModelSelection?: { model: string } | null
 }
@@ -19,7 +21,10 @@ type Row = {
   id: string
   projectId: string
   title: string
+  createdAt?: string
   updatedAt: string
+  latestUserAuthoredMessageAt?: string | null
+  latestUserMessageAt?: string | null
   status: string
   settledOverride?: string
   archivedAt?: string
@@ -38,6 +43,26 @@ type Row = {
   activityRunStatus?: string
   latestRunCompletedAt?: string
 }
+
+// T3's “Last user message” sidebar order ignores agent updates and settling.
+function sidebarProjects(projects: Project[], threads: Row[]) {
+  const latest = new Map<string, number>()
+  for (const t of threads) {
+    if (t.archivedAt || t.deletedAt || t.lineage?.relationshipToParent === 'subagent') continue
+    const at = t.latestUserAuthoredMessageAt === undefined
+      ? t.latestUserMessageAt ?? t.updatedAt
+      : t.latestUserAuthoredMessageAt ?? t.createdAt ?? t.updatedAt
+    latest.set(t.projectId, Math.max(latest.get(t.projectId) ?? -Infinity, Date.parse(at)))
+  }
+  const time = (p: Project) => {
+    const at = p.updatedAt ?? p.createdAt
+    return latest.get(p.id) ?? (at ? Date.parse(at) : -Infinity)
+  }
+  return projects.filter((p) => !p.archivedAt).sort(
+    (a, b) => time(b) - time(a) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id),
+  )
+}
+
 type Projection = {
   messages: { id: string; role: Message['role']; createdBy: string; text: string; createdAt: string }[]
   runtimeRequests: (Request & {
@@ -429,7 +454,7 @@ export class T3 implements Source {
     }
     this.sequence = shell.snapshotSequence
     this.environmentId = env.environmentId
-    const projects = shell.projects.filter((p) => !p.archivedAt)
+    const projects = sidebarProjects(shell.projects, shell.threads)
     const index = new Map(projects.map((p) => [p.id, p]))
     const threads = shell.threads
       .filter(

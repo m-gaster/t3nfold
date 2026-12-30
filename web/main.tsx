@@ -1417,13 +1417,11 @@ function ProjectPicker({ projects, project, choose }: {
 
 function NewChat({
   projects: available,
-  threads,
   first,
   start,
   onClose,
 }: {
   projects: Project[]
-  threads: Snapshot['threads'] // most recently active first
   first?: string
   start: (project: Project, text: string) => Promise<void>
   onClose: () => void
@@ -1432,8 +1430,8 @@ function NewChat({
   const [text, setText] = useState(drafts.get('new') ?? '')
   const { busy, run, alert } = useRequest()
   // Hold the order while this is open, so a poll cannot move the highlighted project.
-  const [recent] = useState(() => [...new Set(threads.map((t) => t.projectId))])
-  const rank = (p: Project) => (recent.includes(p.id) ? recent.indexOf(p.id) : recent.length)
+  const [order] = useState(() => new Map(available.map((p, i) => [p.id, i])))
+  const rank = (p: Project) => order.get(p.id) ?? order.size
   const projects = available.toSorted((a, b) => rank(a) - rank(b))
   const project = projects.find((p) => p.id === id) ?? projects[0]
   const launch = project?.start?.launch
@@ -2086,6 +2084,8 @@ function App() {
     !t.judgment?.agent &&
     (t.pending.length > 0 || prefs?.reviewed?.[t.id] !== t.revision) &&
     !isLater(t)
+  const projectOrder = new Map(snap?.projects.map((p, i) => [p.id, i]))
+  const projectRank = (t: Task) => projectOrder.get(t.projectId) ?? projectOrder.size
   const pinned = (t: Task) => !!prefs && [t.id, t.projectId].some((id) => prefs.priority.includes(id))
   const analyzing = tasks.filter((t) => t.analysis === 'pending').length
   const failed = tasks.some((t) => t.analysis === 'failed')
@@ -2406,7 +2406,10 @@ function App() {
           tab={inboxTab}
           setTab={(tab) => setPanel({ kind: 'inbox', tab })}
           tasks={tasks.toSorted(
-            (a, b) => Number(pinned(b)) - Number(pinned(a)) || b.updated.localeCompare(a.updated),
+            (a, b) =>
+              projectRank(a) - projectRank(b) ||
+              Number(pinned(b)) - Number(pinned(a)) ||
+              b.updated.localeCompare(a.updated),
           )}
           isOpen={isOpen}
           isLater={isLater}
@@ -2470,8 +2473,7 @@ function App() {
       {snap && panel?.kind === 'new' && (
         <NewChat
           projects={snap.projects.filter((p) => p.start && !snap.prefs.excludedProjects.includes(p.id))}
-          threads={snap.threads}
-          first={panel.task?.projectId ?? task?.projectId ?? snap.threads[0]?.projectId}
+          first={panel.task?.projectId ?? task?.projectId}
           start={async (project, text) => {
             const id = await launch(project, text)
             drafts.delete('new')

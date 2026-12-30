@@ -614,14 +614,29 @@ try {
     await dev.close()
   }
 
-  // The project with the latest chat activity comes first.
+  // Project order wins over both thread updates and a priority pin.
+  t3.conflictingOrder()
+  await stop()
+  await start()
+  await p.reload()
+  await post('/api/prefs', { priority: ['fixture/old'] })
+  await p.waitForFunction(async () =>
+    (await (await fetch('/api/state')).json()).tasks.some((t) => t.id === 'fixture/old'))
+
   await p.reload()
   await press('New chat')
   await picker.click()
   await p.getByRole('option').first().filter({ hasText: 'Documentation' }).waitFor()
-  await shot('project-order')
+  await shot('sidebar-projects')
   await key('Meta+1')
   assert.equal(await picker.inputValue(), 'Documentation')
+  await key('Escape')
+
+  await key('i')
+  await press('All')
+  const rows = await p.locator('.row .fact').allInnerTexts()
+  assert.deepEqual(rows.slice(0, 2), [launched.title, 'Tidy the sample data'])
+  await shot('sidebar-inbox')
   await key('Escape')
 
   // A read-only grant hides every action.

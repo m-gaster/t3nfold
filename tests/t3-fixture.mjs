@@ -13,6 +13,7 @@ const thread = (id, title, status, text, extra = {}) => ({
     title,
     status,
     updatedAt: at(extra.age ?? 5),
+    latestUserAuthoredMessageAt: at(30),
     modelSelection: { instanceId: 'fixture', model: 'fixture-model' },
     runtimeMode: 'approval-required',
     providerInstanceId: 'fixture',
@@ -74,6 +75,17 @@ export async function startT3(home) {
   }
   const calls = []
   const fixture = { calls, scopes: ['orchestration:read', 'orchestration:operate'], fail: '' }
+  // Sample app has the latest update, but Documentation has the latest user message.
+  fixture.conflictingOrder = () => {
+    for (const { row } of threads) {
+      if (row.projectId === 'p') row.latestUserAuthoredMessageAt = at(60)
+      else {
+        row.latestUserAuthoredMessageAt = at(15)
+        row.updatedAt = at(10)
+      }
+    }
+    threads.push(thread('old', 'Tidy the sample data', 'running', 'Tidying.', { age: 25 }))
+  }
   const apply = ({ tag, payload: c }) => {
     calls.push({ tag, ...c })
     if (fixture.fail === 'reject') return { message: 'This thread cannot take that right now.' }
