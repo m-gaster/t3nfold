@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Beads, type Issue } from './beads.js'
 import { ChiefBriefings, type VerificationAtCapture } from './chief-briefing.js'
-import { briefingLookup, briefingPrompt, feedbackPrompt } from './chief-briefing-synthesis.js'
+import { briefingLookup, briefingDelivery, feedbackPrompt } from './chief-briefing-synthesis.js'
 import { Authority, declines, names, routes, type Choice, type Lesson } from './authority.js'
 import { ChiefMemory } from './chief-memory.js'
 import { mission, type Request } from './chief-protocol.js'
@@ -276,7 +276,9 @@ export class Chief {
     let action = a
     if (d.origin === 'briefing' && a.type === 'reply') {
       try {
-        action = { ...a, text: briefingPrompt(this.briefings.forDelivery(id, t.id), d.spoken ? aloud : '') }
+        const prompt = briefingDelivery(this.briefings.forDelivery(id, t.id), d.spoken ? aloud : '')
+        if (prompt.indexed) this.store.set('chief/directory/' + id, prompt.indexed)
+        action = { ...a, text: prompt.text }
       } catch (e) {
         this.reject(d, error(e))
         throw new Rejected(error(e))
@@ -398,6 +400,12 @@ export class Chief {
   view() {
     const deliveries = this.deliveries
     const project = this.store.get('chief/project', '')
+    const briefing = this.briefings.latest(this.session)
+    if (briefing && !briefing.scopeChanged && deliveries.some((d) => d.id === briefing.id && d.sent)) {
+      const initial = this.store.get('chief/directory/' + briefing.id, 0)
+      if (initial) briefing.indexed = this.store.get<number[]>('chief/pages/' + briefing.id, [])
+        .filter((n) => n > initial).length + initial
+    }
     const now = Date.now()
     const asks = this.authority.asks
       .map((c) => ({ ...c, urgent: !!c.by && Date.parse(c.by) > now }))
@@ -418,7 +426,7 @@ export class Chief {
       messages,
       error: this.lastError,
       summary: project ? this.memory.summary(project) : '',
-      briefing: this.briefings.latest(this.session),
+      briefing,
       feedback: this.store.get('chief/feedback', '') ? undefined : feedbackPrompt,
       unconfirmed: deliveries
         .slice(deliveries.findLastIndex((d) => d.origin === 'owner' && d.sent) + 1)
@@ -734,7 +742,14 @@ export class Chief {
       if (!this.live) throw Error('No active supervisor conversation')
       if (r.op === 'briefing') {
         const packet = this.briefings.open(required(r.ref), this.session)
-        if (r.source === undefined) return { result: briefingLookup(packet, r.group, r.offset) }
+        if (r.source === undefined) {
+          const result = briefingLookup(packet, r.group, r.offset)
+          if ('totalGroups' in result) {
+            const key = 'chief/pages/' + packet.id
+            this.store.set(key, [...new Set([...this.store.get<number[]>(key, []), ...result.groups.map((g) => g.group)])])
+          }
+          return { result }
+        }
         const result = packet.evidence.find((entry) => entry.id === r.source)
         if (!result) throw Error('Source unavailable in this briefing')
         return { result }

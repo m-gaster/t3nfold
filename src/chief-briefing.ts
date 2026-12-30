@@ -56,6 +56,7 @@ type BriefingGroup = {
 }
 
 export type ChiefBriefingView = {
+  indexed?: number
   id: string
   at: string
   projects: string[]

@@ -38,6 +38,7 @@ test('large captures fit T3 including speech, with every question and check reco
     }
     if (page.nextOffset === undefined) break
     page = briefingLookup(packet, undefined, page.nextOffset)
+    assert.ok(Buffer.byteLength(JSON.stringify(page, null, 2)) <= 12_000)
   }
   assert.equal(seen, packet.groups.length)
   const final = briefingLookup(packet, seen)
@@ -60,7 +61,27 @@ test('one objective with many experiments has a bounded preview and complete tim
   const [{ highlights, moreHighlights }] = JSON.parse(prompt.split('Grouped briefing evidence:\n')[1]).groups
   assert.ok(moreHighlights)
   assert.match(highlights[0].roles.join(' '), /staged/)
-  const full = briefingLookup(packet, 1)
-  assert.ok('timeline' in full)
-  assert.equal(full.timeline.length, group.sources.length)
+  const ids: number[] = []
+  for (let offset: number | undefined = 0; offset !== undefined;) {
+    const part = briefingLookup(packet, 1, offset)
+    assert.ok('timeline' in part)
+    assert.ok(Buffer.byteLength(JSON.stringify(part, null, 2)) <= 12_000)
+    ids.push(...part.timeline.map((s) => s.id))
+    offset = part.nextOffset
+  }
+  assert.deepEqual(ids, group.sources)
+})
+
+test('the directory shows failed checks without questions and refuses stale positions after scope changes', () => {
+  const packet = capture(180)
+  packet.groups[0].asks = []
+  const index = briefingLookup(packet)
+  assert.ok('totalGroups' in index)
+  assert.equal(index.groups[0].asks, 0)
+  assert.match(index.groups[0].highlights[0].excerpt, /Failure 0/)
+  assert.ok(Buffer.byteLength(JSON.stringify(index, null, 2)) <= 12_000)
+  packet.scopeChanged = true
+  packet.groups.shift()
+  assert.throws(() => briefingLookup(packet, 1), /coverage changed/)
+  assert.throws(() => briefingLookup(packet, undefined, 0), /coverage changed/)
 })

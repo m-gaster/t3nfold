@@ -2312,3 +2312,21 @@ test('unconfirmed speech expires with its session or process, and is reported in
   const launch = f.fleet.applied.get(id)!.action
   assert.match('text' in launch ? launch.text : '', new RegExp(`"spoken":\\[\\{"id":"${landed}"`))
 })
+
+test('a large briefing counts only the distinct index entries sent, without marking sources reviewed', async (t) => {
+  const { chief } = fixture(t)
+  await supervisor(chief)
+  for (let n = 0; n < 250; n++) {
+    chief.memory.record({ project, issue: 'work-' + n, kind: 'experiment', text: 'Controlled input '.repeat(40) })
+  }
+  const ref = randomUUID()
+  const packet = (await chief.requestBriefing(ref)).briefing!
+  assert.ok(packet.indexed && packet.indexed < packet.groups.length)
+  const lookup = { op: 'briefing', ref, offset: packet.indexed }
+  await chief.tool(lookup)
+  const count = chief.view().briefing!.indexed!
+  assert.ok(count > packet.indexed)
+  await chief.tool(lookup)
+  assert.equal(chief.view().briefing!.indexed, count)
+  assert.equal(chief.view().briefing!.evidence.some((s) => s.reviewed), false)
+})

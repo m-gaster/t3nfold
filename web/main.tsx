@@ -1547,6 +1547,7 @@ function ChiefBriefing({ briefing, feedback, online, put, discuss }: {
             <p>Recorded Astra activity. Unavailable conversations and closures with unknown ancestry may be missing.</p>
             {briefing.scopeChanged && <p>Some captured sources are outside the currently visible scope.</p>}
             {briefing.offline && <p>T3 was offline at capture. Only eligible local evidence is shown.</p>}
+            {briefing.indexed !== undefined && <p>Index sent to Astra for {briefing.indexed} of {briefing.groups.length} groups. Open a group below to check its sources.</p>}
             {briefing.partial && <p>Coverage was partial at capture.</p>}
             {!briefing.groups.length && <p>No new evidence in this briefing’s visible scope.</p>}
             {briefing.groups.map((group) => (
