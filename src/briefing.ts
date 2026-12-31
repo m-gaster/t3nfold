@@ -24,8 +24,11 @@ when nothing in the thread needs the owner. Next must then describe it as separa
 it was not requested. In manual mode never use agent for unrequested work. Uncertain for incomplete evidence.
 Completed and update chats are settled in T3 and leave the owner's list. Use them only if nothing in the thread waits for
 the owner: no unanswered question, choice, or finished work that still needs their go-ahead.
+Before marking requested work completed or treating it as a settled update, check the latest objective and all
+applicable owner corrections. For work requiring verification, look for the check performed and its result.
+A bare claim of success is insufficient. Use agent for clear unfinished authorized work and uncertain for missing evidence.
 Write as if the owner has forgotten the project. Short natural headline expressing the outcome or decision.
-Brief in plain language, as long as needed: restore the goal, explain the change and stakes, compare meaningful
+Aim for 75 words or fewer per brief. Go longer when important details warrant it. Use plain language to restore the goal, explain the change and stakes, compare meaningful
 alternatives, distinguish reports from verification. Avoid quotations as headlines, fragments, unexplained labels,
 invented facts or filler. Next is a specific recommendation or empty if none. Why explains who must act and why.
 Focus decides whether the owner is interrupted. Leave it null unless an assistant message since the owner's last reply still
